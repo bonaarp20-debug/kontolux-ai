@@ -1,0 +1,94 @@
+// Integrationen Stufe 1 (J4): Digistore24-Einstellung gutschrift_mit_ust ('ja' | 'nein' | 'unbekannt') und kein stilles Zurückfallen auf den Kundenpreis.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { zuruecksetzen, config, post, settings, belege, w, S, docs, USER } from './integr-s1-helfer.mjs';
+
+const PASS = 'digistore_passphrase_test';
+const HINWEIS_UNBEKANNT = 'USt auf der Gutschrift unbestätigt: bitte in den Einstellungen der Digistore24-Integration angeben';
+const zahlung = (extra = {}) => ({ event: 'on_payment', api_mode: 'live', transaction_id: 't1', order_id: 'O1', transaction_date: '2026-09-21', product_name: 'Kurs', email: 'k@example.com', transaction_amount: '97.00', amount_vendor: '51.00', currency: 'EUR', ...extra });
+function sende(felder) {
+  const f = Object.fromEntries(Object.entries(felder).filter(([, v]) => v !== undefined));
+  const basis = Object.keys(f).filter((k) => f[k] !== '' && f[k] !== '0').sort().map((k) => `${k}=${f[k]}${PASS}`).join('');
+  const sig = crypto.createHash('sha512').update(basis).digest('hex').toUpperCase();
+  return post('digistore24', new URLSearchParams({ ...f, sha_sign: sig }).toString(), { 'Content-Type': 'application/x-www-form-urlencoded' });
+}
+const cfg = (satz, ust) => config('digistore24', { passphrase: S(PASS), ...(ust ? { gutschrift_mit_ust: S(ust) } : {}) }, satz);
+
+test('Standard (Feld fehlt = unbekannt): bisheriges Rechenverhalten (51 × 1,19 = 60,69) bleibt, der Beleg trägt den Hinweis "USt auf der Gutschrift unbestätigt"', async () => {
+  zuruecksetzen(); cfg('19');
+  await sende(zahlung());
+  const b = belege('digistore24_webhook')[0];
+  assert.equal(w(b, 'betrag'), 60.69);
+  assert.equal(w(b, 'kategorie'), 'Einnahmen 19%');
+  assert.ok(w(b, 'buchungstext').includes(HINWEIS_UNBEKANNT));
+});
+
+test("'ja': Verhalten wie bisher, kein Hinweis; Erstattung gleich gerechnet", async () => {
+  zuruecksetzen(); cfg('19', 'ja');
+  await sende(zahlung());
+  await sende(zahlung({ event: 'on_refund', transaction_id: 't2', amount_vendor: '-51.00' }));
+  for (const b of belege('digistore24_webhook')) { assert.equal(w(b, 'betrag'), 60.69); assert.ok(!w(b, 'buchungstext').includes('unbestätigt')); }
+});
+
+test("'nein': Verkäuferanteil unverändert ohne Aufschlag; Regelbesteuerte bekommen den Satz offen, Kleinunternehmer ihre steuerfreie Kategorie", async () => {
+  zuruecksetzen(); cfg('19', 'nein');
+  await sende(zahlung());
+  let b = belege('digistore24_webhook')[0];
+  assert.equal(w(b, 'betrag'), 51);
+  assert.equal(w(b, 'kategorie'), undefined);
+  assert.equal(w(b, 'mwst_satz'), 'keine');
+  assert.ok(w(b, 'buchungstext').includes('Steuersatz offen:'));
+  assert.ok(!w(b, 'buchungstext').includes('unbestätigt'));
+  zuruecksetzen(); cfg('keine', 'nein');
+  await sende(zahlung());
+  b = belege('digistore24_webhook')[0];
+  assert.equal(w(b, 'betrag'), 51);
+  assert.equal(w(b, 'kategorie'), 'Einnahmen steuerfrei');
+  zuruecksetzen(); cfg('19', 'nein');
+  await sende(zahlung({ event: 'on_refund', transaction_id: 't9', amount_vendor: '-51.00' }));
+  assert.equal(w(belege('digistore24_webhook')[0], 'betrag'), 51, 'Erstattung ohne Aufschlag');
+});
+
+test('Rückfall auf den Kundenpreis (kein amount_vendor) geschieht nicht mehr stillschweigend: Hinweis am Beleg (Digistore24)', async () => {
+  zuruecksetzen(); cfg('19', 'ja');
+  await sende(zahlung({ amount_vendor: undefined }));
+  const b = belege('digistore24_webhook')[0];
+  assert.equal(w(b, 'betrag'), 97);
+  assert.match(w(b, 'buchungstext'), /Verkäuferanteil nicht gesendet: Kundenpreis gebucht, bitte prüfen/);
+});
+
+test('Rückfall auf den Kundenpreis bei CopeCart (kein transaction_earned_amount): Hinweis am Beleg', async () => {
+  zuruecksetzen();
+  const SECRET = 'copecart_shared_secret_test';
+  config('copecart', { webhook_secret: S(SECRET) }, '19');
+  const sendeCope = (obj) => { const body = JSON.stringify(obj); return post('copecart', body, { 'Content-Type': 'application/json', 'X-Copecart-Signature': crypto.createHmac('sha256', SECRET).update(body).digest('base64') }); };
+  const basis = { event_type: 'payment.made', order_id: 'o1', transaction_type: 'sale', transaction_amount: 119.0, transaction_date: '2026-09-22T20:40:07+02:00', payment_status: 'paid', product_name: 'Kurs', buyer_email: 'm@example.com' };
+  await sendeCope({ ...basis, transaction_id: 'a1' });
+  await sendeCope({ ...basis, transaction_id: 'a2', transaction_earned_amount: 85.0 });
+  const liste = belege('copecart_webhook');
+  const ohne = liste.find((b) => w(b, 'betrag') === 119), mit = liste.find((b) => w(b, 'betrag') === 101.15);
+  assert.match(w(ohne, 'buchungstext'), /Verkäuferanteil nicht gesendet: Kundenpreis gebucht, bitte prüfen/);
+  assert.ok(!/nicht gesendet/.test(w(mit, 'buchungstext')));
+});
+
+test('Einstellung: save speichert gutschriftMitUst, get liefert sie (Standard unbekannt), Satz ändern ohne Zugangsdaten und nur diese Einstellung ändern lässt den Empfangsnachweis stehen', async () => {
+  zuruecksetzen(); cfg('19');
+  assert.equal((await settings({ action: 'get', plattform: 'digistore24' })).body.gutschriftMitUst, 'unbekannt');
+  docs.get(`users/${USER}/webhook_secrets/digistore24`).letzter_empfang_art = S('buchung');
+  let r = await settings({ action: 'save', plattform: 'digistore24', gutschriftMitUst: 'nein' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.gutschriftMitUst, 'nein');
+  assert.equal(w(docs.get(`users/${USER}/webhook_secrets/digistore24`), 'gutschrift_mit_ust'), 'nein');
+  assert.equal(w(docs.get(`users/${USER}/webhook_secrets/digistore24`), 'letzter_empfang_art'), 'buchung');
+  assert.equal((await settings({ action: 'get', plattform: 'digistore24' })).body.gutschriftMitUst, 'nein');
+  r = await settings({ action: 'save', plattform: 'digistore24', passphrase: 'neue_passphrase_123', mwstSetting: '19', gutschriftMitUst: 'ja' });
+  assert.equal(r.status, 200);
+  assert.equal((await settings({ action: 'get', plattform: 'digistore24' })).body.gutschriftMitUst, 'ja');
+  r = await settings({ action: 'save', plattform: 'digistore24', gutschriftMitUst: 'vielleicht' });
+  assert.equal(r.status, 400, 'ungültiger Wert ohne weitere Angaben');
+  r = await settings({ action: 'save', plattform: 'digistore24', passphrase: 'neue_passphrase_123', mwstSetting: '19', gutschriftMitUst: 'vielleicht' });
+  assert.equal((await settings({ action: 'get', plattform: 'digistore24' })).body.gutschriftMitUst, 'ja', 'ungültiger Wert ändert nichts');
+  // nur eine andere Plattform kennt das Feld nicht
+  assert.equal((await settings({ action: 'get', plattform: 'stripe' })).body.gutschriftMitUst, undefined);
+});

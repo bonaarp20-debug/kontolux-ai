@@ -8110,6 +8110,14 @@ const WEBHOOK_SECRET_FELDER = {
 // Erlaubte Werte der Integrations-Einstellung (R2): 19, 7, 'keine' (0 %, Kleinunternehmer) und 'offen' (keine Angabe, Beleg bleibt offen)
 export const MWST_SETTINGS_ERLAUBT = Object.freeze(['19', '7', 'keine', 'offen']);
 
+// Digistore24 (J4): Digistore24 weist die USt auf der Gutschrift laut AGB nur bei rechtzeitig hinterlegter USt-IdNr. aus. 'ja' = Gutschrift enthält USt
+// (Verkäuferanteil × Satz wie bisher), 'nein' = ohne USt (Verkäuferanteil unverändert), 'unbekannt' = noch nicht angegeben (Standard, bisheriges Rechenverhalten
+// mit Hinweis am Beleg). Gespeichert in webhook_secrets/digistore24.gutschrift_mit_ust.
+export const GUTSCHRIFT_MIT_UST_WERTE = Object.freeze(['ja', 'nein', 'unbekannt']);
+export const gutschriftMitUstWert = (v) => (GUTSCHRIFT_MIT_UST_WERTE.includes(v) ? v : 'unbekannt');
+export const HINWEIS_GUTSCHRIFT_UNBEKANNT = 'USt auf der Gutschrift unbestätigt: bitte in den Einstellungen der Digistore24-Integration angeben.';
+export const HINWEIS_ANTEIL_FEHLT = 'Verkäuferanteil nicht gesendet: Kundenpreis gebucht, bitte prüfen.';
+
 async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin) {
   const { action, plattform, mwstSetting } = body;
   if (!verifiedUid) {
@@ -8162,6 +8170,8 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         // ohne Satz an (resolveMwstKategorie, satz_offen). Gespeicherte Werte werden unverändert geliefert.
         mwstSetting: firestoreValue(fields.mwst_setting) || null,
         ...(plattform === 'ablefy' ? { verkaufsmodell: firestoreValue(fields.verkaufsmodell) || null } : {}),
+        // Digistore24: weist die Gutschrift Umsatzsteuer aus? 'ja' | 'nein' | 'unbekannt' (Standard bei Bestandsintegrationen)
+        ...(plattform === 'digistore24' ? { gutschriftMitUst: gutschriftMitUstWert(firestoreValue(fields.gutschrift_mit_ust)) } : {}),
         letzterEmpfang: firestoreValue(fields.letzter_empfang)
           ? { zeit: firestoreValue(fields.letzter_empfang), art: firestoreValue(fields.letzter_empfang_art) || 'nachricht', info: firestoreValue(fields.letzter_empfang_info) || '' }
           : null
@@ -8259,7 +8269,8 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
       const keineNeuenZugangsdaten = felder.every((f) => !(typeof body[f.bodyFeld] === 'string' && body[f.bodyFeld].trim().length > 0));
       const gewaehlterSatzGueltig = MWST_SETTINGS_ERLAUBT.includes(mwstSetting);
       const gewaehltesModell = body.verkaufsmodell === 'eigener_name' ? 'eigener_name' : (body.verkaufsmodell === 'reseller' ? 'reseller' : null);
-      if (keineNeuenZugangsdaten && (gewaehlterSatzGueltig || (plattform === 'ablefy' && gewaehltesModell))) {
+      const gewaehlteGutschrift = plattform === 'digistore24' && GUTSCHRIFT_MIT_UST_WERTE.includes(body.gutschriftMitUst) ? body.gutschriftMitUst : null;
+      if (keineNeuenZugangsdaten && (gewaehlterSatzGueltig || (plattform === 'ablefy' && gewaehltesModell) || gewaehlteGutschrift)) {
         const bestand = await firestoreGetDoc(docPath, adminToken);
         const bf = bestand?.fields || {};
         const alleDa = felder.every((f) => (f.verschluesselt ? !!firestoreValue(bf[`${f.firestoreFeld}_ct`]) : !!firestoreValue(bf[f.firestoreFeld])));
@@ -8268,11 +8279,13 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         const modellOk = plattform !== 'ablefy' || gewaehltesModell || !!firestoreValue(bf.verkaufsmodell);
         if (bestand && firestoreValue(bf.enabled) === true && alleDa && hatUrl && merchantOk && modellOk) {
           const satzNeu = gewaehlterSatzGueltig ? mwstSetting : firestoreValue(bf.mwst_setting);
-          if (!MWST_SETTINGS_ERLAUBT.includes(satzNeu)) {
+          if (!gewaehlteGutschrift && !MWST_SETTINGS_ERLAUBT.includes(satzNeu)) {
             return new Response(JSON.stringify({ error: 'Bitte wähle den Umsatzsteuersatz für diese Integration.', code: 'MWST_PFLICHT' }), { status: 400, headers: { ...cors, 'Content-Type': 'application/json' } });
           }
-          const felderNeu = { mwst_setting: { stringValue: satzNeu }, updated_at: { timestampValue: new Date().toISOString() } };
+          const felderNeu = { updated_at: { timestampValue: new Date().toISOString() } };
+          if (gewaehlterSatzGueltig) felderNeu.mwst_setting = { stringValue: satzNeu };
           if (plattform === 'ablefy' && gewaehltesModell) felderNeu.verkaufsmodell = { stringValue: gewaehltesModell };
+          if (gewaehlteGutschrift) felderNeu.gutschrift_mit_ust = { stringValue: gewaehlteGutschrift };
           const maskTeil = Object.keys(felderNeu).map(k => `updateMask.fieldPaths=${k}`).join('&');
           const teilRes = await fetch(
             `https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${docPath}?${maskTeil}&currentDocument.exists=true`,
@@ -8286,7 +8299,8 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
           return new Response(JSON.stringify({
             success: true,
             webhookUrl: `${requestOrigin}/webhook/${plattform}/${verifiedUid}/${await urlSecretLesen(bf, env)}`,
-            mwstSetting: satzNeu
+            mwstSetting: satzNeu || null,
+            ...(plattform === 'digistore24' ? { gutschriftMitUst: gewaehlteGutschrift || gutschriftMitUstWert(firestoreValue(bf.gutschrift_mit_ust)) } : {})
           }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
         }
       }
@@ -8348,6 +8362,9 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         }
         feldWerte.verkaufsmodell = { stringValue: modell };
       }
+      if (plattform === 'digistore24') {
+        feldWerte.gutschrift_mit_ust = { stringValue: GUTSCHRIFT_MIT_UST_WERTE.includes(body.gutschriftMitUst) ? body.gutschriftMitUst : gutschriftMitUstWert(firestoreValue(existing?.fields?.gutschrift_mit_ust)) };
+      }
       if (sumupMerchant) {
         // Der PATCH unten ersetzt das ganze Dokument — Abruf-Stand deshalb explizit mitschreiben.
         feldWerte.merchant_code = { stringValue: sumupMerchant };
@@ -8386,7 +8403,8 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
       return new Response(JSON.stringify({
         success: true,
         webhookUrl: `${requestOrigin}/webhook/${plattform}/${verifiedUid}/${urlSecret}`,
-        mwstSetting: neuesMwstSetting
+        mwstSetting: neuesMwstSetting,
+        ...(plattform === 'digistore24' ? { gutschriftMitUst: firestoreValue(feldWerte.gutschrift_mit_ust) } : {})
       }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
     }
 
@@ -9528,7 +9546,7 @@ const DIGISTORE24_ERSTATTUNG_EVENTS = new Set(['on_refund', 'on_chargeback', 're
  * @param {Record<string,string>} fields
  * @returns {object}
  */
-function digistore24EventToBeleg(fields, mwstSetting = null, istErstattung = false) {
+function digistore24EventToBeleg(fields, mwstSetting = null, istErstattung = false, gutschriftMitUst = 'unbekannt') {
   const productName = digistore24FieldValue(fields, 'product_name') || 'Digistore24-Produkt';
   const email = digistore24FieldValue(fields, 'email', 'buyer_email', 'customer_email');
   const orderId = digistore24FieldValue(fields, 'order_id') || '';
@@ -9538,10 +9556,14 @@ function digistore24EventToBeleg(fields, mwstSetting = null, istErstattung = fal
   // Wiederverkäufer-Modell (siehe plattformAnteilBrutto): gebucht wird der Verkäufer-Anteil
   // `amount_vendor` (netto) inkl. USt laut Gutschrift. Nur wenn Digistore24 ihn nicht mitsendet
   // (ältere IPN-Versionen), fällt es auf den Transaktionsbetrag zurück.
+  // J4: 'nein' = Gutschrift ohne USt: kein Aufschlag auf den Verkäuferanteil (Satz regelt der Handler). 'ja' und 'unbekannt' rechnen wie bisher.
   const vendorAnteil = parseFloat(fields.amount_vendor);
-  const betrag = !isNaN(vendorAnteil) && vendorAnteil !== 0
-    ? plattformAnteilBrutto(vendorAnteil, mwstSetting)
+  const hatAnteil = !isNaN(vendorAnteil) && vendorAnteil !== 0;
+  const betrag = hatAnteil
+    ? plattformAnteilBrutto(vendorAnteil, gutschriftMitUst === 'nein' ? null : mwstSetting)
     : Math.abs(parseFloat(digistore24FieldValue(fields, 'transaction_amount', 'amount_brutto', 'amount')) || 0);
+  // Hinweise statt stillem Raten: Rückfall auf den Kundenpreis, und USt auf der Gutschrift noch nicht bestätigt
+  const hinweise = [!hatAnteil ? HINWEIS_ANTEIL_FEHLT : '', gutschriftMitUst === 'unbekannt' ? HINWEIS_GUTSCHRIFT_UNBEKANNT : ''].filter(Boolean).join(' · ');
 
   return {
     typ: istErstattung ? 'rechnung_eingehend' : 'rechnung_ausgehend',
@@ -9554,7 +9576,7 @@ function digistore24EventToBeleg(fields, mwstSetting = null, istErstattung = fal
     mwst_satz: 'keine',
     quelle: 'digistore24_webhook',
     name: istErstattung ? `Digistore24-Rückerstattung: ${productName} ${monatJahr}` : `Digistore24: ${productName} ${monatJahr}`,
-    buchungstext: `Digistore24-${istErstattung ? 'Rückerstattung' : 'Gutschrift'} (Verkäuferanteil): ${productName}${email ? ` – ${email}` : ''}`
+    buchungstext: `Digistore24-${istErstattung ? 'Rückerstattung' : 'Gutschrift'} (Verkäuferanteil): ${productName}${email ? ` – ${email}` : ''}${hinweise ? ` · ${hinweise}` : ''}`
   };
 }
 
@@ -9615,13 +9637,15 @@ async function handleDigistore24Webhook(request, url, env, cors) {
     if (await isAlreadyProcessed(userId, dedupKey, adminToken)) return ipnOk(cors);
 
     const mwstSetting = firestoreValue(configFields.mwst_setting) || null; // R2: kein Standard '19'
-    const belegData = digistore24EventToBeleg(fields, mwstSetting, istErstattung);
+    const gutschriftMitUst = gutschriftMitUstWert(firestoreValue(configFields.gutschrift_mit_ust));
+    const belegData = digistore24EventToBeleg(fields, mwstSetting, istErstattung, gutschriftMitUst);
 
     // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
     const waehrungDigi = digistore24FieldValue(fields, 'currency');
     if (istErstattung) fremdwaehrungAnwenden(belegData, waehrungDigi, null);
     if (!istErstattung) {
-      let kategorie = mwstSettingAnwenden(belegData, mwstSetting); // R2: ohne Wahl kein Satz (satz_offen)
+      // J4: Gutschrift ohne USt ('nein'): Kleinunternehmer ('keine') wie bisher steuerfrei, Regelbesteuerte mit offenem Satz (die steuerliche Behandlung ist unklar)
+      let kategorie = mwstSettingAnwenden(belegData, gutschriftMitUst === 'nein' && mwstSetting !== 'keine' ? 'offen' : mwstSetting); // R2: ohne Wahl kein Satz (satz_offen)
       if (fremdwaehrungAnwenden(belegData, waehrungDigi, mwstSetting)) kategorie = belegData.kategorie || null;
       try {
         const profilDoc = await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken);
@@ -9713,7 +9737,8 @@ function copecartEventToBeleg(event, mwstSetting = null, istErstattung = false) 
   // Wiederverkäufer-Modell (siehe plattformAnteilBrutto): CopeCart schreibt dem Verkäufer eine
   // Gutschrift über den Netto-Anteil `transaction_earned_amount` (Fallback `earned_amount`).
   const nettoAnteil = parseFloat(event.transaction_earned_amount ?? event.earned_amount);
-  const betrag = !isNaN(nettoAnteil) && nettoAnteil !== 0
+  const hatAnteil = !isNaN(nettoAnteil) && nettoAnteil !== 0;
+  const betrag = hatAnteil
     ? plattformAnteilBrutto(nettoAnteil, mwstSetting)
     : Math.abs(parseFloat(event.transaction_amount) || 0);
 
@@ -9727,7 +9752,7 @@ function copecartEventToBeleg(event, mwstSetting = null, istErstattung = false) 
     mwst_satz: 'keine',
     quelle: 'copecart_webhook',
     name: istErstattung ? `CopeCart-Rückerstattung: ${productName} ${monatJahr}` : `CopeCart: ${productName} ${monatJahr}`,
-    buchungstext: `CopeCart-${istErstattung ? 'Rückerstattung' : 'Gutschrift'} (Verkäuferanteil): ${productName}${email ? ` – ${email}` : ''}`
+    buchungstext: `CopeCart-${istErstattung ? 'Rückerstattung' : 'Gutschrift'} (Verkäuferanteil): ${productName}${email ? ` – ${email}` : ''}${hatAnteil ? '' : ` · ${HINWEIS_ANTEIL_FEHLT}`}` // kein stilles Zurückfallen auf den Kundenpreis
   };
 }
 
