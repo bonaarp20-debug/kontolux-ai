@@ -61,7 +61,13 @@ globalThis.fetch = async (input, init = {}) => {
     }
   }
   // PDF-Hosts (Ablefy und Fremde) und Storage
-  if (api.pdfAntworten.has(url)) { api.pdfAbrufe.push(url); return api.pdfAntworten.get(url)(init); }
+  if (api.pdfAntworten.has(url)) {
+    api.pdfAbrufe.push(url);
+    const res = api.pdfAntworten.get(url)(init);
+    // Weiterleitungen wie fetch(): bei redirect 'manual' (oder 'error') bleibt die 3xx-Antwort stehen, sonst wird gefolgt
+    if ([301, 302, 303, 307, 308].includes(res.status) && init.redirect !== 'manual' && res.headers.get('location')) return globalThis.fetch(new URL(res.headers.get('location'), url).href, init);
+    return res;
+  }
   if (url.startsWith('https://storage.googleapis.com/upload/')) { api.storageUploads++; return json(200, {}); }
   // Firestore
   if (url.startsWith(FS + ':commit')) return json(200, { commitTime: new Date().toISOString() });

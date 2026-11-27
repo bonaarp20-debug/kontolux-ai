@@ -8479,11 +8479,13 @@ export function fremdwaehrungAnwenden(belegData, waehrung, mwstSetting) {
  * @param {string} fileNameSuffix - z.B. die Stripe-Event-/Mollie-Payment-ID, wird Teil des Dateinamens
  * @param {string} pdfUrl - `invoice_pdf` aus dem Stripe-Event bzw. `_links.invoicePdf.href` aus dem Mollie-Payment
  * @param {object} env
+ * @param {{erlaubteHosts?: string[]}} [opts] - mit erlaubteHosts (Domains samt Unterdomains) wird nur von diesen Hosts abgerufen: https ohne Port und
+ *   Zugangsdaten, Weiterleitungen werden einzeln geprüft (höchstens 3), jede Weiterleitung auf einen anderen Host wird nicht gefolgt (Ablefy, Stufe 1 Fehler 9).
  * @returns {Promise<string>} - öffentlich abrufbare Download-URL
  * @throws bei jedem Fehlschlag (Download ODER Upload) — Aufrufer MUSS das abfangen, ein
  *   fehlgeschlagenes PDF-Archiv darf den Beleg selbst nie blockieren (siehe handleStripeWebhook/handleMollieWebhook).
  */
-async function archiveInvoicePdf(userId, platformPrefix, fileNameSuffix, pdfUrl, env) {
+async function archiveInvoicePdf(userId, platformPrefix, fileNameSuffix, pdfUrl, env, opts = {}) {
   // redirect: 'follow' ist der fetch()-Default, aber hier bewusst explizit — Fund beim
   // Debuggen: eine per Redirect erreichte URL kann mit `200 OK` und einer normalen HTML-Seite
   // enden (z.B. eine "Rechnung nicht gefunden"-Weboberfläche statt eines echten PDFs).
@@ -8497,12 +8499,27 @@ async function archiveInvoicePdf(userId, platformPrefix, fileNameSuffix, pdfUrl,
   let pdfZiel;
   try { pdfZiel = new URL(pdfUrl); } catch (e) { throw new Error('Invoice-PDF-URL ungültig'); }
   if (pdfZiel.protocol !== 'https:' || /^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.)/i.test(pdfZiel.hostname) || !pdfZiel.hostname.includes('.')) throw new Error('Invoice-PDF-URL nicht erlaubt');
-  const pdfRes = await fetch(pdfUrl, {
-    redirect: 'follow',
-    headers: { 'User-Agent': 'Kontolux-AI-Webhook/1.0 (+https://kontolux-ai.de)' }
-  });
+  const udHeaders = { 'User-Agent': 'Kontolux-AI-Webhook/1.0 (+https://kontolux-ai.de)' };
+  let pdfRes;
+  if (opts.erlaubteHosts) {
+    const hostOk = (u) => u.protocol === 'https:' && !u.username && !u.password && (!u.port || u.port === '443')
+      && opts.erlaubteHosts.some((d) => u.hostname.toLowerCase() === d || u.hostname.toLowerCase().endsWith('.' + d));
+    if (!hostOk(pdfZiel)) throw new Error('Invoice-PDF-Host nicht erlaubt');
+    let aktuell = pdfZiel;
+    for (let sprung = 0; ; sprung++) {
+      pdfRes = await fetch(aktuell.href, { redirect: 'manual', headers: udHeaders });
+      const ort = pdfRes.status >= 300 && pdfRes.status < 400 ? pdfRes.headers.get('location') : null;
+      if (!ort) break;
+      let naechster;
+      try { naechster = new URL(ort, aktuell); } catch (e) { throw new Error('Invoice-PDF-Weiterleitung ungültig'); }
+      if (sprung >= 3 || !hostOk(naechster)) throw new Error('Invoice-PDF-Weiterleitung nicht erlaubt');
+      aktuell = naechster;
+    }
+  } else {
+    pdfRes = await fetch(pdfUrl, { redirect: 'follow', headers: udHeaders });
+  }
   if (!pdfRes.ok) {
-    throw new Error(`Invoice-PDF-Download fehlgeschlagen (${pdfRes.status}): ${pdfUrl}`);
+    throw new Error(`Invoice-PDF-Download fehlgeschlagen (${pdfRes.status}): ${pdfZiel.hostname}`);
   }
   if (Number(pdfRes.headers.get('content-length') || 0) > 15 * 1024 * 1024) throw new Error('Invoice-PDF zu groß');
   const pdfBuffer = await pdfRes.arrayBuffer();
@@ -8514,7 +8531,7 @@ async function archiveInvoicePdf(userId, platformPrefix, fileNameSuffix, pdfUrl,
   const magicBytes = new Uint8Array(pdfBuffer.slice(0, 5));
   const magicString = new TextDecoder().decode(magicBytes);
   if (magicString !== '%PDF-') {
-    throw new Error(`Antwort von ${pdfUrl} ist kein PDF (erste Bytes: "${magicString}") — wird nicht hochgeladen`);
+    throw new Error(`Antwort von ${pdfZiel.hostname} ist kein PDF (erste Bytes: "${magicString}") — wird nicht hochgeladen`);
   }
 
   const objectPath = `users/${userId}/belege/${platformPrefix}_${fileNameSuffix}.pdf`;
@@ -10264,6 +10281,11 @@ async function handleSumupWebhook(request, url, env, cors) {
 // Wiederholung (identisches Event) bleiben alle drei Teile gleich, bei einer neuen Rate oder
 // einem späteren Refund ändert sich mindestens `created_at`.
 
+// Hosts, von denen Kontolux eine Ablefy-Rechnung (invoice_link) abruft: die Ablefy-Domains samt Unterdomains (ablefy.io und myablefy.com laut Ablefy-Seiten
+// und API-Basis, elopage.com als frühere Marke). Ablefy sendet keine Signatur, der Link steht ungeprüft in der Nutzlast: jeder andere Host wird nicht abgerufen,
+// der Beleg entsteht dann ohne PDF. Liegen echte Rechnungen auf einem weiteren Ablefy-Host, hier ergänzen. [Annahme: Hostliste nicht live gegen Ablefy geprüft]
+const ABLEFY_PDF_HOSTS = ['ablefy.io', 'ablefy.com', 'myablefy.com', 'elopage.com'];
+
 const ABLEFY_BUCHEN_EVENTS = new Set([
   'order.one_time.paid', 'order.installment.paid', 'order.limited_subscription.paid', 'payment.successful'
 ]);
@@ -10284,6 +10306,29 @@ const ABLEFY_REFUND_EVENTS = new Set([
  */
 function ablefyEventKey(orderId, eventType, createdAt) {
   return `${orderId}_${eventType}_${createdAt || ''}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+}
+
+/**
+ * Eine Ereignisfamilie je Zahlung (Stufe 1, Fehler 7): Ablefy kennt für dieselbe Zahlung zwei Wege, die Bestellereignisse (order.*.paid bzw.
+ * order.*.refunded) und die Zahlungsereignisse (payment.successful bzw. refund.successful). Abonniert der Kunde beide, käme jede Zahlung doppelt an.
+ * Die Familie, die für eine Bestellung zuerst ankommt, gewinnt (atomar: Marker mit currentDocument.exists=false); Ereignisse der anderen Familie zur
+ * selben Bestellung werden bestätigt, aber nicht gebucht. Innerhalb der Familie bleibt es beim Schlüssel je Ereignis (Raten einer Bestellung, Wiederholungen).
+ * @returns {Promise<string>} die Familie, die für diese Bestellung gilt ('bestellung' | 'zahlung')
+ */
+async function ablefyFamilieBeanspruchen(userId, orderId, art, familie, adminToken) {
+  const id = `ablefy_familie_${String(orderId).replace(/[^a-zA-Z0-9_.-]/g, '_')}_${art}`;
+  const pfad = `users/${userId}/webhook_processed/${encodeURIComponent(id)}`;
+  const res = await fetch(`https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${pfad}?currentDocument.exists=false`, {
+    method: 'PATCH',
+    headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: { familie: { stringValue: familie }, processed_at: { timestampValue: new Date().toISOString() } } })
+  });
+  if (res.ok) return familie;
+  if (res.status === 409 || res.status === 412) {
+    const doc = await firestoreGetDoc(pfad, adminToken);
+    return firestoreValue(doc?.fields?.familie) || familie;
+  }
+  throw new Error(`Ablefy-Familienmarker fehlgeschlagen (${res.status})`);
 }
 
 /**
@@ -10323,22 +10368,39 @@ function parseAblefyBody(text) {
   return Object.keys(obj).length ? obj : null;
 }
 
-/** Ablefy-Datum: "25.06.2026 14:54" (laut Ablefy-Doku) oder ISO — ungültig → jetzt. */
+/**
+ * Ablefy-Datum: "25.06.2026 14:54" (laut Ablefy-Doku) oder ISO — ungültig → jetzt.
+ * Zeitzone (Stufe 1, Fehler 6): Ablefy dokumentiert für diese Angaben keine Zeitzone. Annahme: ein Zeitstempel OHNE Zonenangabe ist deutsche
+ * Ortszeit (Europe/Berlin), wie sie der Kunde im Ablefy-Konto sieht. Es zählt dann der geschriebene Kalendertag (Mittag UTC fällt in Berlin immer auf
+ * denselben Tag, siehe parseDigistore24Date); früher wurde 23:30 als UTC gelesen und rutschte in Berlin auf den Folgetag, am 31.12. ins Folgejahr.
+ * Eine Angabe MIT Zone (Z oder +hh:mm) wird als exakter Zeitpunkt gelesen und in Berlin umgerechnet.
+ */
 function parseAblefyDatum(raw) {
-  const m = String(raw || '').match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:[ T](\d{1,2}):(\d{2}))?/);
+  const text = String(raw || '').trim();
+  const m = text.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:[ T](\d{1,2}):(\d{2}))?/);
   if (m) {
-    const d = new Date(Date.UTC(+m[3], +m[2] - 1, +m[1], +(m[4] || 12), +(m[5] || 0)));
+    const d = new Date(Date.UTC(+m[3], +m[2] - 1, +m[1], 12, 0));
     return isNaN(d.getTime()) ? new Date() : d;
   }
-  const d = raw ? new Date(raw) : new Date();
+  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/);
+  if (iso) {
+    const d = new Date(Date.UTC(+iso[1], +iso[2] - 1, +iso[3], 12, 0));
+    return isNaN(d.getTime()) ? new Date() : d;
+  }
+  const d = text ? new Date(text) : new Date();
   return isNaN(d.getTime()) ? new Date() : d;
 }
 
 /** Deutsche oder englische Zahl ("97,00" / "97.00") → Zahl, sonst NaN. */
 function ablefyZahl(v) {
   if (v == null || v === '') return NaN;
-  const s = String(v).trim();
-  return parseFloat(s.includes(',') && !s.includes('.') ? s.replace(',', '.') : s.replace(/,/g, ''));
+  let s = String(v).trim().replace(/[\s'’]/g, '');
+  // Stufe 1, Fehler 8: Das hintere der beiden Zeichen ist das Dezimalzeichen, das andere trennt Tausender ("1.234,56" und "1,234.56" → 1234.56).
+  const komma = s.lastIndexOf(','), punkt = s.lastIndexOf('.');
+  if (komma >= 0 && punkt >= 0) s = komma > punkt ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+  else if (komma >= 0) s = s.split(',').length > 2 ? s.replace(/,/g, '') : s.replace(',', '.'); // "1,5" → 1.5; "1,234,567" → Tausender
+  else if (punkt >= 0 && s.split('.').length > 2) s = s.replace(/\./g, ''); // "1.234.567" → Tausender
+  return parseFloat(s);
 }
 
 /**
@@ -10491,6 +10553,15 @@ async function handleAblefyWebhook(request, url, env, cors) {
       });
     }
 
+    // Eine Ereignisfamilie je Zahlung (Stufe 1, Fehler 7): Ereignis der anderen Familie zur selben Bestellung bucht nicht noch einmal.
+    const familie = eventType.startsWith('order.') ? 'bestellung' : 'zahlung';
+    const geltendeFamilie = await ablefyFamilieBeanspruchen(userId, orderId, istRueckerstattung ? 'erstattung' : 'einnahme', familie, adminToken);
+    if (geltendeFamilie !== familie) {
+      return new Response(JSON.stringify({ received: true, ignored: 'andere_ereignisfamilie' }), {
+        status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'duplikat' }
+      });
+    }
+
     // ── MwSt-Setting + Sachkonto — nur für die Einnahme, nicht für die Rückerstattung, analog
     // zu handleStripeWebhook (charge.refunded bekommt dort ebenfalls keine Einnahmen-Kategorie).
     // BP-21a-W: nur im Seller-Modell (eigener Name) ist der Endkunde Vertragspartner; Reseller-Modell unverändert, keine Kundendaten
@@ -10524,7 +10595,7 @@ async function handleAblefyWebhook(request, url, env, cors) {
     // namotto sie aus, maßgeblich ist dort die Ablefy-Gutschrift (Sammelbeleg).
     if (payload.invoice_link && ablefyModell === 'eigener_name') {
       try {
-        belegData.storage_url = await archiveInvoicePdf(userId, 'ablefy', eventKey, payload.invoice_link, env);
+        belegData.storage_url = await archiveInvoicePdf(userId, 'ablefy', eventKey, payload.invoice_link, env, { erlaubteHosts: ABLEFY_PDF_HOSTS });
       } catch (e) {
         console.error('Ablefy-Webhook: Invoice-PDF-Archivierung fehlgeschlagen, Beleg wird trotzdem angelegt:', e.message, 'userId=', kurz(userId), 'orderId=', orderId);
       }

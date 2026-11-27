@@ -1,0 +1,102 @@
+// Integrationen Stufe 1, Ablefy: Fehler 6 (Zeitzone), 7 (eine Ereignisfamilie je Zahlung), 8 (Zahlenformat), 9 (PDF nur von Ablefy-Hosts).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { zuruecksetzen, config, post, belege, w, S, api } from './integr-s1-helfer.mjs';
+
+const J = { 'Content-Type': 'application/json' };
+const zahlung = (extra = {}) => ({ event: 'order.one_time.paid', order_id: 'A-1', created_at: '25.06.2026 14:54', revenue: '119.00', currency: 'EUR', product: { name: 'Kurs' }, payer: { email: 'p@example.com' }, ...extra });
+const sende = (payload) => post('ablefy', JSON.stringify(payload), J);
+const nr = (b) => w(b, 'rechnungsnr');
+
+// ── Fehler 6: Zeitzone ───────────────────────────────────────────────────────────────────────────────────
+test('Ablefy-Zeitstempel ohne Zeitzone gelten als Berliner Ortszeit: 31.12. 23:30 bleibt am 31.12., auch im ISO-Format ohne Zone', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  const faelle = [['T1', '31.12.2026 23:30', '2026-12-31'], ['T2', '25.06.2026 23:30', '2026-06-25'], ['T3', '2026-12-31 23:30:00', '2026-12-31'], ['T4', '2026-12-31T22:30:00Z', '2026-12-31'], ['T5', '2026-12-31T23:30:00Z', '2027-01-01'], ['T6', '2026-06-25T21:30:00+00:00', '2026-06-25'], ['T7', '01.01.2027 00:10', '2027-01-01']];
+  for (const [id, zeit, soll] of faelle) {
+    await sende(zahlung({ order_id: id, created_at: zeit, invoice_number: id }));
+    const b = belege('ablefy_webhook').find((x) => nr(x) === id);
+    assert.equal(w(b, 'bezahlt_am'), soll, `${zeit}`);
+  }
+});
+
+// ── Fehler 8: Zahlenformat ───────────────────────────────────────────────────────────────────────────────
+test('Ablefy-Zahlen: "1.234,56", "1234.56", "1,5", "1,234.56", "1.234.567,89" werden richtig gelesen', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, 'keine');
+  const faelle = [['Z1', '1.234,56', 1234.56], ['Z2', '1234.56', 1234.56], ['Z3', '1,5', 1.5], ['Z4', '1,234.56', 1234.56], ['Z5', '1.234.567,89', 1234567.89], ['Z6', '97,00', 97], ['Z7', '97.00', 97]];
+  for (const [id, wert, soll] of faelle) {
+    await sende(zahlung({ order_id: id, revenue: wert, invoice_number: id }));
+    assert.equal(w(belege('ablefy_webhook').find((x) => nr(x) === id), 'betrag'), soll, wert);
+  }
+});
+
+// ── Fehler 7: eine Ereignisfamilie je Zahlung ──────────────────────────────────────────────────────────
+test('Ablefy: payment.successful und order.*.paid zur selben Bestellung buchen nur einmal (in beiden Reihenfolgen)', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  let r = await sende(zahlung({ event: 'payment.successful', order_id: 'D-1' }));
+  assert.equal(r.status, 200);
+  r = await sende(zahlung({ event: 'order.one_time.paid', order_id: 'D-1' }));
+  assert.equal(r.status, 200);
+  assert.equal(belege('ablefy_webhook').length, 1, 'zweite Ereignisfamilie bucht nicht');
+  await sende(zahlung({ event: 'order.one_time.paid', order_id: 'D-2' }));
+  await sende(zahlung({ event: 'payment.successful', order_id: 'D-2' }));
+  assert.equal(belege('ablefy_webhook').length, 2);
+});
+
+test('Ablefy: order.*.refunded und refund.successful zur selben Bestellung buchen nur eine Erstattung', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'refund.successful', order_id: 'E-1', created_at: '27.06.2026 10:00' }));
+  await sende(zahlung({ event: 'order.one_time.refunded', order_id: 'E-1', created_at: '27.06.2026 10:00' }));
+  assert.equal(belege('ablefy_webhook').filter((b) => w(b, 'typ') === 'rechnung_eingehend').length, 1);
+});
+
+test('Ablefy: Raten derselben Bestellung (gleiche Familie, andere Zeit) buchen weiter einzeln, Wiederholung bleibt Duplikat, Zahlung und Erstattung stören sich nicht', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'order.installment.paid', order_id: 'R-1', created_at: '01.06.2026 10:00' }));
+  await sende(zahlung({ event: 'order.installment.paid', order_id: 'R-1', created_at: '01.07.2026 10:00' }));
+  await sende(zahlung({ event: 'order.installment.paid', order_id: 'R-1', created_at: '01.07.2026 10:00' }));
+  await sende(zahlung({ event: 'payment.successful', order_id: 'R-1', created_at: '01.07.2026 10:00' }));
+  assert.equal(belege('ablefy_webhook').length, 2);
+  await sende(zahlung({ event: 'refund.successful', order_id: 'R-1', created_at: '02.07.2026 10:00' }));
+  assert.equal(belege('ablefy_webhook').length, 3);
+});
+
+// ── Fehler 9: invoice_link nur von Ablefy-Hosts ────────────────────────────────────────────────────────
+const pdfOk = () => new Response(new TextEncoder().encode('%PDF-1.4 test'), { status: 200, headers: { 'Content-Type': 'application/pdf' } });
+const rechnung = (link, id) => sende(zahlung({ order_id: id, invoice_link: link, invoice_number: id }));
+const beleg = (id) => belege('ablefy_webhook').find((x) => nr(x) === id);
+
+test('Ablefy-PDF: Fremder Host, interne Adressen, IPv6, http, Port und Zugangsdaten in der URL werden nicht abgerufen, der Beleg entsteht ohne PDF', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  const boese = ['https://evil.example/r.pdf', 'https://172.16.0.5/r.pdf', 'https://[::ffff:127.0.0.1]/r.pdf', 'http://app.ablefy.io/r.pdf', 'https://app.ablefy.io.evil.example/r.pdf', 'https://notablefy.io/r.pdf', 'https://app.ablefy.io:8443/r.pdf', 'https://user:pw@app.ablefy.io/r.pdf'];
+  let i = 0;
+  for (const url of boese) { api.pdfAntworten.set(url, pdfOk); const id = 'P' + (i++); const r = await rechnung(url, id); assert.equal(r.status, 200); assert.ok(beleg(id), url); assert.equal(w(beleg(id), 'storage_url'), undefined, url); }
+  assert.deepEqual(api.pdfAbrufe, [], 'keiner der Links wurde abgerufen');
+});
+
+test('Ablefy-PDF: Link auf einen Ablefy-Host wird archiviert; Weiterleitung auf fremden Host wird nicht gefolgt; Nicht-PDF und zu große Datei werden verworfen', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  api.pdfAntworten.set('https://app.ablefy.io/invoices/1.pdf', pdfOk);
+  await rechnung('https://app.ablefy.io/invoices/1.pdf', 'G1');
+  assert.ok(w(beleg('G1'), 'storage_url'), 'Ablefy-Host wird archiviert');
+  assert.equal(api.storageUploads, 1);
+  api.pdfAntworten.set('https://app.ablefy.io/invoices/2.pdf', () => new Response(null, { status: 302, headers: { Location: 'https://evil.example/geheim.pdf' } }));
+  api.pdfAntworten.set('https://evil.example/geheim.pdf', pdfOk);
+  await rechnung('https://app.ablefy.io/invoices/2.pdf', 'G2');
+  assert.equal(w(beleg('G2'), 'storage_url'), undefined);
+  assert.ok(!api.pdfAbrufe.includes('https://evil.example/geheim.pdf'), 'Weiterleitung auf fremden Host nicht gefolgt');
+  api.pdfAntworten.set('https://files.ablefy.com/3.pdf', () => new Response('<html>nein</html>', { status: 200 }));
+  await rechnung('https://files.ablefy.com/3.pdf', 'G3');
+  assert.equal(w(beleg('G3'), 'storage_url'), undefined, 'kein PDF');
+  api.pdfAntworten.set('https://files.ablefy.com/4.pdf', () => new Response(new TextEncoder().encode('%PDF-1.4'), { status: 200, headers: { 'content-length': String(20 * 1024 * 1024) } }));
+  await rechnung('https://files.ablefy.com/4.pdf', 'G4');
+  assert.equal(w(beleg('G4'), 'storage_url'), undefined, 'zu groß');
+  assert.equal(api.storageUploads, 1);
+});
+
+test('Ablefy-PDF: Weiterleitung innerhalb der Ablefy-Hosts wird gefolgt', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  api.pdfAntworten.set('https://app.ablefy.io/invoices/5.pdf', () => new Response(null, { status: 302, headers: { Location: 'https://files.ablefy.com/5.pdf' } }));
+  api.pdfAntworten.set('https://files.ablefy.com/5.pdf', pdfOk);
+  await rechnung('https://app.ablefy.io/invoices/5.pdf', 'H1');
+  assert.ok(w(beleg('H1'), 'storage_url'));
+});
