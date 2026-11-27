@@ -8192,7 +8192,81 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
       }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
     }
 
+    // Stufe 1 (Fehler 17): Integration trennen, ausdrücklich vom Nutzer ausgelöst (authentifiziert, nur das eigene Konto). Löscht die Zugangsdaten und das
+    // URL-Geheimnis dieser einen Integration (users/{uid}/webhook_secrets/{plattform}); damit antworten die Webhook-Wege mit 404 und der SumUp-Abruf entfällt.
+    // Belege und die Marker gegen Doppelbuchung bleiben. Bewusst NICHT vom Löschlauf-Schalter LOESCHLAUF_TRENNEN abhängig: der Schalter gehört zur
+    // älteren Aktion 'trennen' (Router, B6) im Rahmen der Löschläufe und bleibt dort unverändert. Dieselbe geprüfte Funktion (integrationTrennen) mit festem Modus 'an'.
+    if (action === 'trennen_jetzt') {
+      const r = await integrationTrennen(loeschKontext(loeschDeps(env)), verifiedUid, plattform, 'an', Object.keys(WEBHOOK_SECRET_FELDER));
+      if (r.status === 200 && plattform === 'sumup') { try { await env.PROFIL_KV.delete(SUMUP_SYNC_KV_PRAEFIX + verifiedUid); } catch (e) { /* der Cron räumt den Eintrag ohne Zugangsdaten ohnehin ab */ } }
+      return new Response(JSON.stringify(r.body), { status: r.status, headers: { ...cors, 'Content-Type': 'application/json' } });
+    }
+
+    // Stufe 1 (Fehler 17): geheime URL neu erzeugen. Neues URL-Geheimnis, das alte ist sofort ungültig (die Webhook-Wege lesen es bei jedem Aufruf aus dem Dokument).
+    // Zugangsdaten, Satz und aktiv-Status bleiben; der Empfangsnachweis wird gelöscht, weil er zur alten URL gehörte. Der Nutzer trägt die neue URL beim Anbieter ein.
+    if (action === 'url_erneuern') {
+      const vorhanden = await firestoreGetDoc(docPath, adminToken);
+      if (!vorhanden) {
+        return new Response(JSON.stringify({ error: 'Diese Integration ist noch nicht eingerichtet.', code: 'NICHT_EINGERICHTET' }), { status: 404, headers: { ...cors, 'Content-Type': 'application/json' } });
+      }
+      const neuesGeheimnis = generateWebhookSecret();
+      const mask = ['url_secret_ct', 'url_secret_iv', 'updated_at', 'letzter_empfang', 'letzter_empfang_art', 'letzter_empfang_info'].map(k => `updateMask.fieldPaths=${k}`).join('&');
+      const writeRes = await fetch(
+        `https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${docPath}?${mask}&currentDocument.exists=true`,
+        {
+          method: 'PATCH',
+          headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fields: { ...(await urlSecretFelder(neuesGeheimnis, env)), updated_at: { timestampValue: new Date().toISOString() } } })
+        }
+      );
+      if (!writeRes.ok) {
+        const errText = await writeRes.text();
+        throw new Error(`Firestore-Write fehlgeschlagen (${writeRes.status}): ${errText.slice(0, 200)}`);
+      }
+      return new Response(JSON.stringify({
+        success: true,
+        webhookUrl: `${requestOrigin}/webhook/${plattform}/${verifiedUid}/${neuesGeheimnis}`,
+        enabled: firestoreValue(vorhanden.fields?.enabled) === true
+      }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
+    }
+
     if (action === 'save') {
+      // Stufe 1 (Fehler 18): Nur den Satz (und bei Ablefy das Verkaufsmodell) ändern. Kommen keine Zugangsdaten mit und ist die Integration bereits
+      // vollständig eingerichtet und aktiv (alle Zugangsdaten gespeichert, URL-Geheimnis vorhanden), wird NUR dieses Feld geschrieben: Zugangsdaten,
+      // URL-Geheimnis, aktiv-Status, Abruf-Stand und Empfangsnachweis bleiben unberührt. Alle anderen Fälle laufen unverändert durch die Prüfungen unten.
+      const keineNeuenZugangsdaten = felder.every((f) => !(typeof body[f.bodyFeld] === 'string' && body[f.bodyFeld].trim().length > 0));
+      const gewaehlterSatzGueltig = MWST_SETTINGS_ERLAUBT.includes(mwstSetting);
+      const gewaehltesModell = body.verkaufsmodell === 'eigener_name' ? 'eigener_name' : (body.verkaufsmodell === 'reseller' ? 'reseller' : null);
+      if (keineNeuenZugangsdaten && (gewaehlterSatzGueltig || (plattform === 'ablefy' && gewaehltesModell))) {
+        const bestand = await firestoreGetDoc(docPath, adminToken);
+        const bf = bestand?.fields || {};
+        const alleDa = felder.every((f) => (f.verschluesselt ? !!firestoreValue(bf[`${f.firestoreFeld}_ct`]) : !!firestoreValue(bf[f.firestoreFeld])));
+        const hatUrl = !!(await urlSecretLesen(bf, env));
+        const merchantOk = plattform !== 'sumup' || !!firestoreValue(bf.merchant_code);
+        const modellOk = plattform !== 'ablefy' || gewaehltesModell || !!firestoreValue(bf.verkaufsmodell);
+        if (bestand && firestoreValue(bf.enabled) === true && alleDa && hatUrl && merchantOk && modellOk) {
+          const satzNeu = gewaehlterSatzGueltig ? mwstSetting : firestoreValue(bf.mwst_setting);
+          if (!MWST_SETTINGS_ERLAUBT.includes(satzNeu)) {
+            return new Response(JSON.stringify({ error: 'Bitte wähle den Umsatzsteuersatz für diese Integration.', code: 'MWST_PFLICHT' }), { status: 400, headers: { ...cors, 'Content-Type': 'application/json' } });
+          }
+          const felderNeu = { mwst_setting: { stringValue: satzNeu }, updated_at: { timestampValue: new Date().toISOString() } };
+          if (plattform === 'ablefy' && gewaehltesModell) felderNeu.verkaufsmodell = { stringValue: gewaehltesModell };
+          const maskTeil = Object.keys(felderNeu).map(k => `updateMask.fieldPaths=${k}`).join('&');
+          const teilRes = await fetch(
+            `https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${docPath}?${maskTeil}&currentDocument.exists=true`,
+            { method: 'PATCH', headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: felderNeu }) }
+          );
+          if (!teilRes.ok) {
+            const errText = await teilRes.text();
+            throw new Error(`Firestore-Write fehlgeschlagen (${teilRes.status}): ${errText.slice(0, 200)}`);
+          }
+          return new Response(JSON.stringify({
+            success: true,
+            webhookUrl: `${requestOrigin}/webhook/${plattform}/${verifiedUid}/${await urlSecretLesen(bf, env)}`,
+            mwstSetting: satzNeu
+          }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
+        }
+      }
       // Wie bei den Single-Feld-Plattformen bereits üblich: ALLE Felder müssen bei JEDEM
       // Speichern erneut ausgefüllt sein (kein "leer lassen = alten Wert behalten") — konsistent
       // mit dem bestehenden Stripe/Mollie/Digistore24/CopeCart-Verhalten, einfacher als ein

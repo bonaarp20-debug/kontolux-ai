@@ -90,6 +90,7 @@ globalThis.fetch = async (input, init = {}) => {
       const mask = qs.getAll('updateMask.fieldPaths');
       const neu = mask.length ? { ...(docs.get(pfad) || {}) } : {};
       for (const [k, v] of Object.entries(body.fields || {})) if (!mask.length || mask.includes(k)) neu[k] = v;
+      for (const k of mask) if (!(k in (body.fields || {}))) delete neu[k]; // Maskenfeld ohne Wert löscht das Feld (wie Firestore)
       docs.set(pfad, neu);
       return json(200, { name: pfad, fields: neu });
     }
