@@ -10465,18 +10465,23 @@ async function handleSumupWebhook(request, url, env, cors) {
 // Einschränkung, keine Nachlässigkeit dieser Implementierung. `WEBHOOK_SECRET_FELDER.ablefy`
 // hat deshalb `felder: []`: keine Zugangsdaten zu speichern, nur MwSt-Einstellung + url_secret.
 //
-// Dedup-Key bewusst NICHT nur `order_id` (obwohl in der Aufgabenstellung so benannt): Ablefy
-// feuert `order.installment.paid` MEHRFACH für dieselbe order_id (einmal pro Rate) — ein reiner
-// order_id-Dedup würde jede Rate ab der zweiten fälschlich als Duplikat verwerfen. Ebenso teilen
-// sich ein `...paid`- und ein späteres `...refunded`-Event dieselbe order_id. Der Key ist deshalb
-// `order_id + Event-Typ + created_at` (siehe ablefyEventKey) — bei einer echten Zustellungs-
-// Wiederholung (identisches Event) bleiben alle drei Teile gleich, bei einer neuen Rate oder
-// einem späteren Refund ändert sich mindestens `created_at`.
+// Dedup-Schlüssel (nach dem Ablefy-Bericht P korrigiert): `created_at` ist das KAUFDATUM der Bestellung, nicht der Zahlungszeitpunkt. Ein Schlüssel aus
+// order_id + Ereignis + created_at wäre ab der zweiten Rate bzw. Abo-Zahlung und bei einer zweiten Teilerstattung derselbe und würde die Zahlung als Duplikat
+// verwerfen. Der Schlüssel nimmt deshalb die Zahlungs- bzw. Erstattungs-`id` des Ereignisses (siehe ablefyEventKey); fehlt sie, gilt order_id + Ereignis +
+// Zahlungsdatum (success_date) + Betrag. Eine Zustellungs-Wiederholung (identisches Ereignis) bleibt damit ein Duplikat.
+//
+// Ereignisse (Ablefy-Hilfe, belegt): `payment.successful` und `refund.successful` melden je Zahlung bzw. Erstattung (laut Ablefy nicht bei allen Zahlungsarten).
+// `order.one_time.paid` meldet die eine Zahlung der Einmalzahlung. `order.installment.paid` und `order.limited_subscription.paid` bedeuten nach Drittanbietern
+// "alle Raten bezahlt" (einmal am Ende, kein Ereignis je Rate); `order.subscription.paid` gibt es nicht. Raten und Abo-Zahlungen laufen deshalb über
+// payment.successful. Wer die Raten so gebucht hat, bekommt das Abschlussereignis nicht noch einmal gebucht (ablefyBestellungMitZahlungen).
 
 // Hosts, von denen Kontolux eine Ablefy-Rechnung (invoice_link) abruft: die Ablefy-Domains samt Unterdomains (ablefy.io und myablefy.com laut Ablefy-Seiten
 // und API-Basis, elopage.com als frühere Marke). Ablefy sendet keine Signatur, der Link steht ungeprüft in der Nutzlast: jeder andere Host wird nicht abgerufen,
 // der Beleg entsteht dann ohne PDF. Liegen echte Rechnungen auf einem weiteren Ablefy-Host, hier ergänzen. [Annahme: Hostliste nicht live gegen Ablefy geprüft]
 const ABLEFY_PDF_HOSTS = ['ablefy.io', 'ablefy.com', 'myablefy.com', 'elopage.com'];
+
+// "Alle Raten bezahlt" (einmal am Ende, siehe Sektions-Kommentar): kein Ereignis je Zahlung
+const ABLEFY_ABSCHLUSS_EVENTS = new Set(['order.installment.paid', 'order.limited_subscription.paid']);
 
 const ABLEFY_BUCHEN_EVENTS = new Set([
   'order.one_time.paid', 'order.installment.paid', 'order.limited_subscription.paid', 'payment.successful'
@@ -10488,16 +10493,19 @@ const ABLEFY_REFUND_EVENTS = new Set([
 
 /**
  * Baut einen stabilen, dateiname-/Firestore-ID-tauglichen Schlüssel aus order_id + Event-Typ +
- * created_at (siehe Sektions-Kommentar für die Begründung) — wird sowohl als Dedup-Key als auch
+ * Zahlungs-/Erstattungs-ID bzw. Zahlungsdatum und Betrag (siehe Sektions-Kommentar für die Begründung) — wird sowohl als Dedup-Key als auch
  * als PDF-Dateiname-Suffix verwendet (siehe handleAblefyWebhook), damit eine Rechnung pro echtem
  * Zahlungsereignis archiviert wird, nicht pro order_id.
  * @param {string} orderId
  * @param {string} eventType
- * @param {string|undefined} createdAt
+ * @param {object} payload
  * @returns {string}
  */
-function ablefyEventKey(orderId, eventType, createdAt) {
-  return `${orderId}_${eventType}_${createdAt || ''}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+function ablefyEventKey(orderId, eventType, payload) {
+  const p = payload || {};
+  const zahlungId = p.id || p.transaction_id || p.payment_id || p.refunded_transfer_id;
+  const rest = zahlungId ? String(zahlungId) : `${p.success_date || p.created_date || p.created_at || ''}_${p.revenue || p.amount || ''}`;
+  return `${orderId}_${eventType}_${rest}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
 }
 
 /**
@@ -10526,6 +10534,22 @@ async function ablefyFamilieBeanspruchen(userId, orderId, art, familie, zahlungs
     return gelesen;
   }
   throw new Error(`Ablefy-Zahlungsmarker fehlgeschlagen (${res.status})`);
+}
+
+// Marker je Bestellung: "Zahlungen dieser Bestellung kommen über payment.successful". Lesefehler wirft (der Handler antwortet 503).
+async function ablefyBestellungMarkerPfad(userId, orderId) {
+  return `users/${userId}/webhook_processed/ablefy_bestellung_${(await sha256Hex(`${userId}|${orderId}`)).slice(0, 32)}`;
+}
+async function ablefyBestellungMitZahlungen(userId, orderId, adminToken) {
+  return !!(await firestoreGetDoc(await ablefyBestellungMarkerPfad(userId, orderId), adminToken));
+}
+async function ablefyBestellungMitZahlungenMerken(userId, orderId, adminToken) {
+  const res = await fetch(`https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${await ablefyBestellungMarkerPfad(userId, orderId)}`, {
+    method: 'PATCH',
+    headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: { processed_at: { timestampValue: new Date().toISOString() } } })
+  });
+  if (!res.ok) throw new Error(`Ablefy-Bestellmarker fehlgeschlagen (${res.status})`);
 }
 
 /**
@@ -10567,21 +10591,21 @@ function parseAblefyBody(text) {
 
 /**
  * Ablefy-Datum: "25.06.2026 14:54" (laut Ablefy-Doku) oder ISO — ungültig → jetzt.
- * Zeitzone (Stufe 1, Fehler 6): Ablefy dokumentiert für diese Angaben keine Zeitzone. Annahme: ein Zeitstempel OHNE Zonenangabe ist deutsche
- * Ortszeit (Europe/Berlin), wie sie der Kunde im Ablefy-Konto sieht. Es zählt dann der geschriebene Kalendertag (Mittag UTC fällt in Berlin immer auf
- * denselben Tag, siehe parseDigistore24Date); früher wurde 23:30 als UTC gelesen und rutschte in Berlin auf den Folgetag, am 31.12. ins Folgejahr.
- * Eine Angabe MIT Zone (Z oder +hh:mm) wird als exakter Zeitpunkt gelesen und in Berlin umgerechnet.
+ * Zeitzone (Stufe 1, Fehler 6, nach dem Ablefy-Bericht P korrigiert): Ablefys Zeitstempel sind UTC. Im Pipedream-Beispiel zeigen created_at ("19.01.2026 18:12"),
+ * created_date ("2026-01-19T18:12Z") und created_date_utc dieselbe Uhrzeit, obwohl Berlin im Januar UTC+1 hat. Eine Angabe ohne Zone wird deshalb als UTC gelesen und
+ * nach Berlin umgerechnet (23:30 UTC am 31.12. ist in Berlin der 01.01.); eine Angabe mit Zone (Z, +hh:mm) als exakter Zeitpunkt. Nur ein Datum ohne Uhrzeit gilt als
+ * Kalendertag (Mittag UTC). Bevorzugt werden die ISO-Felder mit Zone (siehe ablefyEventToBeleg). [Annahme UTC aus einem Beispiel, nicht aus der Ablefy-Doku: im Gate mit einem echten Kauf prüfen]
  */
 function parseAblefyDatum(raw) {
   const text = String(raw || '').trim();
   const m = text.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:[ T](\d{1,2}):(\d{2}))?/);
   if (m) {
-    const d = new Date(Date.UTC(+m[3], +m[2] - 1, +m[1], 12, 0));
+    const d = new Date(Date.UTC(+m[3], +m[2] - 1, +m[1], m[4] === undefined ? 12 : +m[4], m[4] === undefined ? 0 : +m[5]));
     return isNaN(d.getTime()) ? new Date() : d;
   }
-  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/);
+  const iso = text.match(/^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?))?$/);
   if (iso) {
-    const d = new Date(Date.UTC(+iso[1], +iso[2] - 1, +iso[3], 12, 0));
+    const d = new Date(iso[2] ? `${iso[1]}T${iso[2]}Z` : `${iso[1]}T12:00:00Z`);
     return isNaN(d.getTime()) ? new Date() : d;
   }
   const d = text ? new Date(text) : new Date();
@@ -10643,7 +10667,7 @@ function ablefyBuchungsbetrag(payload, modell, mwstSetting) {
 function ablefyEventToBeleg(payload, istRueckerstattung, modell = 'reseller', mwstSetting = null) {
   const productName = payload.product?.name || null;
   const email = payload.payer?.email || payload.email || null;
-  const gueltigesDatum = parseAblefyDatum(payload.success_date || payload.created_at);
+  const gueltigesDatum = parseAblefyDatum(payload.success_date || payload.created_date || payload.success_date_utc || payload.created_date_utc || payload.created_at); // ISO mit Zone vor dem Kaufdatum
   const monatJahr = BERLIN_MONAT_JAHR_FORMATTER.format(gueltigesDatum);
   const betrag = ablefyBuchungsbetrag(payload, modell, mwstSetting);
   const quelle = 'ablefy_webhook';
@@ -10724,7 +10748,7 @@ async function handleAblefyWebhook(request, url, env, cors) {
     }
 
     const eventType = payload.event || payload.action || '';
-    const eventKey = ablefyEventKey(orderId, eventType, payload.created_at);
+    const eventKey = ablefyEventKey(orderId, eventType, payload);
 
     if (await isAlreadyProcessed(userId, eventKey, adminToken)) {
       return new Response(JSON.stringify({ received: true, dedup: true }), {
@@ -10752,11 +10776,18 @@ async function handleAblefyWebhook(request, url, env, cors) {
 
     // Eine Ereignisfamilie je Zahlung (Stufe 1, Fehler 7): Ereignis der anderen Familie zur selben Bestellung bucht nicht noch einmal.
     const familie = eventType.startsWith('order.') ? 'bestellung' : 'zahlung';
-    const zahlungId = payload.payment_id || payload.transaction_id || payload.payment?.id || payload.transaction?.id;
-    const zahlungsSchluessel = zahlungId ? `id:${zahlungId}` : `${belegData.bezahlt_am}|${Math.round(belegData.betrag * 100)}`;
+    // Schlüssel der Zahlung über beide Familien: Zahlungstag und Betrag (die Zahlungs-ID gibt es nur im Zahlungsereignis, nicht im Bestellereignis)
+    const zahlungsSchluessel = `${belegData.bezahlt_am}|${Math.round(belegData.betrag * 100)}`;
     let geltendeFamilie;
     try {
+      // "Alle Raten bezahlt" (Abschlussereignis): wurden die Raten dieser Bestellung über payment.successful gebucht, gibt es nichts zu buchen
+      if (!istRueckerstattung && ABLEFY_ABSCHLUSS_EVENTS.has(eventType) && await ablefyBestellungMitZahlungen(userId, orderId, adminToken)) {
+        return new Response(JSON.stringify({ received: true, ignored: 'raten_ueber_zahlungsereignisse' }), {
+          status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'duplikat' }
+        });
+      }
       geltendeFamilie = await ablefyFamilieBeanspruchen(userId, orderId, istRueckerstattung ? 'erstattung' : 'einnahme', familie, zahlungsSchluessel, adminToken);
+      if (!istRueckerstattung && geltendeFamilie === 'zahlung' && familie === 'zahlung') await ablefyBestellungMitZahlungenMerken(userId, orderId, adminToken);
     } catch (e) {
       // Marker nicht lesbar oder nicht schreibbar: weder doppelt buchen noch verwerfen, Ablefy soll wiederholen
       console.error('Ablefy-Webhook: Zahlungsmarker nicht verfügbar, Wiederholung angefordert:', e.message, 'userId=', kurz(userId));

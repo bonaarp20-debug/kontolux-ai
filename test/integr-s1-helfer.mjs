@@ -158,7 +158,7 @@ export function config(plattform, felder = {}, mwst = '19', uid = USER) {
   docs.set(`users/${uid}/webhook_secrets/${plattform}`, { url_secret_ct: S(ENC.ct), url_secret_iv: S(ENC.iv), enabled: { booleanValue: true }, ...(mwst ? { mwst_setting: S(mwst) } : {}), ...out });
 }
 export async function post(plattform, body, headers = {}, secret = URL_SECRET) {
-  const res = await worker.fetch(new Request(`https://worker.test/webhook/${plattform}/${USER}/${secret}`, { method: 'POST', headers, body }), env, ctx);
+  const res = await worker.fetch(new Request(`https://worker.test/webhook/${plattform}/${USER}/${secret}`, { method: 'POST', headers: { 'CF-Connecting-IP': '198.51.100.' + (1 + Math.floor(Math.random() * 250)), ...headers }, body }), env, ctx); // wechselnde IP: die Bremse je IP soll die Tests nicht stören
   return { status: res.status, text: await res.text(), interneHeader: res.headers.has('X-Kontolux-Empfang') };
 }
 export async function settings(body) {

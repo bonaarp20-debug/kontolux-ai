@@ -8,14 +8,19 @@ const zahlung = (extra = {}) => ({ event: 'order.one_time.paid', order_id: 'A-1'
 const sende = (payload) => post('ablefy', JSON.stringify(payload), J);
 const nr = (b) => w(b, 'rechnungsnr');
 
-// ── Fehler 6: Zeitzone ───────────────────────────────────────────────────────────────────────────────────
-test('Ablefy-Zeitstempel ohne Zeitzone gelten als Berliner Ortszeit: 31.12. 23:30 bleibt am 31.12., auch im ISO-Format ohne Zone', async () => {
+// ── Fehler 6: Zeitzone (nach dem Ablefy-Bericht P korrigiert: Ablefy-Zeitstempel sind UTC) ───────────────
+test('Ablefy-Zeitstempel sind UTC (Pipedream-Beispiel: created_at und created_date_utc gleich): 23:30 UTC am 31.12. ist in Berlin der 01.01.; ISO-Felder mit Z haben Vorrang', async () => {
   zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
-  const faelle = [['T1', '31.12.2026 23:30', '2026-12-31'], ['T2', '25.06.2026 23:30', '2026-06-25'], ['T3', '2026-12-31 23:30:00', '2026-12-31'], ['T4', '2026-12-31T22:30:00Z', '2026-12-31'], ['T5', '2026-12-31T23:30:00Z', '2027-01-01'], ['T6', '2026-06-25T21:30:00+00:00', '2026-06-25'], ['T7', '01.01.2027 00:10', '2027-01-01']];
+  const faelle = [
+    ['T1', { created_at: '31.12.2026 23:30' }, '2027-01-01'], ['T2', { created_at: '31.12.2026 22:30' }, '2026-12-31'],
+    ['T3', { created_at: '25.06.2026 21:30' }, '2026-06-25'], ['T4', { created_at: '25.06.2026 22:30' }, '2026-06-26'],
+    ['T5', { created_at: '2026-12-31 23:30:00' }, '2027-01-01'], ['T6', { success_date: '2026-12-31T22:30:00Z' }, '2026-12-31'],
+    ['T7', { success_date: '2026-12-31T23:30:00Z' }, '2027-01-01'], ['T8', { created_at: '01.06.2026 10:00', success_date: '2026-07-15T10:00Z' }, '2026-07-15'],
+    ['T9', { created_at: '01.06.2026 10:00', created_date_utc: '20.07.2026 10:00' }, '2026-07-20'], ['T10', { created_at: '25.06.2026' }, '2026-06-25'],
+  ];
   for (const [id, zeit, soll] of faelle) {
-    await sende(zahlung({ order_id: id, created_at: zeit, invoice_number: id }));
-    const b = belege('ablefy_webhook').find((x) => nr(x) === id);
-    assert.equal(w(b, 'bezahlt_am'), soll, `${zeit}`);
+    await sende(zahlung({ order_id: id, created_at: undefined, ...zeit, invoice_number: id }));
+    assert.equal(w(belege('ablefy_webhook').find((x) => nr(x) === id), 'bezahlt_am'), soll, JSON.stringify(zeit));
   }
 });
 
@@ -112,17 +117,30 @@ test('H2: Rate 1 über die Bestellfamilie, spätere Raten nur noch über die Zah
   assert.equal(belege('ablefy_webhook').length, 3);
 });
 
-test('H2: Abo (unbefristet): Zahlungen kommen nur über payment.successful, danach nur über order.*.paid: alle werden gebucht', async () => {
+test('Ablefy-Bericht W1: order.installment.paid / order.limited_subscription.paid melden "alle Raten bezahlt": wurden die Raten über payment.successful gebucht, wird das Abschlussereignis nicht noch einmal gebucht; wer nur Bestellereignisse abonniert, bekommt es weiter gebucht', async () => {
   zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
-  await sende(zahlung({ event: 'payment.successful', order_id: 'ABO-1', created_at: '05.06.2026 08:00' }));
-  await sende(zahlung({ event: 'order.limited_subscription.paid', order_id: 'ABO-1', created_at: '05.07.2026 08:00' }));
-  assert.equal(belege('ablefy_webhook').length, 2);
+  await sende(zahlung({ event: 'payment.successful', order_id: 'ABO-1', created_at: '05.06.2026 08:00', success_date: '2026-06-05T08:00Z', id: 'z1' }));
+  await sende(zahlung({ event: 'payment.successful', order_id: 'ABO-1', created_at: '05.06.2026 08:00', success_date: '2026-07-05T08:00Z', id: 'z2' }));
+  await sende(zahlung({ event: 'order.limited_subscription.paid', order_id: 'ABO-1', created_at: '05.06.2026 08:00', success_date: '2026-08-05T08:00Z', revenue: '357.00' }));
+  assert.equal(belege('ablefy_webhook').length, 2, 'Abschlussereignis nicht zusätzlich');
+  await sende(zahlung({ event: 'order.installment.paid', order_id: 'NUR-ORDER', created_at: '05.06.2026 08:00' }));
+  assert.equal(belege('ablefy_webhook').length, 3, 'ohne Zahlungsereignisse bleibt das Bestellereignis die Quelle');
 });
 
-test('H2: Mit gleicher Zahlungs-ID gilt dieselbe Zahlung auch bei abweichendem Zeitstempel als eine', async () => {
+test('Ablefy-Bericht W5: created_at ist das Kaufdatum. Zweite und weitere Raten/Abo-Zahlungen mit demselben created_at werden nicht als Duplikat verworfen (Schlüssel aus Zahlungs-ID), ebenso eine zweite Teilerstattung', async () => {
   zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
-  await sende(zahlung({ event: 'order.one_time.paid', order_id: 'ID-1', payment_id: 'P9', created_at: '30.06.2026 23:59' }));
-  await sende(zahlung({ event: 'payment.successful', order_id: 'ID-1', payment_id: 'P9', created_at: '02.07.2026 00:01' }));
+  for (const [id, monat] of [['p1', '06'], ['p2', '07'], ['p3', '08']]) await sende(zahlung({ event: 'payment.successful', order_id: 'K-1', created_at: '01.06.2026 10:00', success_date: `2026-${monat}-01T10:00Z`, id }));
+  assert.equal(belege('ablefy_webhook').filter((b) => w(b, 'typ') === 'rechnung_ausgehend').length, 3);
+  await sende(zahlung({ event: 'payment.successful', order_id: 'K-1', created_at: '01.06.2026 10:00', success_date: '2026-07-01T10:00Z', id: 'p2' })); // Wiederholung
+  assert.equal(belege('ablefy_webhook').length, 3, 'Wiederholung bleibt Duplikat');
+  for (const [id, teil] of [['r1', '20.00'], ['r2', '30.00']]) await sende(zahlung({ event: 'refund.successful', order_id: 'K-1', created_at: '01.06.2026 10:00', success_date: '2026-08-10T10:00Z', revenue: teil, id }));
+  assert.equal(belege('ablefy_webhook').filter((b) => w(b, 'typ') === 'rechnung_eingehend').length, 2, 'zwei Teilerstattungen');
+});
+
+test('H2: Gleiche Zahlung über beide Familien mit abweichendem created_at (Kaufdatum) aber gleichem success_date wird nur einmal gebucht', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'order.one_time.paid', order_id: 'ID-1', created_at: '30.06.2026 10:00', success_date: '2026-07-01T10:00Z' }));
+  await sende(zahlung({ event: 'payment.successful', order_id: 'ID-1', created_at: '01.07.2026 10:00', success_date: '2026-07-01T10:00Z', id: 'x9' }));
   assert.equal(belege('ablefy_webhook').length, 1);
 });
 
