@@ -1,0 +1,160 @@
+// Gemeinsame Test-Attrappen für die Integrations-Fehlerbehebung Stufe 1 (integr-s1-*.test.mjs).
+// In-Memory-Firestore (GET/PATCH mit updateMask und currentDocument.exists, DELETE, Auflisten), nachgebaute Plattform-APIs
+// (PayPal-Prüf-API, SumUp, Mollie, Storage, Ablefy-PDF-Hosts) und KV mit list(). Kein Netz, keine echten Daten, keine Secrets.
+import crypto from 'node:crypto';
+
+export const USER = 'testuser123';
+export const URL_SECRET = 'urlsecret_integrationstest_abc';
+export const docs = new Map();
+export const FS = 'https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents';
+export const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
+export const S = (v) => ({ stringValue: v });
+
+// Steuerbare Plattform-Zustände
+export const api = {
+  paypalGesehen: [],        // Bodies (Text) der Aufrufe an verify-webhook-signature
+  paypalAntwort: 'SUCCESS',
+  sumupTransaktionen: [],   // items der history-API
+  sumupKeyGueltig: true,
+  sumupAnfragen: [],
+  mollie: new Map(),        // id → Zahlung (v2/payments)
+  pdfAntworten: new Map(),  // URL → () => Response
+  pdfAbrufe: [],            // abgerufene URLs
+  storageUploads: 0,
+  fsFehler: null,           // (url, method) → Response | null (Fehler einspielen)
+  vorPatch: null,           // async (pfad) – Hook, um Gleichzeitigkeit nachzustellen
+};
+
+const holeKind = (pfad) => [...docs.keys()].filter((k) => k.startsWith(pfad + '/') && k.split('/').length === pfad.split('/').length + 1);
+
+globalThis.fetch = async (input, init = {}) => {
+  const url = typeof input === 'string' ? input : input.url;
+  const method = (init.method || 'GET').toUpperCase();
+  if (url.startsWith('https://identitytoolkit.googleapis.com/v1/accounts:lookup')) return json(200, { users: [{ localId: USER, email: 't@example.com', emailVerified: true }] });
+  if (url.startsWith('https://oauth2.googleapis.com/token')) return json(200, { access_token: 'test-token', expires_in: 3600 });
+  // PayPal
+  if (url === 'https://api-m.paypal.com/v1/oauth2/token') return json(200, { access_token: 'pp-token' });
+  if (url === 'https://api-m.paypal.com/v1/notifications/verify-webhook-signature') {
+    api.paypalGesehen.push(String(init.body));
+    return json(200, { verification_status: api.paypalAntwort });
+  }
+  // Mollie
+  if (url.startsWith('https://api.mollie.com/v2/payments/')) {
+    const [id, unter] = url.slice('https://api.mollie.com/v2/payments/'.length).split('/').map(decodeURIComponent);
+    if (unter) return json(200, { _embedded: { [unter]: [] } });
+    return api.mollie.has(id) ? json(200, api.mollie.get(id)) : json(404, { title: 'Not Found' });
+  }
+  // SumUp
+  if (url.startsWith('https://api.sumup.com/')) {
+    if (!api.sumupKeyGueltig) return json(401, { title: 'Unauthorized' });
+    if (url.startsWith('https://api.sumup.com/v0.1/me')) return json(200, { merchant_profile: { merchant_code: 'MTEST123' } });
+    if (url.includes('/v2.1/merchants/MTEST123/transactions/history')) {
+      api.sumupAnfragen.push(url);
+      const q = new URL(url).searchParams;
+      const seit = q.get('oldest_time');
+      const limit = Number(q.get('limit') || 100);
+      const offset = Number(q.get('offset') || 0);
+      const alle = api.sumupTransaktionen.filter((t) => !seit || t.timestamp >= seit).sort((a, b) => (a.timestamp < b.timestamp ? -1 : 1));
+      const seite = alle.slice(offset, offset + limit);
+      const links = offset + limit < alle.length ? [{ rel: 'next', href: `/v2.1/merchants/MTEST123/transactions/history?order=ascending&limit=${limit}&oldest_time=${encodeURIComponent(seit)}&offset=${offset + limit}` }] : [];
+      return json(200, { items: seite, links });
+    }
+  }
+  // PDF-Hosts (Ablefy und Fremde) und Storage
+  if (api.pdfAntworten.has(url)) { api.pdfAbrufe.push(url); return api.pdfAntworten.get(url)(init); }
+  if (url.startsWith('https://storage.googleapis.com/upload/')) { api.storageUploads++; return json(200, {}); }
+  // Firestore
+  if (url.startsWith(FS + ':commit')) return json(200, { commitTime: new Date().toISOString() });
+  if (url.startsWith(FS + ':runQuery')) return json(200, []);
+  if (url.startsWith(FS + '/')) {
+    if (api.fsFehler) { const f = api.fsFehler(url, method); if (f) return f; }
+    const [pfadRoh, query = ''] = url.slice(FS.length + 1).split('?');
+    const pfad = decodeURIComponent(pfadRoh);
+    const qs = new URLSearchParams(query);
+    if (method === 'GET') {
+      if (pfad.split('/').length % 2 === 1) return json(200, { documents: holeKind(pfad).map((k) => ({ name: `projects/kontolux-ai/databases/(default)/documents/${k}`, fields: docs.get(k) })) });
+      return docs.has(pfad) ? json(200, { name: pfad, fields: docs.get(pfad) }) : json(404, { error: 'not found' });
+    }
+    if (method === 'DELETE') { docs.delete(pfad); return json(200, {}); }
+    if (method === 'PATCH') {
+      if (api.vorPatch) await api.vorPatch(pfad);
+      const body = JSON.parse(init.body || '{}');
+      if (qs.get('currentDocument.exists') === 'false' && docs.has(pfad)) return json(409, { error: 'exists' });
+      if (qs.get('currentDocument.exists') === 'true' && !docs.has(pfad)) return json(404, { error: 'not found' });
+      const mask = qs.getAll('updateMask.fieldPaths');
+      const neu = mask.length ? { ...(docs.get(pfad) || {}) } : {};
+      for (const [k, v] of Object.entries(body.fields || {})) if (!mask.length || mask.includes(k)) neu[k] = v;
+      docs.set(pfad, neu);
+      return json(200, { name: pfad, fields: neu });
+    }
+  }
+  throw new Error('Unerwarteter fetch im Test: ' + method + ' ' + url);
+};
+
+export const TEST_TOKEN_KEY = 'test-token-encryption-key-0123456789';
+const aesKey = () => crypto.createHash('sha256').update(TEST_TOKEN_KEY).digest();
+export function verschluesselSync(klartext) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', aesKey(), iv);
+  const ct = Buffer.concat([c.update(klartext, 'utf8'), c.final(), c.getAuthTag()]);
+  return { ct: ct.toString('base64'), iv: iv.toString('base64') };
+}
+export function geheimnisLesen(doc, feld) {
+  const ct = Buffer.from(w(doc, `${feld}_ct`), 'base64');
+  const iv = Buffer.from(w(doc, `${feld}_iv`), 'base64');
+  const d = crypto.createDecipheriv('aes-256-gcm', aesKey(), iv);
+  d.setAuthTag(ct.subarray(ct.length - 16));
+  return Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()]).toString('utf8');
+}
+
+export const kvMap = new Map();
+const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+export const env = {
+  FIREBASE_ADMIN_CLIENT_EMAIL: 'test@example.iam.gserviceaccount.com',
+  TOKEN_ENCRYPTION_KEY: TEST_TOKEN_KEY,
+  FIREBASE_ADMIN_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+  PROFIL_KV: {
+    get: async (k) => kvMap.get(k) ?? null,
+    put: async (k, v) => { kvMap.set(k, String(v)); },
+    delete: async (k) => { kvMap.delete(k); },
+    list: async ({ prefix = '' } = {}) => ({ keys: [...kvMap.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }),
+  },
+  ABO_KV: { get: async () => null, put: async () => {} },
+  PDF_RESULTS: { get: async () => null, put: async () => {} },
+};
+export const ctx = { waitUntil: () => {}, passThroughOnException: () => {} };
+export const worker = (await import('../worker.js')).default;
+
+export const w = (f, k) => f?.[k]?.stringValue ?? f?.[k]?.doubleValue ?? f?.[k]?.booleanValue;
+export function config(plattform, felder = {}, mwst = '19') {
+  const ENC = verschluesselSync(URL_SECRET);
+  const out = {};
+  const SECRET_FELDER = ['client_secret', 'passphrase', 'webhook_secret', 'api_key', 'stripe_signing_secret'];
+  for (const [k, v] of Object.entries(felder)) {
+    if (SECRET_FELDER.includes(k) && v && v.stringValue !== undefined) {
+      const e = verschluesselSync(v.stringValue);
+      out[`${k}_ct`] = S(e.ct); out[`${k}_iv`] = S(e.iv);
+    } else out[k] = v;
+  }
+  docs.set(`users/${USER}/webhook_secrets/${plattform}`, { url_secret_ct: S(ENC.ct), url_secret_iv: S(ENC.iv), enabled: { booleanValue: true }, ...(mwst ? { mwst_setting: S(mwst) } : {}), ...out });
+}
+export async function post(plattform, body, headers = {}, secret = URL_SECRET) {
+  const res = await worker.fetch(new Request(`https://worker.test/webhook/${plattform}/${USER}/${secret}`, { method: 'POST', headers, body }), env, ctx);
+  return { status: res.status, text: await res.text(), interneHeader: res.headers.has('X-Kontolux-Empfang') };
+}
+export async function settings(body) {
+  const res = await worker.fetch(new Request('https://worker.test/webhook-settings', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://app.kontolux-ai.de', Authorization: 'Bearer test-id-token', 'CF-Connecting-IP': '203.0.113.' + (1 + Math.floor(Math.random() * 200)) }, body: JSON.stringify(body) }), env, ctx);
+  let b = null; try { b = await res.json(); } catch { /* leer */ }
+  return { status: res.status, body: b };
+}
+export const belege = (quelle) => [...docs.entries()].filter(([p, f]) => p.startsWith(`users/${USER}/dokumente/`) && f.quelle?.stringValue === quelle).map(([, f]) => f);
+export const empfang = (plattform) => w(docs.get(`users/${USER}/webhook_secrets/${plattform}`), 'letzter_empfang_art');
+export const zuruecksetzen = () => { docs.clear(); kvMap.clear(); api.paypalGesehen.length = 0; api.mollie.clear(); api.sumupTransaktionen.length = 0; api.sumupAnfragen.length = 0; api.pdfAntworten.clear(); api.pdfAbrufe.length = 0; api.storageUploads = 0; api.fsFehler = null; api.vorPatch = null; api.sumupKeyGueltig = true; api.paypalAntwort = 'SUCCESS'; };
+
+export function stripeSigniert(body, secret, t = Math.floor(Date.now() / 1000)) {
+  return { 'Stripe-Signature': `t=${t},v1=${crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex')}` };
+}
+export function shopifySigniert(topic, obj, secret, id = crypto.randomUUID()) {
+  const body = JSON.stringify(obj);
+  return { body, headers: { 'Content-Type': 'application/json', 'X-Shopify-Topic': topic, 'X-Shopify-Webhook-Id': id, 'X-Shopify-Hmac-Sha256': crypto.createHmac('sha256', secret).update(body).digest('base64') } };
+}

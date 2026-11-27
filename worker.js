@@ -8394,6 +8394,68 @@ export function mwstSettingAnwenden(belegData, mwstSetting) {
   return kategorie;
 }
 
+// Gemeinsamer Anfang beider Satz-offen-Hinweise (Keine Angabe und Fremdwährung). Der DATEV-Export erkennt Plattformbelege ohne Satz daran.
+export const SATZ_OFFEN_PRAEFIX = 'Steuersatz offen:';
+
+// ── Fremdwährung (Stufe 1, Sofortmaßnahme) ───────────────────────────────────────────────────────
+// Der Beleg-Betrag ist immer eine Euro-Zahl. Eine echte Umrechnung kommt später im Steuerkern; bis dahin wird ein Betrag in
+// Fremdwährung NICHT umgerechnet (kein Raten eines Kurses), sondern als solcher gekennzeichnet: sichtbarer Hinweis im Buchungstext, Währung im Namen,
+// bei Regelbesteuerten bleibt der Steuersatz offen (kein Satz aus der Einstellung, Kategorie leer). Kleinunternehmer ('keine') bekommen nur den Hinweis.
+
+// Nachkommastellen je Währung für Stripe-Beträge (kleinste Einheit). Quelle: docs.stripe.com/currencies (Abschnitte "Zero-decimal currencies",
+// "Three-decimal currencies" und "Special cases"), Stand 28.11.2026; deckt sich mit ISO 4217.
+// Ohne Nachkommastellen: der Stripe-Betrag ist schon der volle Betrag.
+const STRIPE_NULL_DEZIMAL = new Set(['BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'VND', 'VUV', 'XAF', 'XOF', 'XPF']);
+// Drei Nachkommastellen (letzte Stelle bei Stripe immer 0).
+const STRIPE_DREI_DEZIMAL = new Set(['BHD', 'JOD', 'KWD', 'OMR', 'TND']);
+// Sonderfälle ISK und UGX: laut Stripe Nulldezimalwährungen, die API verlangt aus Rückwärtskompatibilität aber zwei Stellen (Dezimalteil immer 00),
+// also wie 2 Stellen teilen. HUF und TWD sind bei Stripe-Zahlungen normale Zwei-Dezimal-Währungen.
+export function stripeNachkommastellen(waehrung) {
+  const w = String(waehrung || '').toUpperCase();
+  if (STRIPE_NULL_DEZIMAL.has(w)) return 0;
+  if (STRIPE_DREI_DEZIMAL.has(w)) return 3;
+  return 2;
+}
+/** Stripe-Betrag in kleinster Einheit → Betrag in der Währung (JPY 1000 → 1000, USD 5000 → 50, KWD 12000 → 12). */
+export function stripeBetragAusKleinsterEinheit(betrag, waehrung) {
+  const stellen = stripeNachkommastellen(waehrung);
+  const teiler = Math.pow(10, stellen);
+  return Math.round(((Number(betrag) || 0) / teiler) * teiler) / teiler;
+}
+
+/** Währungscode eines Zahlungsobjekts: '' für Euro oder fehlende Angabe, sonst der bereinigte Code in Großbuchstaben. */
+export function fremdwaehrungCode(waehrung) {
+  const roh = String(waehrung == null ? '' : waehrung).trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+  return roh && roh !== 'EUR' ? roh : '';
+}
+
+/**
+ * Kennzeichnet einen Beleg in Fremdwährung (siehe Kommentar oben). Betrag bleibt unverändert.
+ * @param {object} belegData
+ * @param {string|null|undefined} waehrung - Währungscode der Plattform
+ * @param {string|null|undefined} mwstSetting - Satz-Einstellung der Integration ('keine' = Kleinunternehmer)
+ * @returns {boolean} true, wenn der Beleg in Fremdwährung war und gekennzeichnet wurde
+ */
+export function fremdwaehrungAnwenden(belegData, waehrung, mwstSetting) {
+  const code = fremdwaehrungCode(waehrung);
+  if (!code) return false;
+  const stellen = stripeNachkommastellen(code);
+  const betragText = (Number(belegData.betrag) || 0).toFixed(stellen).replace('.', ',');
+  const hinweis = `Fremdwährung: ${betragText} ${code}, nicht in Euro umgerechnet, bitte prüfen.`;
+  const text = String(belegData.buchungstext || '');
+  if (!text.includes(hinweis)) belegData.buchungstext = text ? `${text} · ${hinweis}` : hinweis;
+  const nameText = String(belegData.name || '');
+  if (nameText && !nameText.includes(`(${code})`)) belegData.name = `${nameText} (${code})`;
+  // Satz offen nur bei Einnahmen von Regelbesteuerten: ohne Kurs lässt sich weder Brutto noch Umsatzsteuer festlegen.
+  if (belegData.typ === 'rechnung_ausgehend' && mwstSetting !== 'keine') {
+    belegData.mwst_satz = 'keine';
+    delete belegData.kategorie;
+    const offen = `${SATZ_OFFEN_PRAEFIX} Betrag in Fremdwährung, bitte Satz und Betrag im Beleg ergänzen.`;
+    if (!String(belegData.buchungstext).includes(SATZ_OFFEN_PRAEFIX)) belegData.buchungstext = `${belegData.buchungstext} · ${offen}`;
+  }
+  return true;
+}
+
 /**
  * Lädt eine Rechnungs-PDF-URL herunter und archiviert sie in Firebase Storage unter
  * users/{userId}/belege/{platformPrefix}_{fileNameSuffix}.pdf — per REST-API (Firebase-Storage-
@@ -8537,7 +8599,8 @@ function stripeEventToBeleg(event) {
     return {
       typ: 'rechnung_ausgehend',
       // amount_received = tatsächlich eingezogener Betrag (bei Teil-Captures < amount)
-      betrag: (obj.amount_received || obj.amount || 0) / 100,
+      // Nachkommastellen je Währung (JPY ohne, KWD mit drei Stellen), nicht pauschal durch 100
+      betrag: stripeBetragAusKleinsterEinheit(obj.amount_received || obj.amount || 0, obj.currency),
       absender,
       bezahlt: true,
       bezahlt_am: unixToDatumString(obj.created),
@@ -8562,7 +8625,7 @@ function stripeEventToBeleg(event) {
     if (!(obj.amount > 0)) return null;
     return {
       typ: 'rechnung_eingehend',
-      betrag: obj.amount / 100,
+      betrag: stripeBetragAusKleinsterEinheit(obj.amount, obj.currency),
       absender: 'Stripe-Kunde',
       bezahlt: true,
       bezahlt_am: unixToDatumString(obj.created),
@@ -8858,8 +8921,11 @@ async function handleStripeWebhook(request, url, env, cors) {
         waehrung: obj.currency || null, leistungHerkunft: istErst ? 'erstattungsdatum' : 'zahlungsdatum',
       }));
     }
+    // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
+    if (belegData.typ === 'rechnung_eingehend') fremdwaehrungAnwenden(belegData, event.data?.object?.currency, firestoreValue(fields.mwst_setting));
     if (belegData.typ === 'rechnung_ausgehend') {
-      const kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(fields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
+      let kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(fields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
+      if (fremdwaehrungAnwenden(belegData, event.data?.object?.currency, firestoreValue(fields.mwst_setting))) kategorie = belegData.kategorie || null;
       // sachkonto ist optional und wird von DATEV-Export/Monatsabschluss ohnehin live aus
       // `kategorie` per resolveSachkonto() aufgelöst (siehe worker.js oben) — hier zusätzlich
       // gesetzt nur für die Beleg-Detailanzeige, analog zu BELEG_MANUELL. Scheitert der
@@ -9002,8 +9068,8 @@ async function mollieErstattungenBuchen(userId, payment, apiKey, env, adminToken
   };
   const posten = [];
   try {
-    if (hatErstattung) for (const r of await hole('refunds')) if (r.status === 'refunded') posten.push({ id: r.id, art: 'Rückerstattung', betrag: wert(r.amount), datum: r.createdAt, text: r.description });
-    if (hatRueckbuchung) for (const c of await hole('chargebacks')) if (!c.reversedAt) posten.push({ id: c.id, art: 'Rückbuchung', betrag: wert(c.amount), datum: c.createdAt, text: c.reason?.description });
+    if (hatErstattung) for (const r of await hole('refunds')) if (r.status === 'refunded') posten.push({ id: r.id, art: 'Rückerstattung', waehrung: r.amount?.currency, betrag: wert(r.amount), datum: r.createdAt, text: r.description });
+    if (hatRueckbuchung) for (const c of await hole('chargebacks')) if (!c.reversedAt) posten.push({ id: c.id, art: 'Rückbuchung', waehrung: c.amount?.currency, betrag: wert(c.amount), datum: c.createdAt, text: c.reason?.description });
   } catch (e) {
     // Nicht kritisch für die Zahlung selbst — beim nächsten Webhook-Aufruf erneut versucht.
     console.warn('Mollie-Webhook: Erstattungen abrufen fehlgeschlagen:', e.message, 'paymentId=', payment.id);
@@ -9034,6 +9100,7 @@ async function mollieErstattungenBuchen(userId, payment, apiKey, env, adminToken
       await steuerfallFuerPlattformBeleg('mollie', erstBeleg, payment, { env, userId, adminToken, bezugRef: refBereinigen('mollie', payment.id), original: { beleg_id: origId, gegenpartei: null },
         waehrung: payment.amount?.currency || null, leistungHerkunft: 'erstattungsdatum', ohneSteuer: true });
     }
+    fremdwaehrungAnwenden(erstBeleg, p.waehrung, null); // Fremdwährung (Stufe 1): nur Hinweis, Erstattungen tragen keinen Satz
     await writeBelegAsAdmin(userId, erstBeleg, env, adminToken);
     await markAsProcessed(userId, p.id, adminToken);
     await incrementWebhookBelegCount(userId, env);
@@ -9153,10 +9220,12 @@ async function handleMollieWebhook(request, url, env, cors) {
       const kategorie = plattformAn
         ? (await steuerfallFuerPlattformBeleg('mollie', belegData, payment, { env, userId, adminToken, mwstSetting: firestoreValue(fields.mwst_setting), ref: refBereinigen('mollie', payment.id), waehrung: payment.amount?.currency || null })).kategorie
         : mwstSettingAnwenden(belegData, firestoreValue(fields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
+      // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
+      const fremdKategorie = fremdwaehrungAnwenden(belegData, payment.amount?.currency, firestoreValue(fields.mwst_setting)) ? (belegData.kategorie || null) : kategorie;
       try {
         const profilDoc = await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken);
         const skr = firestoreValue(profilDoc?.fields?.datev_skr) || 'SKR03';
-        belegData.sachkonto = resolveSachkonto(kategorie, skr) || '';
+        belegData.sachkonto = resolveSachkonto(fremdKategorie, skr) || '';
       } catch (e) {
         console.warn('Mollie-Webhook: datev_skr-Lookup fehlgeschlagen, sachkonto bleibt leer:', e.message);
       }
@@ -9421,8 +9490,12 @@ async function handleDigistore24Webhook(request, url, env, cors) {
     const mwstSetting = firestoreValue(configFields.mwst_setting) || null; // R2: kein Standard '19'
     const belegData = digistore24EventToBeleg(fields, mwstSetting, istErstattung);
 
+    // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
+    const waehrungDigi = digistore24FieldValue(fields, 'currency');
+    if (istErstattung) fremdwaehrungAnwenden(belegData, waehrungDigi, null);
     if (!istErstattung) {
-      const kategorie = mwstSettingAnwenden(belegData, mwstSetting); // R2: ohne Wahl kein Satz (satz_offen)
+      let kategorie = mwstSettingAnwenden(belegData, mwstSetting); // R2: ohne Wahl kein Satz (satz_offen)
+      if (fremdwaehrungAnwenden(belegData, waehrungDigi, mwstSetting)) kategorie = belegData.kategorie || null;
       try {
         const profilDoc = await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken);
         const skr = firestoreValue(profilDoc?.fields?.datev_skr) || 'SKR03';
@@ -9594,8 +9667,12 @@ async function handleCopecartWebhook(request, url, env, cors) {
     const mwstSetting = firestoreValue(configFields.mwst_setting) || null; // R2: kein Standard '19'
     const belegData = copecartEventToBeleg(event, mwstSetting, istErstattung);
 
+    // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen (Währungsfeld nur, wenn CopeCart eines mitsendet)
+    const waehrungCope = event.transaction_currency || event.currency;
+    if (istErstattung) fremdwaehrungAnwenden(belegData, waehrungCope, null);
     if (!istErstattung) {
-      const kategorie = mwstSettingAnwenden(belegData, mwstSetting); // R2: ohne Wahl kein Satz (satz_offen)
+      let kategorie = mwstSettingAnwenden(belegData, mwstSetting); // R2: ohne Wahl kein Satz (satz_offen)
+      if (fremdwaehrungAnwenden(belegData, waehrungCope, mwstSetting)) kategorie = belegData.kategorie || null;
       try {
         const profilDoc = await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken);
         const skr = firestoreValue(profilDoc?.fields?.datev_skr) || 'SKR03';
@@ -9915,9 +9992,12 @@ async function handlePaypalWebhook(request, url, env, cors) {
       belegData.typ = 'rechnung_eingehend';
       belegData.name = belegData.name.replace(/^PayPal(-Zahlung|:)/, 'PayPal-Rückerstattung');
       belegData.buchungstext = `PayPal-Rückerstattung${belegData.absender && belegData.absender !== 'PayPal-Kunde' ? ` an ${belegData.absender}` : ''}`;
+      fremdwaehrungAnwenden(belegData, event.resource?.amount?.currency_code, null); // Fremdwährung (Stufe 1): nur Hinweis
     } else {
       // ── MwSt-Setting + Sachkonto — identisches Muster wie bei den anderen Plattformen ────────
-      const kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(configFields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
+      let kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(configFields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
+      // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
+      if (fremdwaehrungAnwenden(belegData, event.resource?.amount?.currency_code, firestoreValue(configFields.mwst_setting))) kategorie = belegData.kategorie || null;
       try {
         const profilDoc = await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken);
         const skr = firestoreValue(profilDoc?.fields?.datev_skr) || 'SKR03';
@@ -10417,8 +10497,11 @@ async function handleAblefyWebhook(request, url, env, cors) {
         waehrung: payload.currency || null, leistungHerkunft: istRueckerstattung ? 'erstattungsdatum' : 'zahlungsdatum', ohneSteuer: istRueckerstattung,
       }));
     }
+    if (istRueckerstattung) fremdwaehrungAnwenden(belegData, payload.currency, null); // Fremdwährung (Stufe 1): nur Hinweis
     if (!istRueckerstattung) {
-      const kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(configFields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
+      let kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(configFields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
+      // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
+      if (fremdwaehrungAnwenden(belegData, payload.currency, firestoreValue(configFields.mwst_setting))) kategorie = belegData.kategorie || null;
       try {
         const profilDoc = await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken);
         const skr = firestoreValue(profilDoc?.fields?.datev_skr) || 'SKR03';
@@ -10552,14 +10635,15 @@ async function verifyShopifySignature(rawBody, signatureHeader, secret) {
   return { valid, ...(valid ? {} : { reason: 'signature_mismatch' }) };
 }
 
-/** Summe der erfolgreichen Erstattungs-Transaktionen eines Shopify-Refund-Objekts. */
+/**
+ * Summe der erfolgreichen Erstattungs-Transaktionen eines Shopify-Refund-Objekts. Gebucht wird nur echtes Geld: Transaktion mit kind 'refund'
+ * und Status 'success'. Rücknahme ins Lager (keine Transaktion), gescheiterte oder ausstehende Erstattung sind kein Abfluss; die Positionen
+ * (refund_line_items) zählen nie als Geldfluss (Stufe 1, Fehler 5). Kommt die Geld-Erstattung später, ist das ein eigener Refund mit eigener ID.
+ */
 function shopifyErstattungsBetrag(refund) {
   const transaktionen = Array.isArray(refund.transactions) ? refund.transactions : [];
-  const erfolgreich = transaktionen.filter((t) => t && t.kind === 'refund' && (t.status === 'success' || !t.status));
-  if (erfolgreich.length) return erfolgreich.reduce((sum, t) => sum + (parseFloat(t.amount) || 0), 0);
-  // Fallback, falls keine Transaktionen mitgeschickt werden: Positionen inkl. Steuer
-  const positionen = Array.isArray(refund.refund_line_items) ? refund.refund_line_items : [];
-  return positionen.reduce((sum, p) => sum + (parseFloat(p.subtotal) || 0) + (parseFloat(p.total_tax) || 0), 0);
+  const erfolgreich = transaktionen.filter((t) => t && t.kind === 'refund' && t.status === 'success');
+  return erfolgreich.reduce((sum, t) => sum + (parseFloat(t.amount) || 0), 0);
 }
 
 /**
@@ -10722,8 +10806,12 @@ async function handleShopifyWebhook(request, url, env, cors) {
         waehrung: payload.currency || erstWaehrung, waehrungKunde: payload.presentment_currency || null, leistungHerkunft: istErst ? 'erstattungsdatum' : 'bestelldatum',
       }));
     }
+    // Fremdwährung (Stufe 1): total_price ist der Betrag in Shopwährung. Ist sie nicht EUR: kennzeichnen, Satz offen lassen, nicht umrechnen.
+    const waehrungShopify = payload.currency || (Array.isArray(payload.transactions) && payload.transactions[0] ? payload.transactions[0].currency : null);
+    if (belegData.typ === 'rechnung_eingehend') fremdwaehrungAnwenden(belegData, waehrungShopify, null);
     if (belegData.typ === 'rechnung_ausgehend') {
-      const kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(configFields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
+      let kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(configFields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
+      if (fremdwaehrungAnwenden(belegData, waehrungShopify, firestoreValue(configFields.mwst_setting))) kategorie = belegData.kategorie || null;
       try {
         const profilDoc = await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken);
         const skr = firestoreValue(profilDoc?.fields?.datev_skr) || 'SKR03';
