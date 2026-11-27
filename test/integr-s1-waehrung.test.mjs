@@ -122,6 +122,18 @@ test('Digistore24 mit currency=USD: Hinweis, Satz offen', async () => {
   assert.equal(w(b, 'kategorie'), undefined);
 });
 
+test('CopeCart mit transaction_currency=USD: Hinweis, Satz offen', async () => {
+  zuruecksetzen();
+  const SECRET = 'copecart_shared_secret_test';
+  config('copecart', { webhook_secret: S(SECRET) }, '19');
+  const body = JSON.stringify({ event_type: 'payment.made', order_id: 'o1', transaction_id: 't1', transaction_type: 'sale', transaction_amount: 119.0, transaction_earned_amount: 85.0, transaction_currency: 'USD', transaction_date: '2026-09-22T20:40:07+02:00', payment_status: 'paid', product_name: 'Kurs', buyer_email: 'm@example.com' });
+  const r = await post('copecart', body, { 'Content-Type': 'application/json', 'X-Copecart-Signature': crypto.createHmac('sha256', SECRET).update(body).digest('base64') });
+  assert.equal(r.text, 'OK');
+  const b = belege('copecart_webhook')[0];
+  assert.match(w(b, 'buchungstext'), /Fremdwährung: .* USD/);
+  assert.equal(w(b, 'kategorie'), undefined);
+});
+
 test('Ablefy mit currency=CHF: Hinweis, Satz offen; EUR unverändert', async () => {
   zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
   const J = { 'Content-Type': 'application/json' };
