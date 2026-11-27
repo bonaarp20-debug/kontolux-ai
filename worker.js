@@ -5836,7 +5836,13 @@ async function handleDatevExport(body, env, cors = {}) {
       // 'gemischt' (Rechnung v2 mit mehreren Sätzen) ohne verwertbare Aufteilung im Steuerteil: der eine Satz des Altfelds fehlt, nicht als 19 % raten.
       const satzGemischt = !kleinunternehmer && mwstSatz === 'gemischt' && !importKontoGilt;
       // F3: auch bei importierten Belegen ("USt unklar", Erstattungen) kein Satz geraten: ohne Satz kein BU (buSchluesselExport nähme sonst 19 %)
-      const satzFehlt = (!kleinunternehmer && !mwstSatz && !erstattungsKonto) || satzGemischt;
+      // Stufe 1 (Fehler 1): Plattform-Einnahme eines Regelbesteuerten mit Satz 'keine' und ohne Kategorie ist "Keine Angabe" (Satz offen, auch bei
+      // Fremdwährung), keine bewusste Steuerfreiheit: sie gilt wie "Satz fehlt" und landet nicht ungeprüft auf 8200/4200. Bewusst gewählt (Kategorie
+      // "Einnahmen steuerfrei") und Kleinunternehmer bleiben unverändert. Hat die Plattform den Steuerfall selbst bestimmt (plattform_daten), zählt nur der Satz-offen-Hinweis.
+      const plattformSatzOffen = istEinnahme && !kleinunternehmer && !importKontoGilt && !kategorie && mwstSatz === 'keine'
+        && DATEV_WEBHOOK_QUELLEN.includes(quelle)
+        && (!fields.plattform_daten || String(firestoreValue(fields.buchungstext) || '').includes(SATZ_OFFEN_PRAEFIX));
+      const satzFehlt = (!kleinunternehmer && !mwstSatz && !erstattungsKonto) || satzGemischt || plattformSatzOffen;
       if (satzFehlt && istEinnahme) { if (satzGemischt) gemischtAusgelassen.push(`${rechnungsnr}${mischsatzUnklarGrund ? ` (${mischsatzUnklarGrund})` : ''}`); else ohneSatzAusgelassen++; continue; }
       let satzHinweis = '';
       if (satzFehlt) { if (satzGemischt) gemischtMarkiert.push(`${rechnungsnr}${mischsatzUnklarGrund ? ` (${mischsatzUnklarGrund})` : ''}`); else ohneSatzMarkiert++; satzHinweis = ' [Steuersatz prüfen]'; }
