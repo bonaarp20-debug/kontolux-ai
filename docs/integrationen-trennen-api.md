@@ -43,7 +43,7 @@ Anfrage: `{ "action": "url_erneuern", "plattform": "ablefy" }`
 
 Wirkung:
 - Neues URL-Geheimnis (192 Bit), das alte ist sofort ungültig (404).
-- Zugangsdaten, Satz, Verkaufsmodell und aktiv-Status bleiben. Der Empfangsnachweis wird gelöscht (er gehörte zur alten URL), die Karte zeigt bis zur nächsten Nachricht „noch nichts empfangen“.
+- Zugangsdaten, Satz, Verkaufsmodell und aktiv-Status bleiben. Der Empfangsnachweis wird gelöscht (er gehörte zur alten URL), die Karte zeigt bis zur nächsten Nachricht „noch nichts empfangen“. Ausnahme SumUp: dort bleibt der Nachweis (auch eine Warnung „Abruf fehlgeschlagen“) stehen, weil der Abruf von der URL unabhängig läuft.
 - Der Nutzer muss die neue URL beim Anbieter eintragen, bis dahin kommen keine Nachrichten an.
 
 Antworten:
