@@ -21,6 +21,7 @@ export const api = {
   pdfAntworten: new Map(),  // URL → () => Response
   pdfAbrufe: [],            // abgerufene URLs
   storageUploads: 0,
+  runQueryAnzahl: 0,        // Aufrufe der Sammlungsgruppen-Abfrage webhook_secrets
   fsFehler: null,           // (url, method) → Response | null (Fehler einspielen)
   vorPatch: null,           // async (pfad) – Hook, um Gleichzeitigkeit nachzustellen
 };
@@ -71,6 +72,17 @@ globalThis.fetch = async (input, init = {}) => {
   if (url.startsWith('https://storage.googleapis.com/upload/')) { api.storageUploads++; return json(200, {}); }
   // Firestore
   if (url.startsWith(FS + ':commit')) return json(200, { commitTime: new Date().toISOString() });
+  if (url === FS + ':runQuery') {
+    // Sammlungsgruppen-Abfrage webhook_secrets (SumUp-Abgleich): nach Namen sortiert, startAt/limit, nur Namen
+    const sq = JSON.parse(init.body || '{}').structuredQuery || {};
+    if (sq.from?.[0]?.collectionId === 'webhook_secrets' && sq.from[0].allDescendants) {
+      api.runQueryAnzahl++;
+      const nach = sq.startAt?.values?.[0]?.referenceValue || null;
+      const namen = [...docs.keys()].filter((k) => /^users\/[^/]+\/webhook_secrets\/[^/]+$/.test(k)).map((k) => `projects/kontolux-ai/databases/(default)/documents/${k}`).sort().filter((n) => !nach || n > nach).slice(0, sq.limit || 300);
+      return json(200, namen.map((name) => ({ document: { name } })));
+    }
+    return json(200, []);
+  }
   if (url.startsWith(FS + ':runQuery')) return json(200, []);
   if (url.startsWith(FS + '/')) {
     if (api.fsFehler) { const f = api.fsFehler(url, method); if (f) return f; }
@@ -156,7 +168,7 @@ export async function settings(body) {
 }
 export const belege = (quelle) => [...docs.entries()].filter(([p, f]) => p.startsWith(`users/${USER}/dokumente/`) && f.quelle?.stringValue === quelle).map(([, f]) => f);
 export const empfang = (plattform) => w(docs.get(`users/${USER}/webhook_secrets/${plattform}`), 'letzter_empfang_art');
-export const zuruecksetzen = () => { docs.clear(); kvMap.clear(); api.paypalGesehen.length = 0; api.mollie.clear(); api.sumupTransaktionen.length = 0; api.sumupAnfragen.length = 0; api.pdfAntworten.clear(); api.pdfAbrufe.length = 0; api.storageUploads = 0; api.fsFehler = null; api.vorPatch = null; api.sumupKeyGueltig = true; api.paypalAntwort = 'SUCCESS'; };
+export const zuruecksetzen = () => { docs.clear(); kvMap.clear(); api.paypalGesehen.length = 0; api.runQueryAnzahl = 0; api.mollie.clear(); api.sumupTransaktionen.length = 0; api.sumupAnfragen.length = 0; api.pdfAntworten.clear(); api.pdfAbrufe.length = 0; api.storageUploads = 0; api.fsFehler = null; api.vorPatch = null; api.sumupKeyGueltig = true; api.paypalAntwort = 'SUCCESS'; };
 
 export function stripeSigniert(body, secret, t = Math.floor(Date.now() / 1000)) {
   return { 'Stripe-Signature': `t=${t},v1=${crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex')}` };

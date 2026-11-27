@@ -77,3 +77,47 @@ test('Fehler 13: Ein Webhook-Aufruf bei fehlgeschlagenem Abruf überschreibt die
   assert.equal(empfang('sumup'), 'abruf_fehler', 'Warnung bleibt sichtbar');
   assert.equal(r.interneHeader, false, 'interner Header verlässt den Worker nicht');
 });
+
+// ── Nach der Gegenlesung: M4, N5 ────────────────────────────────────────────────────────────────────────
+test('M4: Ein Nutzer mit aktiver SumUp-Integration in Firestore, der schon vor dem Deploy aus der KV-Liste gefallen ist, wird beim einmaligen Abgleich zurückgeholt und abgerufen', async () => {
+  zuruecksetzen();
+  const seit = new Date(Date.now() - 86400000).toISOString();
+  config('sumup', { api_key: S(KEY), merchant_code: S('MTEST123'), sync_seit: S(seit) }, '19'); // aktiv in Firestore
+  // Weder Sammelliste noch Schlüssel je Nutzer kennen ihn
+  api.sumupTransaktionen.push(tx(1, 'SUCCESSFUL', ts(seit, 60)));
+  await cron();
+  assert.equal(belege('sumup_webhook').length, 1, 'wird im selben Lauf abgerufen');
+  assert.ok(kvMap.has('sumup_sync_u:' + USER), 'eigener Schlüssel angelegt');
+  assert.equal(api.runQueryAnzahl, 1);
+  // einmalig und idempotent: zweiter Lauf fragt Firestore nicht erneut
+  await cron();
+  assert.equal(api.runQueryAnzahl, 1);
+  assert.equal(belege('sumup_webhook').length, 1);
+  assert.ok(JSON.parse(kvMap.get('sumup_abgleich')).fertig);
+});
+
+test('M4: Der Abgleich läuft seitenweise (300 Namen je Lauf) und merkt sich den Stand', async () => {
+  zuruecksetzen();
+  for (let i = 0; i < 350; i++) docs.set(`users/abgl${String(i).padStart(6, '0')}/webhook_secrets/stripe`, { enabled: { booleanValue: true } });
+  config('sumup', { api_key: S(KEY), merchant_code: S('MTEST123'), sync_seit: S(new Date().toISOString()) }, '19', 'zzzUser001'); // sortiert hinter den 350 anderen
+  await cron();
+  assert.equal(api.runQueryAnzahl, 1);
+  assert.equal(JSON.parse(kvMap.get('sumup_abgleich')).fertig, undefined, 'noch nicht fertig, Stand gemerkt');
+  assert.ok(JSON.parse(kvMap.get('sumup_abgleich')).cursor);
+  await cron();
+  assert.equal(api.runQueryAnzahl, 2);
+  assert.ok(JSON.parse(kvMap.get('sumup_abgleich')).fertig);
+  assert.ok(kvMap.has('sumup_sync_u:zzzUser001'));
+});
+
+test('N5: Wird die Integration während des Abrufs getrennt, entsteht durch den Cursor-Eintrag kein Rest-Dokument', async () => {
+  zuruecksetzen();
+  const seit = new Date(Date.now() - 86400000).toISOString();
+  config('sumup', { api_key: S(KEY), merchant_code: S('MTEST123'), sync_seit: S(seit) }, '19');
+  kvMap.set('sumup_sync_uids', JSON.stringify([USER]));
+  api.sumupTransaktionen.push(tx(1, 'SUCCESSFUL', ts(seit, 60)));
+  let getrennt = false; // nur beim ersten Schreiben auf das Konfigurationsdokument (dem Cursor-Eintrag)
+  api.vorPatch = async (pfad) => { if (!getrennt && pfad.endsWith('/webhook_secrets/sumup')) { getrennt = true; docs.delete(pfad); } };
+  await cron();
+  assert.equal(docs.has(cfgPfad()), false);
+});

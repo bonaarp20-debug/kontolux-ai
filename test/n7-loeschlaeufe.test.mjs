@@ -275,6 +275,7 @@ test('Wegwerf an: fälliges Konto in Stücken gelöscht; mit Belegen oder Festsc
   w('jungW000000000003', 10, false);
   kvPdf._m.set('wegwerfW000000001', 'x');
   kv._m.set('sumup_sync_uids', JSON.stringify(['wegwerfW000000001', 'andere']));
+  kv._m.set('sumup_sync_u:wegwerfW000000001', '1'); // Stufe 1: eigener SumUp-Schlüssel je Nutzer
   const schutzBelege = geschuetzt(g, 'belegeW0000000002');
   const e = env({ LOESCHLAUF_WEGWERF: 'an' });
   for (let i = 0; i < 6; i++) { const v = g.log.anfragen; await loeschlaeufeStuendlich(e, deps(g, kv, STUNDE(10), { kvPdf })); assert.ok(g.log.anfragen - v <= LOESCH_BUDGET); }
@@ -283,6 +284,7 @@ test('Wegwerf an: fälliges Konto in Stücken gelöscht; mit Belegen oder Festsc
   for (const k of ['gesperrt:', 'status:', 'uploads:', 'loeschstand:']) assert.equal([...kv._m.keys()].some((x) => x.startsWith(k + 'wegwerfW000000001')), false, k);
   assert.equal(kvPdf._m.size, 0);
   assert.deepEqual(JSON.parse(kv._m.get('sumup_sync_uids')), ['andere']);
+  assert.equal(kv._m.has('sumup_sync_u:wegwerfW000000001'), false, 'N4: SumUp-Schlüssel des gelöschten Kontos entfernt');
   assert.equal(geschuetzt(g, 'belegeW0000000002'), schutzBelege, 'Konto mit Belegen unangetastet');
   assert.equal(JSON.parse(kv._m.get('loeschstand:belegeW0000000002')).phase, 'pruefen');
   assert.ok(g.konten.has('belegeW0000000002') && g.konten.has('jungW000000000003'));

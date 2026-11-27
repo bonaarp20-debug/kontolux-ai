@@ -8282,6 +8282,7 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
             const errText = await teilRes.text();
             throw new Error(`Firestore-Write fehlgeschlagen (${teilRes.status}): ${errText.slice(0, 200)}`);
           }
+          if (plattform === 'sumup') await registriereSumupSync(verifiedUid, env); // M4: ein Nutzer mit aktiver Integration steht damit sicher auf der Abrufliste
           return new Response(JSON.stringify({
             success: true,
             webhookUrl: `${requestOrigin}/webhook/${plattform}/${verifiedUid}/${await urlSecretLesen(bf, env)}`,
@@ -10310,7 +10311,7 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
   // Zahl der wegen der Frist nicht gebuchten PENDING-Zahlungen bleibt in der Karte stehen (nicht nur im Lauf, in dem sie auffielen)
   const pendingGesamt = (parseInt(firestoreValue(f.sync_pending_ausgelassen), 10) || 0) + pendingAbgelaufen;
   const mask = ['sync_cursor', 'sync_letzter_lauf', 'sync_pending_ausgelassen'].map(k => `updateMask.fieldPaths=${k}`).join('&');
-  await fetch(`https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${docPath}?${mask}`, {
+  await fetch(`https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${docPath}?${mask}&currentDocument.exists=true`, { // nur wenn die Integration noch da ist (kein Rest-Dokument nach dem Trennen)
     method: 'PATCH',
     headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ fields: { sync_cursor: { stringValue: cursor }, sync_letzter_lauf: { timestampValue: new Date().toISOString() }, sync_pending_ausgelassen: { stringValue: String(pendingGesamt) } } })
@@ -10346,11 +10347,48 @@ async function sumupSyncNutzer(env) {
   return [...alle].filter((u) => /^[A-Za-z0-9]{6,128}$/.test(u));
 }
 
+// Einmaliger Abgleich (nach der Gegenlesung, M4): Nutzer, die schon vor der Umstellung aus der KV-Liste gefallen sind, stehen weder in der Liste noch haben sie
+// einen eigenen Schlüssel. Der Abgleich liest die Namen aller Dokumente webhook_secrets (Sammlungsgruppe, nur Namen, nach Namen geordnet, ohne Index) seitenweise
+// (eine Abfrage je Cron-Lauf, 300 Namen), legt für jeden SumUp-Eintrag den Schlüssel je Nutzer an (idempotent) und merkt Cursor und Ende im KV (sumup_abgleich).
+// Wer in Firestore nicht aktiv ist, wird vom Cron wie bisher nach erneuter Prüfung wieder entfernt. Danach fragt der Cron Firestore dafür nie wieder.
+const SUMUP_ABGLEICH_KV_KEY = 'sumup_abgleich';
+const SUMUP_ABGLEICH_SEITE = 300;
+async function sumupListeAbgleichen(env, adminToken) {
+  let stand = {};
+  try { stand = JSON.parse((await env.PROFIL_KV.get(SUMUP_ABGLEICH_KV_KEY)) || '{}') || {}; } catch (e) { stand = {}; }
+  if (stand.fertig) return [];
+  const gefunden = [];
+  try {
+    const sq = {
+      from: [{ collectionId: 'webhook_secrets', allDescendants: true }],
+      select: { fields: [{ fieldPath: '__name__' }] },
+      orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+      limit: SUMUP_ABGLEICH_SEITE,
+      ...(stand.cursor ? { startAt: { values: [{ referenceValue: stand.cursor }], before: false } } : {}),
+    };
+    const res = await fetch('https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents:runQuery', {
+      method: 'POST', headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ structuredQuery: sq })
+    });
+    if (!res.ok) throw new Error(`runQuery ${res.status}`);
+    const namen = abfrageStrom(await res.json(), 'SumUp-Abgleich').map((z) => z.document?.name).filter(Boolean);
+    for (const name of namen) {
+      const m = /\/users\/([A-Za-z0-9]{6,128})\/webhook_secrets\/sumup$/.exec(name);
+      if (!m) continue;
+      gefunden.push(m[1]);
+      if (!(await env.PROFIL_KV.get(SUMUP_SYNC_KV_PRAEFIX + m[1]))) await env.PROFIL_KV.put(SUMUP_SYNC_KV_PRAEFIX + m[1], '1');
+    }
+    const neu = namen.length < SUMUP_ABGLEICH_SEITE ? { fertig: new Date().toISOString() } : { cursor: namen[namen.length - 1] };
+    await env.PROFIL_KV.put(SUMUP_ABGLEICH_KV_KEY, JSON.stringify(neu));
+  } catch (e) { console.warn('SumUp-Abgleich nicht abgeschlossen, nächster Lauf versucht es erneut:', String(e.message).slice(0, 100)); }
+  return gefunden;
+}
+
 /** Cron: alle registrierten Nutzer nacheinander abrufen; ein Fehler bei einem Nutzer stoppt die anderen nicht. */
 async function syncAlleSumupNutzer(env) {
-  const liste = await sumupSyncNutzer(env);
-  if (!liste.length) return;
   const adminToken = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
+  const abgeglichen = await sumupListeAbgleichen(env, adminToken); // einmaliger Abgleich der Bestandsnutzer (M4)
+  const liste = [...new Set([...(await sumupSyncNutzer(env)), ...abgeglichen])];
+  if (!liste.length) return;
   const entfernen = [];
   for (const uid of liste) {
     try {
@@ -11051,6 +11089,8 @@ async function handleShopifyWebhook(request, url, env, cors) {
       // Nicht gebuchtes Thema (oder Erstattung ohne Geldfluss) — trotzdem 200, sonst retryt Shopify
       // 8× und löscht danach das Webhook-Abo automatisch.
       if (zustellSchluessel) await markAsProcessed(userId, zustellSchluessel, adminToken);
+      // N12: Erstattung ohne Geldfluss (Rücknahme ins Lager, gescheitert, ausstehend) ist kein Fehler: Nachweis "ohne_betrag" statt "Nachricht empfangen"
+      if (topic === 'refunds/create') return new Response(JSON.stringify({ received: true, ignored: 'ohne_geldfluss' }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'ohne_betrag' } });
       return json({ received: true, ignored: topic || 'unknown' });
     }
 

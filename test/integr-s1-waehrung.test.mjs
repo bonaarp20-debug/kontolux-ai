@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { zuruecksetzen, config, post, belege, w, S, stripeSigniert, shopifySigniert, api } from './integr-s1-helfer.mjs';
+import { zuruecksetzen, config, post, belege, w, S, stripeSigniert, shopifySigniert, api, docs } from './integr-s1-helfer.mjs';
 
 const SATZ_OFFEN = 'Steuersatz offen:';
 const stripeEvt = (id, obj, typ = 'payment_intent.succeeded') => JSON.stringify({ id, type: typ, livemode: true, data: { object: obj } });
@@ -171,4 +171,15 @@ test('N8: Währungsangabe "EURO" gilt als Euro (kein Hinweis, Satz bleibt)', asy
   const b = belege('ablefy_webhook')[0];
   assert.equal(w(b, 'kategorie'), 'Einnahmen 19%');
   assert.ok(!/Fremdwährung/.test(w(b, 'buchungstext')));
+});
+
+test('N12: Shopify-Erstattung ohne Geldfluss bucht nichts und hinterlässt den Empfangsnachweis "ohne_betrag" (kein Fehler in der Karte)', async () => {
+  zuruecksetzen();
+  const SECRET = 'shopify_signaturschluessel_1234567890';
+  config('shopify', { webhook_secret: S(SECRET) }, '19');
+  const x = shopifySigniert('refunds/create', { id: 91, order_id: 5, created_at: '2026-09-25T10:00:00+02:00', refund_line_items: [{ subtotal: '10.00', total_tax: '1.90' }], transactions: [] }, SECRET);
+  const r = await post('shopify', x.body, x.headers);
+  assert.equal(r.status, 200);
+  assert.equal(belege('shopify_webhook').length, 0);
+  assert.equal(w(docs.get(`users/testuser123/webhook_secrets/shopify`), 'letzter_empfang_art'), 'ohne_betrag');
 });
