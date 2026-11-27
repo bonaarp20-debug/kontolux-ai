@@ -1,7 +1,7 @@
 // Integrationen Stufe 1, Fehler 17 (Trennen, geheime URL neu erzeugen) und 18 (nur den Satz ändern, ohne Zugangsdaten und ohne den Empfangsnachweis zu verlieren).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { zuruecksetzen, config, post, settings, belege, w, S, docs, kvMap, env, worker, ctx, api, USER, URL_SECRET, geheimnisLesen } from './integr-s1-helfer.mjs';
+import { featureSetzen, zuruecksetzen, config, post, settings, belege, w, S, docs, kvMap, env, worker, ctx, api, USER, URL_SECRET, geheimnisLesen } from './integr-s1-helfer.mjs';
 
 const pfad = (p) => `users/${USER}/webhook_secrets/${p}`;
 const mitEmpfang = (p) => { const d = docs.get(pfad(p)); d.letzter_empfang = { timestampValue: '2026-11-20T10:00:00.000Z' }; d.letzter_empfang_art = S('buchung'); d.letzter_empfang_info = S('ok'); };
@@ -70,8 +70,8 @@ test('Ablefy: nur Satz und Verkaufsmodell ändern lässt den Empfangsnachweis st
 });
 
 // ── Fehler 17 ─────────────────────────────────────────────────────────────────────────────────────────────
-test('Trennen (Nutzerroute, unabhängig vom Löschlauf-Schalter): Zugangsdaten und URL weg, Abruf/Webhook stoppen, Belege und Marker bleiben', async () => {
-  zuruecksetzen();
+test('Trennen (Nutzerroute mit eigenem Feature-Schalter): Zugangsdaten und URL weg, Abruf/Webhook stoppen, Belege und Marker bleiben', async () => {
+  zuruecksetzen(); featureSetzen(['integrationen_verwalten']);
   config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
   config('stripe', { stripe_signing_secret: S('whsec_integrationstest_123456') }, '19');
   await post('ablefy', JSON.stringify({ event: 'payment.successful', order_id: 'T-1', created_at: '25.06.2026 14:54', revenue: '119.00' }), { 'Content-Type': 'application/json' });
@@ -91,7 +91,7 @@ test('Trennen (Nutzerroute, unabhängig vom Löschlauf-Schalter): Zugangsdaten u
 });
 
 test('Trennen SumUp: Nutzer fällt aus Liste und eigenem Schlüssel, der Cron ruft ihn nicht mehr ab', async () => {
-  zuruecksetzen(); api.sumupKeyGueltig = true;
+  zuruecksetzen(); featureSetzen(['integrationen_verwalten']); api.sumupKeyGueltig = true;
   await settings({ action: 'save', plattform: 'sumup', apiKey: 'sup_sk_gueltig123456', mwstSetting: '19' });
   assert.ok(kvMap.has('sumup_sync_u:' + USER) || JSON.parse(kvMap.get('sumup_sync_uids')).includes(USER));
   const r = await settings({ action: 'trennen_jetzt', plattform: 'sumup' });
@@ -111,7 +111,7 @@ test('Die bisherige Aktion "trennen" bleibt hinter dem Schalter LOESCHLAUF_TRENN
 });
 
 test('Geheime URL neu erzeugen: neues Geheimnis, altes sofort ungültig, neue URL funktioniert, Zugangsdaten und Satz bleiben', async () => {
-  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19'); mitEmpfang('ablefy');
+  zuruecksetzen(); featureSetzen(['integrationen_verwalten']); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19'); mitEmpfang('ablefy');
   const J = { 'Content-Type': 'application/json' };
   const zahl = (id) => JSON.stringify({ event: 'payment.successful', order_id: id, created_at: '25.06.2026 14:54', revenue: '119.00' });
   assert.equal((await post('ablefy', zahl('U-1'), J)).status, 200);
@@ -131,8 +131,54 @@ test('Geheime URL neu erzeugen: neues Geheimnis, altes sofort ungültig, neue UR
 });
 
 test('Geheime URL neu erzeugen ohne eingerichtete Integration: 404, es wird nichts angelegt', async () => {
-  zuruecksetzen();
+  zuruecksetzen(); featureSetzen(['integrationen_verwalten']);
   const r = await settings({ action: 'url_erneuern', plattform: 'ablefy' });
   assert.equal(r.status, 404);
   assert.equal(docs.has(pfad('ablefy')), false);
+});
+
+// ── Nach der Gegenlesung: M2 (eigener Feature-Schalter), N3, N9, N10 ──────────────────────────────────────
+test('M2: Ohne Feature-Schalter integrationen_verwalten (fehlt oder aus) bleiben trennen_jetzt und url_erneuern gesperrt (503), nichts wird gelöscht oder geändert', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  const vorher = JSON.stringify(docs.get(pfad('ablefy')));
+  for (const aktion of ['trennen_jetzt', 'url_erneuern']) {
+    let r = await settings({ action: aktion, plattform: 'ablefy' });
+    assert.equal(r.status, 503, `${aktion} ohne config/features`);
+    assert.equal(r.body.fehler[0].grund, 'FEATURE_AUS');
+    featureSetzen(['integrationen_verwalten'], 'aus');
+    r = await settings({ action: aktion, plattform: 'ablefy' });
+    assert.equal(r.status, 503, `${aktion} mit Schalter aus`);
+    docs.delete('config/features');
+  }
+  assert.equal(JSON.stringify(docs.get(pfad('ablefy'))), vorher);
+});
+
+test('M2: Mit Schalter an löscht trennen_jetzt über die geprüfte Löschfunktion; die alte Aktion "trennen" bleibt unabhängig davon hinter LOESCHLAUF_TRENNEN', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19'); featureSetzen(['integrationen_verwalten']);
+  assert.equal((await settings({ action: 'trennen', plattform: 'ablefy' })).status, 503);
+  assert.ok(docs.has(pfad('ablefy')));
+  assert.equal((await settings({ action: 'trennen_jetzt', plattform: 'ablefy' })).status, 200);
+  assert.equal(docs.has(pfad('ablefy')), false);
+});
+
+test('N3: Unbekannte Plattform antwortet mit 400 und Fehlertext "Unbekannte Plattform"', async () => {
+  zuruecksetzen(); featureSetzen(['integrationen_verwalten']);
+  const r = await settings({ action: 'trennen_jetzt', plattform: 'gibtsnicht' });
+  assert.equal(r.status, 400);
+  assert.equal(r.body.error, 'Unbekannte Plattform');
+});
+
+test('N10: url_erneuern bei SumUp lässt die Warnung "Abruf fehlgeschlagen" stehen', async () => {
+  zuruecksetzen(); featureSetzen(['integrationen_verwalten']); api.sumupKeyGueltig = true;
+  await settings({ action: 'save', plattform: 'sumup', apiKey: 'sup_sk_gueltig123456', mwstSetting: '19' });
+  const d = docs.get(pfad('sumup')); d.letzter_empfang = { timestampValue: '2026-11-20T10:00:00.000Z' }; d.letzter_empfang_art = S('abruf_fehler'); d.letzter_empfang_info = S('SumUp-API 401');
+  assert.equal((await settings({ action: 'url_erneuern', plattform: 'sumup' })).status, 200);
+  assert.equal(w(docs.get(pfad('sumup')), 'letzter_empfang_art'), 'abruf_fehler');
+});
+
+test('N9: Trennen und URL erneuern sind je Nutzer begrenzt (20 je 10 Minuten, danach 429)', async () => {
+  zuruecksetzen(); featureSetzen(['integrationen_verwalten']);
+  let letzter = 0;
+  for (let i = 0; i < 40; i++) { letzter = (await settings({ action: 'url_erneuern', plattform: 'ablefy' })).status; if (letzter === 429) break; }
+  assert.equal(letzter, 429);
 });

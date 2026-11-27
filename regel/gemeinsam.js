@@ -199,6 +199,13 @@ export const FEATURE_KASSE_RETOURE = 'kasse_retoure';
 // FEATURE_STANDARD); in der App (Lader) gilt ein fehlender Name als an: das Drehbuch setzt beide Namen vor dem App-Deploy ausdrücklich auf 'aus'.
 // 'kasse' hängt am Kern (KERN_ABHAENGIG: kern_max 'aus' schaltet das Kassenbuch mit ab). Die Liste schaltet nichts; sie dient Drehbuch und Paritätstest.
 export const FEATURES_KASSE = Object.freeze(['kasse', 'kasse_ki', FEATURE_KASSE_RETOURE]);
+// Integrationen Stufe 1 (nach Gegenlesung M2): Schalter für die Nutzerrouten "Integration trennen" (action trennen_jetzt) und "geheime URL erneuern" (action
+// url_erneuern) in POST /webhook-settings. Im Worker gilt ein fehlender Name als aus (featureAktiv, nicht in FEATURE_STANDARD); in der App (Lader) gilt ein
+// fehlender Name als an: das Drehbuch setzt den Namen vor dem App-Deploy ausdrücklich auf 'aus' (docs/integrationen-trennen-api.md). Bewusst OHNE AGB-Bindung:
+// anders als plattform/auszahlung/kasse ändern die beiden Routen weder Steuerberechnung noch Buchungen, sie betreffen nur die eigenen Zugangsdaten und die URL
+// der Integration. Keine Kontenliste (nicht in FEATURES_KASSE): nur globaler Schalter. Die Liste schaltet nichts; sie dient Drehbuch und Paritätstest.
+export const FEATURE_INTEGRATIONEN_VERWALTEN = 'integrationen_verwalten';
+export const FEATURES_INTEGRATIONEN = Object.freeze([FEATURE_INTEGRATIONEN_VERWALTEN]);
 // KASSE-P1b (M15): Mindestfassung der Nutzungsbedingungen für das Kassenbuch (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS). P6-Fassungs-Commit
 // (23.11.2026): echte Fassung mit den Kassenbuch-Texten (Nutzungsbedingungen 2b/2c, Stand 25. November 2026), gleich App AGB_VERSION und Lader
 // AGB_MINDESTFASSUNG_KASSE (scripts/rollout-vorpruefung.mjs). Das Datum darf nicht nach dem Deploy-Tag liegen (agbZustimmungPruefen in worker.js lehnt

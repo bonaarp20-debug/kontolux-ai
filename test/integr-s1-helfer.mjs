@@ -165,3 +165,10 @@ export function shopifySigniert(topic, obj, secret, id = crypto.randomUUID()) {
   const body = JSON.stringify(obj);
   return { body, headers: { 'Content-Type': 'application/json', 'X-Shopify-Topic': topic, 'X-Shopify-Webhook-Id': id, 'X-Shopify-Hmac-Sha256': crypto.createHmac('sha256', secret).update(body).digest('base64') } };
 }
+
+// config/features mit den genannten Funktionen auf 'an' (Notausschalter-Dokument, wie es der Worker liest)
+export function featureSetzen(namen, wert = 'an') {
+  const felder = {};
+  for (const n of namen) felder[n] = S(wert);
+  docs.set('config/features', { kern_max: S('aus'), features: { mapValue: { fields: felder } }, version: { integerValue: '1' }, schema: { integerValue: '1' } });
+}

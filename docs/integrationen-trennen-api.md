@@ -1,5 +1,14 @@
 # Worker-API: Integration trennen, geheime URL erneuern, nur den Satz ändern (Stufe 1, 28.11.2026)
 
+## Feature-Schalter `integrationen_verwalten` (nach der Gegenlesung)
+
+`trennen_jetzt` und `url_erneuern` laufen nur, wenn in `config/features` der Schalter `integrationen_verwalten` auf `an` steht. Fehlt der Name oder ist er `aus` (oder ist `config/features` nicht lesbar), antworten beide mit 503 `{ "ok": false, "fehler": [{ "code": "VORUEBERGEHEND_ABGESCHALTET", "grund": "FEATURE_AUS" }] }`, und nichts wird verändert. Der Schalter ist ein globaler Notaus (keine Kontenliste) und hat bewusst keine AGB-Bindung (die Routen ändern weder Steuer noch Buchungen). Zusätzlich gilt je Nutzer eine Bremse: 20 Aufrufe der beiden Aktionen je 10 Minuten, danach 429 `{ "error": "Too Many Requests" }`. `get`, `prepare` und `save` sind vom Schalter nicht betroffen. Die Aktion `trennen_jetzt` löscht über dieselbe geprüfte Löschfunktion wie die alte Aktion `trennen`, ist aber nicht an `LOESCHLAUF_TRENNEN` gebunden (der Schalter gilt weiter nur für `trennen`).
+
+Für den App-Bauer (der Worker-Teil ist fertig, die App-Seite fehlt noch):
+- `regel/loader.js` der App: `integrationen_verwalten` in `FEATURES` aufnehmen und in `STANDARD_AUS` setzen. In der App gilt ein fehlender Name sonst als an, der Worker behandelt ihn als aus; Paritätstest (`scripts/test-eb-loader.mjs`) anpassen.
+- Rollout: Das Drehbuch setzt den Namen in `config/features` vor dem App-Deploy ausdrücklich auf `aus` und danach nach dem Browser-Gate auf `an`. Der Worker nennt den Namen als `FEATURE_INTEGRATIONEN_VERWALTEN` / `FEATURES_INTEGRATIONEN` in `regel/gemeinsam.js` (mit `FEATURES_MAX` = 40 Features im Dokument: aktuell weit darunter).
+- Die Knöpfe "Trennen" und "URL neu erzeugen" nur anzeigen, wenn der Lader den Schalter als an kennt; bei 503 `FEATURE_AUS` eine freundliche Meldung "momentan nicht verfügbar".
+
 Alle drei Wege laufen über die bestehende Route `POST /webhook-settings` (Firebase-ID-Token im Header `Authorization: Bearer <idToken>`, erlaubte App-Origin). Die Nutzer-ID kommt immer aus dem Token, nie aus dem Body. `plattform` ist eine von `stripe`, `mollie`, `digistore24`, `copecart`, `paypal`, `sumup`, `ablefy`, `shopify`.
 
 ## 1. Integration trennen: `action: "trennen_jetzt"`
@@ -11,15 +20,17 @@ Wirkung:
 - Der Webhook-Weg der Plattform antwortet danach mit 404 (nichts wird mehr gebucht). Der SumUp-Abruf (Cron) entfällt sofort, der Nutzer wird aus Liste und eigenem KV-Schlüssel entfernt.
 - Belege und die Marker gegen Doppelbuchung bleiben. Andere Integrationen bleiben unberührt.
 - Wieder verbinden: wie beim ersten Mal (`prepare` für eine neue URL, dann `save`). Es entsteht ein neues URL-Geheimnis.
-- Die Aktion ist unabhängig vom Löschlauf-Schalter `LOESCHLAUF_TRENNEN`.
+- Die Aktion braucht den Feature-Schalter `integrationen_verwalten` (siehe oben) und ist unabhängig von `LOESCHLAUF_TRENNEN`.
 
 Antworten:
 | Status | Body | Bedeutung |
 |---|---|---|
 | 200 | `{ "ok": true, "geloescht": true }` | getrennt |
 | 200 | `{ "ok": true, "geloescht": false }` | war nicht (mehr) eingerichtet, nichts zu tun |
-| 400 | `{ "error": "eingabe" }` | unbekannte Plattform |
+| 400 | `{ "error": "Unbekannte Plattform" }` | unbekannte Plattform |
 | 401 | `{ "error": "Unauthorized" }` | kein gültiges Token |
+| 429 | `{ "error": "Too Many Requests" }` | Bremse (20 je 10 Minuten) |
+| 503 | `FEATURE_AUS` (siehe oben) | Schalter aus |
 | 500 | `{ "error": "Die Einstellung konnte nicht gespeichert werden. ..." }` | Fehler, Zustand unverändert lassen und erneut versuchen |
 
 Hinweis für die App: Vor dem Trennen eine Rückfrage zeigen („Belege bleiben erhalten, die Integration muss neu eingerichtet werden“). Bei SumUp erklären, dass damit auch der Abruf alle 3 Stunden endet. Beim Anbieter muss der Nutzer den Webhook bzw. den API-Schlüssel selbst löschen.
@@ -40,7 +51,7 @@ Antworten:
 |---|---|---|
 | 200 | `{ "success": true, "webhookUrl": "https://…/webhook/{plattform}/{uid}/{neues Geheimnis}", "enabled": true }` | neue URL |
 | 404 | `{ "error": "Diese Integration ist noch nicht eingerichtet.", "code": "NICHT_EINGERICHTET" }` | es gibt noch kein Dokument (zuerst `prepare`) |
-| 400 / 401 / 500 | wie oben | |
+| 400 / 401 / 429 / 500 / 503 | wie oben | |
 
 ## 3. Nur den Satz ändern: `action: "save"` ohne Zugangsdaten
 

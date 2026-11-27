@@ -35,10 +35,10 @@ import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLese
 // NP-05/BP-13: Schreibweg v2 im Kern-Modus 'an' (steuer im selben PATCH wie die Legacy-Felder)
 import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren } from './regel/schreibweg-v2.js';
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
-import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE } from './regel/gemeinsam.js'; // KX-EB A6
+import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
 import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
-import { kodiereWert as kodiereFirestoreWert } from './regel/firestore.js';
+import { kodiereWert as kodiereFirestoreWert, erzeugeSchicht as featuresSchicht } from './regel/firestore.js';
 import { REGEL_SAMMLUNGEN, REGEL_UNTERSAMMLUNGEN, untersammlungenLoeschen, untersammlungenExport, untersammlungLesen, profilRestLoeschen } from './regel/archiv.js';
 // KX-N7: Speicherdauer-Löschläufe (regel/loeschlaeufe*.js), alle hinter Schaltern LOESCHLAUF_* (Standard aus)
 import { loeschModus, kontext as loeschKontext } from './regel/loeschlaeufe.js';
@@ -8208,7 +8208,15 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
     // Stufe 1 (Fehler 17): Integration trennen, ausdrücklich vom Nutzer ausgelöst (authentifiziert, nur das eigene Konto). Löscht die Zugangsdaten und das
     // URL-Geheimnis dieser einen Integration (users/{uid}/webhook_secrets/{plattform}); damit antworten die Webhook-Wege mit 404 und der SumUp-Abruf entfällt.
     // Belege und die Marker gegen Doppelbuchung bleiben. Bewusst NICHT vom Löschlauf-Schalter LOESCHLAUF_TRENNEN abhängig: der Schalter gehört zur
-    // älteren Aktion 'trennen' (Router, B6) im Rahmen der Löschläufe und bleibt dort unverändert. Dieselbe geprüfte Funktion (integrationTrennen) mit festem Modus 'an'.
+    // älteren Aktion 'trennen' (Router, B6) im Rahmen der Löschläufe und bleibt dort unverändert. Statt dessen hat die Nutzerroute einen eigenen Feature-Schalter
+    // (integrationen_verwalten, fehlt = aus, siehe oben); ist er an, löscht sie über dieselbe geprüfte Funktion (integrationTrennen) mit Modus 'an'.
+    if (action === 'trennen_jetzt' || action === 'url_erneuern') {
+      // Nach der Gegenlesung (M2): eigener Feature-Schalter (fehlt = aus), dazu eine Bremse je Nutzer (20 je 10 Minuten, N9)
+      if (!(await integrationenVerwaltenAn(adminToken, verifiedUid))) return featureAusAntwort(cors);
+      if (!checkRateLimit(`webhook-settings|verwalten|uid|${verifiedUid}`, 20, 10 * 60 * 1000)) {
+        return new Response(JSON.stringify({ error: 'Too Many Requests' }), { status: 429, headers: { ...cors, 'Content-Type': 'application/json' } });
+      }
+    }
     if (action === 'trennen_jetzt') {
       const r = await integrationTrennen(loeschKontext(loeschDeps(env)), verifiedUid, plattform, 'an', Object.keys(WEBHOOK_SECRET_FELDER));
       if (r.status === 200 && plattform === 'sumup') { try { await env.PROFIL_KV.delete(SUMUP_SYNC_KV_PRAEFIX + verifiedUid); } catch (e) { /* der Cron räumt den Eintrag ohne Zugangsdaten ohnehin ab */ } }
@@ -8223,7 +8231,8 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         return new Response(JSON.stringify({ error: 'Diese Integration ist noch nicht eingerichtet.', code: 'NICHT_EINGERICHTET' }), { status: 404, headers: { ...cors, 'Content-Type': 'application/json' } });
       }
       const neuesGeheimnis = generateWebhookSecret();
-      const mask = ['url_secret_ct', 'url_secret_iv', 'updated_at', 'letzter_empfang', 'letzter_empfang_art', 'letzter_empfang_info'].map(k => `updateMask.fieldPaths=${k}`).join('&');
+      // SumUp: eine bestehende Warnung "Abruf fehlgeschlagen" bleibt stehen (der Abruf läuft unabhängig von der URL, N10)
+      const mask = ['url_secret_ct', 'url_secret_iv', 'updated_at', ...(plattform === 'sumup' ? [] : ['letzter_empfang', 'letzter_empfang_art', 'letzter_empfang_info'])].map(k => `updateMask.fieldPaths=${k}`).join('&');
       const writeRes = await fetch(
         `https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${docPath}?${mask}&currentDocument.exists=true`,
         {
@@ -10811,6 +10820,15 @@ async function handleAblefyWebhook(request, url, env, cors) {
 // (config/features, Standard aus; aus = Verhalten wie heute, kein Feld, kein Abruf). Land ungleich DE -> nie Satz aus der Einstellung.
 // KX-EB (G-RECHT-B F-M3, A6): plattform nur für Konten mit Zustimmung zur Fassung ab AGB_FASSUNG_RELEASE_B; die Prüfung (eine Unteranfrage) läuft nur,
 // wenn das Feature global an ist. Ohne Zustimmung: Altverhalten (Satz aus der Integrationseinstellung, kein plattform_daten).
+// Integrationen Stufe 1 (M2): Schalter integrationen_verwalten in config/features (fehlt oder nicht lesbar = aus, fail-closed). Eine Unteranfrage, nur für die beiden Nutzerrouten.
+async function integrationenVerwaltenAn(adminToken, userId) {
+  try {
+    const fs = featuresSchicht({ token: adminToken, fetchFn: (...a) => fetch(...a), budget: 1 });
+    const d = await fs.get(FEATURES_CONFIG_PFAD);
+    return featureAktivGemeinsam(featuresFuerKonto(featuresBereinigen(d ? d.daten : null), userId), FEATURE_INTEGRATIONEN_VERWALTEN) === true;
+  } catch (e) { return false; }
+}
+
 async function plattformFeatureAktiv(adminToken, userId) {
   if (!(await plattformFeatureAn({ token: adminToken, fetchFn: (...a) => fetch(...a) }))) return false;
   return agbZustimmungAb(userId, AGB_FASSUNG_RELEASE_B, { token: adminToken, fetchFn: (...a) => fetch(...a) });
