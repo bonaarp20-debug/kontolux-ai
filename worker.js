@@ -9778,8 +9778,8 @@ async function getPaypalAccessToken(clientId, clientSecret) {
  * (analog zu Mollies `tr_test_`-Präfix) — macht test-paypal-webhook.mjs ohne echten PayPal-
  * Account/App möglich, exakt wie in der Aufgabenstellung gefordert.
  * @param {Request} request - für die PAYPAL-*-Header
- * @param {object} event - bereits geparster Body (== `webhook_event` im API-Call)
- * @param {{clientId: string, clientSecret: string, webhookId: string}} config
+ * @param {object} event - bereits geparster Body (nur noch Rückfall, wenn kein Rohtext vorliegt)
+ * @param {{clientId: string, clientSecret: string, webhookId: string, rohBody?: string}} config - rohBody: der Body so, wie PayPal ihn gesendet hat
  * @returns {Promise<{status: 'valid'|'invalid'|'verification_unavailable'}>}
  */
 async function verifyPaypalWebhookSignature(request, event, config) {
@@ -9814,15 +9814,10 @@ async function verifyPaypalWebhookSignature(request, event, config) {
     res = await fetch('https://api-m.paypal.com/v1/notifications/verify-webhook-signature', {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        auth_algo: authAlgo,
-        cert_url: certUrl,
-        transmission_id: transmissionId,
-        transmission_sig: transmissionSig,
-        transmission_time: transmissionTime,
-        webhook_id: config.webhookId,
-        webhook_event: event
-      })
+      // Stufe 1 (Fehler 15): PayPal rechnet die Prüfsumme (CRC32) über den Body nach. Deshalb geht der ORIGINAL-Rohtext als webhook_event in die Anfrage,
+      // nicht JSON.stringify(event): eine neue Serialisierung ändert Schrägstrich-/Unicode-Escapes, Zahlenformate, Leerraum und Schlüsselreihenfolge und
+      // führte zu falsch abgelehnten Zahlungen. Der Rohtext wurde schon erfolgreich geparst (gültiges JSON), kann also direkt eingesetzt werden.
+      body: `{"auth_algo":${JSON.stringify(authAlgo)},"cert_url":${JSON.stringify(certUrl)},"transmission_id":${JSON.stringify(transmissionId)},"transmission_sig":${JSON.stringify(transmissionSig)},"transmission_time":${JSON.stringify(transmissionTime)},"webhook_id":${JSON.stringify(config.webhookId)},"webhook_event":${typeof config.rohBody === 'string' && config.rohBody.trim() ? config.rohBody : JSON.stringify(event)}}`
     });
   } catch (e) {
     console.error('PayPal-Webhook: Verifikations-API nicht erreichbar:', e.message);
@@ -9919,8 +9914,10 @@ async function handlePaypalWebhook(request, url, env, cors) {
     }
 
     let event;
+    let rohBody = '';
     try {
-      event = JSON.parse(await request.text());
+      rohBody = await request.text();
+      event = JSON.parse(rohBody);
     } catch (e) {
       return new Response(JSON.stringify({ error: 'Invalid JSON' }), {
         status: 400, headers: { ...cors, 'Content-Type': 'application/json' }
@@ -9953,7 +9950,7 @@ async function handlePaypalWebhook(request, url, env, cors) {
       }
     }
 
-    const verifyResult = await verifyPaypalWebhookSignature(request, event, { clientId, clientSecret, webhookId, testmodus: webhookTestmodus(env) });
+    const verifyResult = await verifyPaypalWebhookSignature(request, event, { clientId, clientSecret, webhookId, rohBody, testmodus: webhookTestmodus(env) });
     if (verifyResult.status === 'invalid') {
       console.warn('PayPal-Webhook Signaturprüfung fehlgeschlagen: userId=', kurz(userId), 'eventId=', event.id);
       return new Response(JSON.stringify({ error: 'Invalid signature' }), {
