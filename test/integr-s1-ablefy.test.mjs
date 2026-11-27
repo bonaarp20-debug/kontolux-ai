@@ -172,3 +172,20 @@ test('M3: Ein Link auf einen nicht erlaubten Host ergibt einen Beleg ohne PDF, m
   assert.ok(zeile && zeile.includes('cdn.beispiel-speicher.example'), 'Hostname im Warnprotokoll');
   assert.ok(!zeile.includes('geheimer') && !zeile.includes('token'), 'kein Pfad, kein Token im Protokoll');
 });
+
+// ── Ablefy-Bericht W4: Rückbuchungen ──────────────────────────────────────────────────────────────────────
+test('Ablefy-Bericht W4: chargeback.successful und order.*.chargebacked buchen eine Rückbuchung als Abfluss mit Hinweis (einmal je Zahlung); Gebühren der Rückbuchung nicht gebucht', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'payment.successful', order_id: 'CB-1', id: 'z1', success_date: '2026-06-01T10:00Z' }));
+  const r = await sende(zahlung({ event: 'chargeback.successful', order_id: 'CB-1', id: 'c1', success_date: '2026-06-20T10:00Z' }));
+  assert.equal(r.status, 200);
+  await sende(zahlung({ event: 'order.one_time.chargebacked', order_id: 'CB-1', success_date: '2026-06-20T10:00Z' })); // dieselbe Rückbuchung, andere Familie
+  const abfluesse = belege('ablefy_webhook').filter((b) => w(b, 'typ') === 'rechnung_eingehend');
+  assert.equal(abfluesse.length, 1);
+  assert.equal(w(abfluesse[0], 'betrag'), 119);
+  assert.match(w(abfluesse[0], 'buchungstext'), /Rückbuchung/);
+  assert.match(w(abfluesse[0], 'buchungstext'), /Gebühren der Rückbuchung nicht gebucht/);
+  // eine Erstattung derselben Zahlung schluckt die Rückbuchung nicht (eigene Art)
+  await sende(zahlung({ event: 'refund.successful', order_id: 'CB-1', id: 'r1', success_date: '2026-06-20T10:00Z' }));
+  assert.equal(belege('ablefy_webhook').filter((b) => w(b, 'typ') === 'rechnung_eingehend').length, 2);
+});

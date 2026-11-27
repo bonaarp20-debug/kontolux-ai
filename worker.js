@@ -10486,6 +10486,10 @@ const ABLEFY_ABSCHLUSS_EVENTS = new Set(['order.installment.paid', 'order.limite
 const ABLEFY_BUCHEN_EVENTS = new Set([
   'order.one_time.paid', 'order.installment.paid', 'order.limited_subscription.paid', 'payment.successful'
 ]);
+// Rückbuchungen (Kartenzahlung zurückgebucht): Abfluss wie eine Erstattung, mit Hinweis. Die Gebühr der Rückbuchung steht nicht in der Nutzlast und wird nicht gebucht.
+const ABLEFY_RUECKBUCHUNG_EVENTS = new Set([
+  'chargeback.successful', 'order.one_time.chargebacked', 'order.installment.chargebacked', 'order.subscription.chargebacked', 'order.limited_subscription.chargebacked'
+]);
 const ABLEFY_REFUND_EVENTS = new Set([
   'order.one_time.refunded', 'order.installment.refunded', 'order.subscription.refunded',
   'order.limited_subscription.refunded', 'refund.successful'
@@ -10664,7 +10668,7 @@ function ablefyBuchungsbetrag(payload, modell, mwstSetting) {
   return netto > 0 ? plattformAnteilBrutto(netto, mwstSetting) : 0;
 }
 
-function ablefyEventToBeleg(payload, istRueckerstattung, modell = 'reseller', mwstSetting = null) {
+function ablefyEventToBeleg(payload, istRueckerstattung, modell = 'reseller', mwstSetting = null, istRueckbuchung = false) {
   const productName = payload.product?.name || null;
   const email = payload.payer?.email || payload.email || null;
   const gueltigesDatum = parseAblefyDatum(payload.success_date || payload.created_date || payload.success_date_utc || payload.created_date_utc || payload.created_at); // ISO mit Zone vor dem Kaufdatum
@@ -10690,8 +10694,8 @@ function ablefyEventToBeleg(payload, istRueckerstattung, modell = 'reseller', mw
       bezahlt_am: berlinDatumAlsString(gueltigesDatum),
       mwst_satz: 'keine',
       quelle,
-      name: productName ? `Ablefy-Rückerstattung: ${productName} ${monatJahr}` : `Ablefy-Rückerstattung ${monatJahr}`,
-      buchungstext: `Ablefy-Rückerstattung${zusatz}${productName ? `: ${productName}` : ''}${email ? ` – ${email}` : ''}`
+      name: `Ablefy-${istRueckbuchung ? 'Rückbuchung' : 'Rückerstattung'}${productName ? `: ${productName}` : ''} ${monatJahr}`,
+      buchungstext: `Ablefy-${istRueckbuchung ? 'Rückbuchung' : 'Rückerstattung'}${zusatz}${productName ? `: ${productName}` : ''}${email ? ` – ${email}` : ''}${istRueckbuchung ? ' · Gebühren der Rückbuchung nicht gebucht, bitte in der Ablefy-Abrechnung prüfen.' : ''}`
     };
   }
 
@@ -10756,7 +10760,8 @@ async function handleAblefyWebhook(request, url, env, cors) {
       });
     }
 
-    const istRueckerstattung = ABLEFY_REFUND_EVENTS.has(eventType);
+    const istRueckbuchung = ABLEFY_RUECKBUCHUNG_EVENTS.has(eventType);
+    const istRueckerstattung = ABLEFY_REFUND_EVENTS.has(eventType) || istRueckbuchung;
     const istEinnahme = ABLEFY_BUCHEN_EVENTS.has(eventType);
     if (!istEinnahme && !istRueckerstattung) {
       // z.B. order.created, order.cancelled, ... — trotzdem 200, sonst retryt Ablefy sinnlos ein
@@ -10767,7 +10772,7 @@ async function handleAblefyWebhook(request, url, env, cors) {
     }
 
     const ablefyModell = firestoreValue(configFields.verkaufsmodell) === 'eigener_name' ? 'eigener_name' : 'reseller';
-    const belegData = ablefyEventToBeleg(payload, istRueckerstattung, ablefyModell, firestoreValue(configFields.mwst_setting) || null);
+    const belegData = ablefyEventToBeleg(payload, istRueckerstattung, ablefyModell, firestoreValue(configFields.mwst_setting) || null, istRueckbuchung);
     if (!(belegData.betrag > 0)) {
       return new Response(JSON.stringify({ received: true, ignored: 'kein_betrag' }), {
         status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'ohne_betrag' }
@@ -10786,7 +10791,7 @@ async function handleAblefyWebhook(request, url, env, cors) {
           status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'duplikat' }
         });
       }
-      geltendeFamilie = await ablefyFamilieBeanspruchen(userId, orderId, istRueckerstattung ? 'erstattung' : 'einnahme', familie, zahlungsSchluessel, adminToken);
+      geltendeFamilie = await ablefyFamilieBeanspruchen(userId, orderId, istRueckbuchung ? 'rueckbuchung' : (istRueckerstattung ? 'erstattung' : 'einnahme'), familie, zahlungsSchluessel, adminToken);
       if (!istRueckerstattung && geltendeFamilie === 'zahlung' && familie === 'zahlung') await ablefyBestellungMitZahlungenMerken(userId, orderId, adminToken);
     } catch (e) {
       // Marker nicht lesbar oder nicht schreibbar: weder doppelt buchen noch verwerfen, Ablefy soll wiederholen
