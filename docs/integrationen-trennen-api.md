@@ -67,3 +67,14 @@ App-Hinweis: Beim bloßen Ändern des Satzes die Zugangsdatenfelder leer lassen 
 
 ## Bestehende, unveränderte Aktionen
 `get` (Status, URL, Satz, Empfangsnachweis) und `prepare` (URL anlegen, ohne zu aktivieren).
+
+## Digistore24: Einstellung `gutschriftMitUst`
+
+Nur `plattform: "digistore24"`. Feld im Body von `save`: `"gutschriftMitUst": "ja" | "nein" | "unbekannt"`; `get` liefert den Wert (Standard `"unbekannt"`, auch bei Bestandsintegrationen). Gespeichert wird `gutschrift_mit_ust` im Dokument der Integration.
+
+- `ja`: Gutschrift enthält USt, Verhalten wie bisher (Verkäuferanteil × Satz der Einstellung).
+- `nein`: Gutschrift ohne USt, Verkäuferanteil unverändert ohne Aufschlag. Kleinunternehmer (Satz `keine`) bleiben steuerfrei, bei Regelbesteuerten bleibt der Satz offen (Hinweis "Steuersatz offen:").
+- `unbekannt`: bisheriges Rechenverhalten, der Beleg bekommt den Hinweis "USt auf der Gutschrift unbestätigt: bitte in den Einstellungen der Digistore24-Integration angeben." (Hinweis steht im Buchungstext).
+- Nur diese Einstellung ändern: `{ "action": "save", "plattform": "digistore24", "gutschriftMitUst": "nein" }` ohne Zugangsdaten (aktive Integration): schreibt nur dieses Feld, Empfangsnachweis bleibt. Antwort `{ "success": true, "webhookUrl": "…", "mwstSetting": "19" | null, "gutschriftMitUst": "nein" }`. Ein ungültiger Wert ändert nichts (ohne weitere Angaben 400 wie beim bisherigen Speichern ohne Zugangsdaten).
+- Voller `save` (mit Zugangsdaten): übernimmt den Wert aus dem Body, sonst den gespeicherten, sonst `unbekannt`. Die Antwort enthält `gutschriftMitUst`.
+- Rückfall auf den Kundenpreis (Digistore24 ohne `amount_vendor`, CopeCart ohne `transaction_earned_amount`): Beleg mit Hinweis "Verkäuferanteil nicht gesendet: Kundenpreis gebucht, bitte prüfen." im Buchungstext.

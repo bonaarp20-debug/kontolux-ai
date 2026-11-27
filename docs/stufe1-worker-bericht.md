@@ -4,6 +4,8 @@ Zweig `integrationen` (Worktree `/Users/jona/Desktop/integr-wt/KontoluxWorker`, 
 
 ## Ergebnis je Fehler
 
+Hinweis: Die Zeilen zu Fehler 6, 7, 17 und der Marker-Beschreibung sind durch den Abschnitt "Nach der Gegenlesung" am Ende überholt (Zeitstempel jetzt UTC, Marker je Zahlung, Schalter `integrationen_verwalten`).
+
 Zeilen beziehen sich auf `worker.js` im Zweigstand (nach den Änderungen); ältere Stellen siehe Fehlerbericht. "rot" = Test lief vor dem Fix und schlug fehl, "grün" = nach dem Fix. Die Rot-Läufe sind echt gelaufen (jeweils gegen den Stand ohne die Änderung in `worker.js`).
 
 | Nr. | Was geändert | Stellen | Test (Datei) | rot → grün |
@@ -60,3 +62,40 @@ Siehe `docs/integrationen-trennen-api.md` (Pfad `POST /webhook-settings`):
 - `{action:'url_erneuern', plattform}` → 200 `{success, webhookUrl, enabled}`, 404 `NICHT_EINGERICHTET`; Nutzer muss die neue URL beim Anbieter eintragen; Empfangsnachweis ist danach leer.
 - `{action:'save', plattform, mwstSetting}` ohne Zugangsdatenfelder ändert nur den Satz (bei Ablefy auch `verkaufsmodell`), sofern die Integration aktiv ist; Antwort mit unveränderter URL. Mit Zugangsdaten gilt das bisherige Speichern.
 - Neue Hinweise in Belegen (Buchungstext), die die App ggf. hervorheben kann: "Fremdwährung: … nicht in Euro umgerechnet, bitte prüfen." und Präfix "Steuersatz offen:". SumUp-Karte: `letzter_empfang_info` kann den Zusatz "länger als 48 Stunden ausstehend, nicht gebucht" tragen.
+
+
+## Nach der Gegenlesung (N-gegenlesung-stufe1-worker.md) und dem Ablefy-Bericht (P-ablefy-weg.md)
+
+Alle Rot-Läufe sind gegen den Stand vor der jeweiligen Änderung gelaufen (Logs im Scratchpad). "rot" bedeutet: Test schlug vor der Änderung fehl.
+
+| Befund | Änderung | Test | rot → grün |
+|---|---|---|---|
+| H1 DATEV (Erstattung nach Fremdwährungs-Einnahme auf 8200, Fremdbetrag als Euro) | `datevSatzJeQuelle` ignoriert Einnahmen mit "Steuersatz offen:" (`buchungstext` in `DOK_VORAB_FELDER`); Plattformbelege mit Fremdwährungs-Hinweis (Einnahme wie Erstattung, jeder Satz, auch Kleinunternehmer) werden nicht exportiert, eigener Warntext mit Anzahl; Plattform-Erstattung ohne bekannten Satz der Quelle bekommt Textmarke `[Steuersatz prüfen]` und Warnung statt stilles Aufwandskonto. | `integr-s1-datev.test.mjs` (Reihenfolge Inland 8400, USD-Einnahme, Inlandserstattung, USD-Erstattung) | rot → grün |
+| M1 Fremdwährung bei Satz keine | siehe H1 (unabhängig vom Satz, auch mit Kategorie und bei Kleinunternehmer) | Test M1 (Kleinunternehmer und Regelbesteuerte mit Kategorie) | rot → grün |
+| N1 Auslandskunde bei Feature plattform | Hinweis "Kunde im Ausland (" gilt wie Satz offen (Plattform-Einnahme ausgelassen) | Test N1 | rot → grün |
+| N2 Warntext | Eigener Text für Plattform-Einnahmen ("Steuersatz bzw. Kategorie ergänzen"); der alte Text bleibt unverändert, weil ihn die Golden-Datei von datev-mischsatz byte-genau festhält | Test N2 | rot → grün |
+| N8 "EURO" als Fremdwährung | `fremdwaehrungCode` wertet EURO/Euro als Euro (das Zeichen € fiel schon heraus) | `integr-s1-waehrung.test.mjs` N8 | rot → grün |
+| H2 Ablefy-Marker je Bestellung | Marker je Zahlung (`webhook_processed/ablefy_zahlung_<hash>`, Schlüssel Bestellung, Art, Zahlungstag und Betrag); nicht lesbarer Marker → 503 (Ablefy wiederholt), nie doppelt buchen oder verwerfen; spätere Raten/Abo-Zahlungen über nur eine Familie werden gebucht | `integr-s1-ablefy.test.mjs` (Raten, Abo, abbestellte Familie, Lesefehler) | 3 rot, Rest grün → grün |
+| M3 PDF-Host unbelegt | Bei nicht erlaubtem Host oder Weiterleitung: Beleg ohne PDF, Hinweis im Buchungstext "Rechnungs-PDF nicht archiviert: Host nicht erlaubt.", Warnprotokoll nur mit Hostname (kein Pfad, kein Token). Hostliste bleibt (Annahme, weiterhin nicht belegt: P nennt nur `success_link` auf myablefy.com) | Test M3 | rot → grün |
+| M2 Schalter | Neuer Feature-Schalter `integrationen_verwalten` (Name und Liste in `regel/gemeinsam.js`, fehlt oder nicht lesbar = aus, 503 `FEATURE_AUS`), nach dem Muster von `kasse` (fehlt = aus; App-Lader setzt später STANDARD_AUS). Keine AGB-Bindung: `plattform`, `auszahlung` und `kasse` sind gebunden, weil sie Steuer oder Buchungen betreffen; Trennen und URL erneuern ändern nur die eigenen Zugangsdaten und die URL. Keine Kontenliste, nur globaler Schalter. `trennen_jetzt` löscht über dieselbe geprüfte Funktion, nur bei Schalter an; `LOESCHLAUF_TRENNEN` bleibt unberührt für die alte Aktion `trennen`. Das 40-Features-Limit (FEATURES_MAX) ist weit unterschritten; einen Test "test-features-anzahl" gibt es im Repo nicht. `config/features` und `wrangler.toml` nicht angefasst. App-Teil (Lader FEATURES, STANDARD_AUS, Drehbuch) beschrieben in `docs/integrationen-trennen-api.md`. | `integr-s1-einstellungen.test.mjs` (Schalter fehlt, aus, an) | rot → grün |
+| M4 SumUp Altfälle | Einmaliger, idempotenter Abgleich im Cron: eine Sammlungsgruppen-Abfrage (nur Namen, 300 je Lauf, Cursor im KV `sumup_abgleich`) legt für jeden Nutzer mit SumUp-Dokument den Schlüssel je Nutzer an; Satz-ändern-Weg ruft `registriereSumupSync` auf | `integr-s1-sumup.test.mjs` (Altfall, Seitenweise, Idempotenz) | rot → grün |
+| N3 API-Doku | Unbekannte Plattform: 400 `Unbekannte Plattform`; Doku korrigiert | Test N3 | grün (Doku und Test) |
+| N4 Kontolöschung | `kvAufraeumen` löscht auch `sumup_sync_u:<uid>` | `n7-loeschlaeufe.test.mjs` erweitert | rot → grün |
+| N5 Cursor-Rest-Dokument | Cursor-PATCH mit `currentDocument.exists=true` | Test N5 (Trennen mitten im Lauf) | rot → grün |
+| N9 Ratenlimit | 20 je 10 Minuten je Nutzer für `trennen_jetzt` und `url_erneuern` (429) | Test N9 | rot → grün |
+| N10 | `url_erneuern` löscht bei SumUp den Empfangsnachweis nicht | Test N10 | rot → grün |
+| N12 Shopify ohne Geldfluss | Nachweis `ohne_betrag` statt "Nachricht empfangen" | Test N12 | rot → grün |
+| Nicht behoben, mit Grund | N6 (Zähler `sync_pending_ausgelassen` wächst nur): bewusst, solange die Zahl der nicht gebuchten Zahlungen stimmen soll; Zurücksetzen bräuchte eine Entscheidung. N7 (Ablefy "1.234" einziges Trennzeichen mit drei Stellen mehrdeutig): Plattformformat laut P Punkt-Dezimal ("0.0"), Verhalten unverändert. N11 (Ablefy-Bestellungen aus der Zeit vor dem Deploy ohne Marker): einmalige Übergangslücke, nicht ohne Altdaten lösbar. N13 (Bruttoaufschlag bei offener Fremdwährung): der Hinweis fordert die Prüfung, die Umrechnung kommt im Kern. | | |
+
+### Ablefy-Bericht P (Abschnitt "Abgleich mit dem Code")
+- W5 (Dedup-Schlüssel): umgesetzt. Schlüssel je Ereignis aus der Ereignis-`id` (Zahlungs-/Erstattungs-ID; auch `transaction_id`, `payment_id`, `refunded_transfer_id`), ohne ID aus Bestellung, Ereignis, Zahlungsdatum und Betrag, nie mehr aus dem Kaufdatum `created_at`. Test: drei Raten und zwei Teilerstattungen mit gleichem `created_at` werden alle gebucht, Wiederholungen bleiben Duplikat (rot → grün). Hinweis: Bei Wiederholungen von Ereignissen, die kurz vor dem Deploy gebucht wurden, gilt der alte Schlüssel nicht mehr; in diesem Fenster kann ein Beleg doppelt entstehen (selten, sichtbar im Belegarchiv).
+- W1/W2 (Ereignisfamilien): Kommentar im Code korrigiert ("alle Raten bezahlt", kein Ereignis je Rate). Je Zahlung eine Buchung, egal ob `payment.successful` oder `order.*.paid` sie meldet (Marker je Zahlung, Zahlungstag und Betrag). Die Abschlussereignisse `order.installment.paid` und `order.limited_subscription.paid` werden nicht gebucht, wenn zur Bestellung schon Zahlungen über `payment.successful` gebucht wurden (Marker je Bestellung); wer nur Bestellereignisse abonniert, bekommt sie weiter gebucht (kein Rückschritt).
+- W4 (Rückbuchungen): umgesetzt, eigener Commit. `chargeback.successful` und `order.*.chargebacked` buchen einen Abfluss mit Hinweis "Gebühren der Rückbuchung nicht gebucht, bitte in der Ablefy-Abrechnung prüfen", eigene Art im Marker (eine Erstattung derselben Zahlung schluckt sie nicht). Gebühr der Rückbuchung nicht gebucht (nicht in der Nutzlast).
+- W6 (Zeitzone): Fix 6 war in die falsche Richtung korrigiert worden. Nach dem Pipedream-Beispiel sind `created_at`, `created_date` und `created_date_utc` UTC. Jetzt: Angaben ohne Zone gelten als UTC und werden nach Berlin umgerechnet (23:30 UTC am 31.12. = 01.01. Berlin); ISO mit Zone als exakter Zeitpunkt; Vorrang der Felder `success_date`, `created_date`, `success_date_utc`, `created_date_utc` vor `created_at` (dem Kaufdatum). Nur ein Datum ohne Uhrzeit gilt als Kalendertag. Test und Kommentar angepasst. Annahme UTC stammt aus einem Beispiel, nicht aus der Ablefy-Doku: im Gate mit einem echten Kauf prüfen.
+- Nicht umgesetzt: W7 (Ereignisname nur aus `action`), W8 (`sellables[][…]`), W11 (Storno-Rechnung `credit_memo_link`) und W13 (Hostliste mit echtem `invoice_link`) brauchen echte Nutzlasten (Abschnitt 5.5 des Berichts); `fee` als Ausgabe bleibt wie bisher ungebucht.
+
+### Digistore24: Einstellung `gutschrift_mit_ust` (eigener Commit)
+- Feld und Werte: `gutschrift_mit_ust` im Dokument `webhook_secrets/digistore24`, Werte `ja` | `nein` | `unbekannt`; Body-Feld `gutschriftMitUst` bei `save`, `get` liefert es (Standard und Bestandsintegrationen: `unbekannt`). Nur diese Einstellung ändern geht ohne Zugangsdaten (Empfangsnachweis bleibt). Antworten siehe `docs/integrationen-trennen-api.md`.
+- `ja` wie bisher; `nein`: Verkäuferanteil ohne Aufschlag, Kleinunternehmer steuerfrei, Regelbesteuerte Satz offen; `unbekannt`: bisheriges Rechenverhalten plus Hinweis "USt auf der Gutschrift unbestätigt: bitte in den Einstellungen der Digistore24-Integration angeben." am Beleg.
+- Der Rückfall auf den Kundenpreis (Digistore24 ohne `amount_vendor`, CopeCart ohne `transaction_earned_amount`) bekommt den Hinweis "Verkäuferanteil nicht gesendet: Kundenpreis gebucht, bitte prüfen.". Test: `integr-s1-digistore.test.mjs` (6 Tests, 5 rot → grün, 1 Schutztest).
+- Die App-Oberfläche (Auswahl der Einstellung in der Karte) baut ein anderer Agent.
