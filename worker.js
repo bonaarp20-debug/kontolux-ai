@@ -10083,6 +10083,13 @@ function loeschDeps(env) {
 // KV-Schlüssel mit allen Nutzer-IDs, deren SumUp-Abruf aktiv ist (für den Cron-Durchlauf) —
 // Firestore bietet ohne Collection-Group-Index keine "alle Nutzer mit SumUp aktiv"-Abfrage.
 const SUMUP_SYNC_KV_KEY = 'sumup_sync_uids';
+// Stufe 1 (Fehler 11): Zusätzlich je Nutzer ein eigener KV-Schlüssel. Die Sammelliste wird von zwei gleichzeitigen Speichervorgängen oder vom Cron
+// überschrieben (lesen, ändern, schreiben ohne Sperre). Ein eigener Schlüssel je Nutzer kann nicht durch das Schreiben eines anderen verloren gehen;
+// der Cron ruft die Vereinigung beider Quellen ab. Die Sammelliste bleibt für Bestandsnutzer und das Trennen (regel/loeschlaeufe-konto.js) erhalten.
+const SUMUP_SYNC_KV_PRAEFIX = 'sumup_sync_u:';
+// Eine PENDING-Zahlung hält den Abruf-Cursor an, damit sie mit ihrem Endstatus gebucht wird. Hängt sie länger als diese Frist (Stufe 1, Fehler 12),
+// blockiert sie den Cursor nicht mehr; sie wird nicht gebucht, und die Karte weist darauf hin.
+const SUMUP_PENDING_FRIST_MS = 48 * 3600 * 1000;
 
 async function sumupGet(pfad, apiKey) {
   const res = await fetch(`${SUMUP_API}${pfad}`, { headers: { 'Authorization': `Bearer ${apiKey}`, 'Accept': 'application/json' } });
@@ -10170,11 +10177,17 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
   let cursor = seit;
   let cursorGesperrt = false;
   let gebucht = 0;
+  let pendingAbgelaufen = 0;
 
   for (let seite = 0; seite < 10 && query; seite++) {
     const daten = await sumupGet(basis + query, apiKey);
     for (const item of daten?.items || []) {
-      if (String(item.status || '').toUpperCase() === 'PENDING') { cursorGesperrt = true; continue; }
+      if (String(item.status || '').toUpperCase() === 'PENDING') {
+        const alter = Date.now() - new Date(item.timestamp || Date.now()).getTime();
+        if (Number.isFinite(alter) && alter > SUMUP_PENDING_FRIST_MS) { if (item.timestamp && item.timestamp > seit) pendingAbgelaufen++; if (!cursorGesperrt && item.timestamp) cursor = item.timestamp; } // zu lange offen: Cursor läuft weiter (der erneut gelesene Cursor-Eintrag zählt nicht doppelt)
+        else cursorGesperrt = true;
+        continue;
+      }
       if (!cursorGesperrt && item.timestamp) cursor = item.timestamp;
       const belegData = sumupTransaktionZuBeleg(item);
       if (!belegData) continue;
@@ -10194,17 +10207,20 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
     query = next ? (next.includes('?') ? next.slice(next.indexOf('?')) : null) : null;
   }
 
-  const mask = ['sync_cursor', 'sync_letzter_lauf'].map(k => `updateMask.fieldPaths=${k}`).join('&');
+  // Zahl der wegen der Frist nicht gebuchten PENDING-Zahlungen bleibt in der Karte stehen (nicht nur im Lauf, in dem sie auffielen)
+  const pendingGesamt = (parseInt(firestoreValue(f.sync_pending_ausgelassen), 10) || 0) + pendingAbgelaufen;
+  const mask = ['sync_cursor', 'sync_letzter_lauf', 'sync_pending_ausgelassen'].map(k => `updateMask.fieldPaths=${k}`).join('&');
   await fetch(`https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${docPath}?${mask}`, {
     method: 'PATCH',
     headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fields: { sync_cursor: { stringValue: cursor }, sync_letzter_lauf: { timestampValue: new Date().toISOString() } } })
+    body: JSON.stringify({ fields: { sync_cursor: { stringValue: cursor }, sync_letzter_lauf: { timestampValue: new Date().toISOString() }, sync_pending_ausgelassen: { stringValue: String(pendingGesamt) } } })
   });
-  await merkeEmpfang(env, userId, 'sumup', 'abruf', `${gebucht} neue Umsätze`);
+  await merkeEmpfang(env, userId, 'sumup', 'abruf', `${gebucht} neue Umsätze${pendingGesamt ? ` · ${pendingGesamt} Zahlung(en) länger als 48 Stunden ausstehend, nicht gebucht` : ''}`);
   return { gebucht };
 }
 
 async function registriereSumupSync(userId, env) {
+  await env.PROFIL_KV.put(SUMUP_SYNC_KV_PRAEFIX + userId, '1'); // eigener Schlüssel je Nutzer (siehe SUMUP_SYNC_KV_PRAEFIX)
   const liste = JSON.parse((await env.PROFIL_KV.get(SUMUP_SYNC_KV_KEY)) || '[]');
   if (!liste.includes(userId)) {
     liste.push(userId);
@@ -10212,25 +10228,57 @@ async function registriereSumupSync(userId, env) {
   }
 }
 
+/** Alle Nutzer, deren SumUp-Abruf aktiv ist: Sammelliste und Schlüssel je Nutzer zusammen (ohne Doppelte). */
+async function sumupSyncNutzer(env) {
+  const alle = new Set();
+  try { for (const u of JSON.parse((await env.PROFIL_KV.get(SUMUP_SYNC_KV_KEY)) || '[]')) if (typeof u === 'string') alle.add(u); } catch (e) { /* Liste unlesbar: die Schlüssel je Nutzer genügen */ }
+  if (typeof env.PROFIL_KV.list === 'function') {
+    try {
+      let cursor;
+      for (let seite = 0; seite < 20; seite++) {
+        const r = await env.PROFIL_KV.list({ prefix: SUMUP_SYNC_KV_PRAEFIX, ...(cursor ? { cursor } : {}) });
+        for (const k of r.keys || []) alle.add(k.name.slice(SUMUP_SYNC_KV_PRAEFIX.length));
+        if (r.list_complete !== false || !r.cursor) break;
+        cursor = r.cursor;
+      }
+    } catch (e) { console.warn('SumUp-Nutzerschlüssel nicht lesbar:', e.message); }
+  }
+  return [...alle].filter((u) => /^[A-Za-z0-9]{6,128}$/.test(u));
+}
+
 /** Cron: alle registrierten Nutzer nacheinander abrufen; ein Fehler bei einem Nutzer stoppt die anderen nicht. */
 async function syncAlleSumupNutzer(env) {
-  const liste = JSON.parse((await env.PROFIL_KV.get(SUMUP_SYNC_KV_KEY)) || '[]');
+  const liste = await sumupSyncNutzer(env);
   if (!liste.length) return;
   const adminToken = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
-  const aktiv = [];
+  const entfernen = [];
   for (const uid of liste) {
     try {
       const r = await syncSumupFuerNutzer(uid, env, adminToken);
-      if (r.uebersprungen !== 'nicht_aktiv') aktiv.push(uid);
+      if (r.uebersprungen === 'nicht_aktiv') entfernen.push(uid);
       if (r.gebucht) console.log('SumUp-Abruf:', r.gebucht, 'Beleg(e) für', kurz(uid));
     } catch (e) {
-      aktiv.push(uid); // vorübergehender Fehler (z.B. SumUp nicht erreichbar) → beim nächsten Lauf erneut
+      // vorübergehender Fehler (z.B. SumUp nicht erreichbar) → bleibt in der Liste, beim nächsten Lauf erneut
       console.error('SumUp-Abruf fehlgeschlagen für', kurz(uid), String(e.message).slice(0, 80));
       await merkeEmpfang(env, uid, 'sumup', 'abruf_fehler', e.message);
     }
   }
-  // Deaktivierte/gelöschte Nutzer aus der Liste entfernen
-  if (aktiv.length !== liste.length) await env.PROFIL_KV.put(SUMUP_SYNC_KV_KEY, JSON.stringify(aktiv));
+  // Deaktivierte/gelöschte Nutzer entfernen — ohne die Liste von vorhin zurückzuschreiben (Stufe 1, Fehler 11): Wer während des Laufs gespeichert hat,
+  // steht in der frisch gelesenen Liste und bleibt. Vor dem Entfernen wird noch einmal geprüft, ob der Nutzer inzwischen wieder aktiv ist.
+  if (entfernen.length) {
+    const wirklich = [];
+    for (const uid of entfernen) {
+      try { const d = await firestoreGetDoc(`users/${uid}/webhook_secrets/sumup`, adminToken); if (firestoreValue(d?.fields?.enabled) !== true) wirklich.push(uid); } catch (e) { /* im Zweifel stehen lassen */ }
+    }
+    if (wirklich.length) {
+      try {
+        const frisch = JSON.parse((await env.PROFIL_KV.get(SUMUP_SYNC_KV_KEY)) || '[]');
+        const neu = Array.isArray(frisch) ? frisch.filter((u) => !wirklich.includes(u)) : [];
+        if (!Array.isArray(frisch) || neu.length !== frisch.length) await env.PROFIL_KV.put(SUMUP_SYNC_KV_KEY, JSON.stringify(neu));
+      } catch (e) { console.warn('SumUp-Liste nicht aktualisiert:', e.message); }
+      for (const uid of wirklich) { try { await env.PROFIL_KV.delete(SUMUP_SYNC_KV_PRAEFIX + uid); } catch (e) { /* bleibt, wird beim nächsten Lauf erneut bereinigt */ } }
+    }
+  }
 }
 
 /**
@@ -10252,12 +10300,18 @@ async function handleSumupWebhook(request, url, env, cors) {
     if (!storedUrlSecret || !timingSafeEqualHex(storedUrlSecret, urlSecret || '') || firestoreValue(cfgDoc?.fields?.enabled) !== true) {
       return new Response('Not found', { status: 404, headers: cors });
     }
-    await syncSumupFuerNutzer(userId, env, adminToken);
+    try {
+      await syncSumupFuerNutzer(userId, env, adminToken);
+    } catch (e) {
+      // Stufe 1 (Fehler 13): Fehler sichtbar machen wie im Cron und nicht als "Nachricht empfangen" überschreiben lassen
+      console.warn('SumUp-Abruf (Webhook) fehlgeschlagen für', kurz(userId), String(e.message).slice(0, 80));
+      await merkeEmpfang(env, userId, 'sumup', 'abruf_fehler', e.message);
+    }
     return new Response(null, { status: 204, headers: { ...cors, [EMPFANG_HEADER]: 'intern' } });
   } catch (e) {
     console.error('handleSumupWebhook Error:', e.message);
-    // 204 statt 5xx: der nächste Cron-Lauf holt die Zahlung ohnehin ab, Retries brächten nichts.
-    return new Response(null, { status: 204, headers: cors });
+    // 204 statt 5xx: der nächste Cron-Lauf holt die Zahlung ohnehin ab, Retries brächten nichts. 'intern': kein "Nachricht empfangen" über eine Warnung schreiben.
+    return new Response(null, { status: 204, headers: { ...cors, [EMPFANG_HEADER]: 'intern' } });
   }
 }
 

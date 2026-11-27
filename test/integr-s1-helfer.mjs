@@ -132,7 +132,7 @@ export const ctx = { waitUntil: () => {}, passThroughOnException: () => {} };
 export const worker = (await import('../worker.js')).default;
 
 export const w = (f, k) => f?.[k]?.stringValue ?? f?.[k]?.doubleValue ?? f?.[k]?.booleanValue;
-export function config(plattform, felder = {}, mwst = '19') {
+export function config(plattform, felder = {}, mwst = '19', uid = USER) {
   const ENC = verschluesselSync(URL_SECRET);
   const out = {};
   const SECRET_FELDER = ['client_secret', 'passphrase', 'webhook_secret', 'api_key', 'stripe_signing_secret'];
@@ -142,7 +142,7 @@ export function config(plattform, felder = {}, mwst = '19') {
       out[`${k}_ct`] = S(e.ct); out[`${k}_iv`] = S(e.iv);
     } else out[k] = v;
   }
-  docs.set(`users/${USER}/webhook_secrets/${plattform}`, { url_secret_ct: S(ENC.ct), url_secret_iv: S(ENC.iv), enabled: { booleanValue: true }, ...(mwst ? { mwst_setting: S(mwst) } : {}), ...out });
+  docs.set(`users/${uid}/webhook_secrets/${plattform}`, { url_secret_ct: S(ENC.ct), url_secret_iv: S(ENC.iv), enabled: { booleanValue: true }, ...(mwst ? { mwst_setting: S(mwst) } : {}), ...out });
 }
 export async function post(plattform, body, headers = {}, secret = URL_SECRET) {
   const res = await worker.fetch(new Request(`https://worker.test/webhook/${plattform}/${USER}/${secret}`, { method: 'POST', headers, body }), env, ctx);
