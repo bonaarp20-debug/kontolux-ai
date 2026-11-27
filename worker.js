@@ -5319,6 +5319,8 @@ async function handleDatevExport(body, env, cors = {}) {
     const afaBelege = []; let gwgGebucht = 0; let faOhneNr = 0; const faEstPrivat = []; const faOffen = []; let pauschalenPrivat = 0;
     let ohneSatzAusgelassen = 0;
     let ohneSatzMarkiert = 0;
+    let plattformOhneSatz = 0; // Plattform-Einnahmen mit Satz keine ohne Kategorie (Keine Angabe, Satz offen), eigener Warntext
+    let fremdwaehrungAusgelassen = 0; // Plattformbelege in Fremdwährung: Betrag ist keine Euro-Zahl, nie exportiert
     let kontoGewechselt = 0;
     let automatikOhneSteuer = 0;
     let mischsatzGebucht = 0;
@@ -5769,6 +5771,9 @@ async function handleDatevExport(body, env, cors = {}) {
       let mwstSatz = firestoreValue(fields.mwst_satz);
       // USt-Durchlaufposten (Finanzamt) tragen keinen Steuersatz: nicht als "Satz fehlt" werten
       if (UST_KATEGORIEN.includes(kategorie) && !mwstSatz) mwstSatz = 'keine';
+      // Nach der Gegenlesung (H1, M1): Ein Plattformbeleg in Fremdwährung (Hinweis aus fremdwaehrungAnwenden) trägt den Fremdbetrag als Zahl. Unabhängig von
+      // Satz und Kleinunternehmer-Status wird er nicht als Euro exportiert (Einnahme wie Erstattung), sondern ausgelassen und in der Warnung genannt, bis der Kern umrechnet.
+      if (DATEV_WEBHOOK_QUELLEN.includes(firestoreValue(fields.quelle) || '') && istFremdwaehrungsText(firestoreValue(fields.buchungstext))) { fremdwaehrungAusgelassen++; continue; }
 
       // KX-WC2 (BP-30): Beleg mit steuer.oss bei Kern-Option oss: Konto, Schlüssel, Bestimmungsland und Satz aus dem Fall des Kerns; offener Fall = nicht exportiert.
       const ossEintrag = ossPlan ? ossPlan.get(doc.name?.split('/').pop() || '') : null;
@@ -5841,9 +5846,11 @@ async function handleDatevExport(body, env, cors = {}) {
       // "Einnahmen steuerfrei") und Kleinunternehmer bleiben unverändert. Hat die Plattform den Steuerfall selbst bestimmt (plattform_daten), zählt nur der Satz-offen-Hinweis.
       const plattformSatzOffen = istEinnahme && !kleinunternehmer && !importKontoGilt && !kategorie && mwstSatz === 'keine'
         && DATEV_WEBHOOK_QUELLEN.includes(quelle)
-        && (!fields.plattform_daten || String(firestoreValue(fields.buchungstext) || '').includes(SATZ_OFFEN_PRAEFIX));
-      const satzFehlt = (!kleinunternehmer && !mwstSatz && !erstattungsKonto) || satzGemischt || plattformSatzOffen;
-      if (satzFehlt && istEinnahme) { if (satzGemischt) gemischtAusgelassen.push(`${rechnungsnr}${mischsatzUnklarGrund ? ` (${mischsatzUnklarGrund})` : ''}`); else ohneSatzAusgelassen++; continue; }
+        && (!fields.plattform_daten || String(firestoreValue(fields.buchungstext) || '').includes(SATZ_OFFEN_PRAEFIX) || String(firestoreValue(fields.buchungstext) || '').includes(HINWEIS_AUSLAND_PRAEFIX)); // N1: auch der Auslandskunde bei Feature plattform
+      // H1: Plattform-Erstattung ohne bekannten Satz der Quelle (alle Einnahmen ohne Satz): wie "Satz fehlt" (Ausgabe mit Textmarke und Warnung), kein stilles Aufwandskonto
+      const erstattungOhneSatz = !istEinnahme && !kleinunternehmer && !kategorie && !importKontoGilt && DATEV_WEBHOOK_QUELLEN.includes(quelle) && mwstSatz === 'keine' && !satzErstattung;
+      const satzFehlt = (!kleinunternehmer && !mwstSatz && !erstattungsKonto) || satzGemischt || plattformSatzOffen || erstattungOhneSatz;
+      if (satzFehlt && istEinnahme) { if (satzGemischt) gemischtAusgelassen.push(`${rechnungsnr}${mischsatzUnklarGrund ? ` (${mischsatzUnklarGrund})` : ''}`); else if (plattformSatzOffen) plattformOhneSatz++; else ohneSatzAusgelassen++; continue; }
       let satzHinweis = '';
       if (satzFehlt) { if (satzGemischt) gemischtMarkiert.push(`${rechnungsnr}${mischsatzUnklarGrund ? ` (${mischsatzUnklarGrund})` : ''}`); else ohneSatzMarkiert++; satzHinweis = ' [Steuersatz prüfen]'; }
       // A-N1: unklarer Mischsatz auf einem Automatikkonto (3400/5400 usw.): DATEV rechnet dort trotz fehlendem Schlüssel selbst Vorsteuer, deshalb eigene Marke und Warnung
@@ -5972,6 +5979,12 @@ async function handleDatevExport(body, env, cors = {}) {
 
     if (ohneSatzAusgelassen > 0) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${ohneSatzAusgelassen} Einnahme(n) ohne Steuersatz wurden NICHT exportiert (der Satz wird nicht geraten). Bitte den Steuersatz in der App ergänzen und erneut exportieren.`;
+    }
+    if (plattformOhneSatz > 0) {
+      datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${plattformOhneSatz} Plattform-Einnahme(n) ohne Steuersatz bzw. Kategorie (z. B. "Keine Angabe") wurden NICHT exportiert (der Satz wird nicht geraten). Bitte den Steuersatz bzw. die Kategorie in der App ergänzen und erneut exportieren.`;
+    }
+    if (fremdwaehrungAusgelassen > 0) {
+      datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${fremdwaehrungAusgelassen} Plattformbeleg(e) in Fremdwährung wurden NICHT exportiert (der Betrag ist nicht in Euro umgerechnet). Bitte die Belege in der App prüfen und den Euro-Betrag erfassen.`;
     }
     if (ohneSatzMarkiert > 0) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${ohneSatzMarkiert} Ausgabe(n) ohne Steuersatz sind ohne Steuerschlüssel exportiert (Buchungstext mit [Steuersatz prüfen]). Bitte Steuersatz ergänzen oder beim Berater prüfen.`;
@@ -8476,6 +8489,13 @@ export function mwstSettingAnwenden(belegData, mwstSetting) {
 
 // Gemeinsamer Anfang beider Satz-offen-Hinweise (Keine Angabe und Fremdwährung). Der DATEV-Export erkennt Plattformbelege ohne Satz daran.
 export const SATZ_OFFEN_PRAEFIX = 'Steuersatz offen:';
+// Anfang des Hinweises für Auslandskunden bei Feature plattform (hinweisAusland in regel/plattform.js): auch dieser Beleg hat keinen bestimmten Satz.
+export const HINWEIS_AUSLAND_PRAEFIX = 'Kunde im Ausland (';
+/** Trägt der Buchungstext den Fremdwährungs-Hinweis aus fremdwaehrungAnwenden? */
+export function istFremdwaehrungsText(text) {
+  const t = String(text || '');
+  return t.includes('Fremdwährung:') && t.includes('nicht in Euro umgerechnet');
+}
 
 // ── Fremdwährung (Stufe 1, Sofortmaßnahme) ───────────────────────────────────────────────────────
 // Der Beleg-Betrag ist immer eine Euro-Zahl. Eine echte Umrechnung kommt später im Steuerkern; bis dahin wird ein Betrag in
@@ -8506,7 +8526,7 @@ export function stripeBetragAusKleinsterEinheit(betrag, waehrung) {
 /** Währungscode eines Zahlungsobjekts: '' für Euro oder fehlende Angabe, sonst der bereinigte Code in Großbuchstaben. */
 export function fremdwaehrungCode(waehrung) {
   const roh = String(waehrung == null ? '' : waehrung).trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
-  return roh && roh !== 'EUR' ? roh : '';
+  return roh && roh !== 'EUR' && roh !== 'EURO' ? roh : ''; // 'EURO'/'€' sind Euro (das Zeichen € fällt oben heraus)
 }
 
 /**

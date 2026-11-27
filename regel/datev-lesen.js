@@ -23,7 +23,7 @@ export const DOK_VOLL_MAX = 1500;
 // Vorab-Lesen: Dokumente je Anfrage (kleine Dokumente durch die Projektion; wie KU_SEITE in regel/kasse.js)
 export const DOK_VORAB_SEITE = 2000;
 // Felder, die datevSatzJeQuelle, datevBelegIdZuNr und datevJahrNamen brauchen (nur oberste Ebene, keine verschachtelten Pfade)
-export const DOK_VORAB_FELDER = Object.freeze(['bezahlt_am', 'datum', 'createdAt', 'quelle', 'typ', 'deleted', 'rechnungsnr', 'rechnungsnummer', 'mwst_satz']);
+export const DOK_VORAB_FELDER = Object.freeze(['bezahlt_am', 'datum', 'createdAt', 'quelle', 'typ', 'deleted', 'rechnungsnr', 'rechnungsnummer', 'mwst_satz', 'buchungstext']);
 
 // Dokumentnamen sind vollständige Pfade; Firestore ordnet sie nach den UTF-8-Bytes, bei Zeichen außerhalb der BMP anders als der UTF-16-Vergleich von JS.
 export function datevNameVergleich(a, b) {
@@ -77,6 +77,9 @@ export function datevSatzJeQuelle(docs, fv, quellen) {
   docs
     .map((d) => d.fields || {})
     .filter((f) => fv(f.typ) === 'rechnung_ausgehend' && fv(f.deleted) !== true && quellen.includes(fv(f.quelle)))
+    // Nach der Gegenlesung (H1): Eine Einnahme ohne gewählten Satz ("Steuersatz offen:", auch Fremdwährung) sagt nichts über den Satz der Quelle. Würde sie
+    // zählen, bekäme eine Inlandserstattung deren geratenes 'keine' (8200 statt 8400, keine USt-Minderung).
+    .filter((f) => !String(fv(f.buchungstext) || '').includes('Steuersatz offen:'))
     .sort((a, b) => String(fv(a.bezahlt_am) || fv(a.datum) || '').localeCompare(String(fv(b.bezahlt_am) || fv(b.datum) || '')))
     .forEach((f) => { satzJeQuelle[fv(f.quelle)] = String(fv(f.mwst_satz) ?? ''); });
   return satzJeQuelle;

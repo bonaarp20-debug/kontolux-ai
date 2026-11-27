@@ -164,3 +164,11 @@ test('Shopify-Erstattung: Rücknahme ins Lager (keine Transaktion) und gescheite
   assert.equal(w(liste[0], 'betrag'), 11.9);
   assert.equal(w(liste[0], 'typ'), 'rechnung_eingehend');
 });
+
+test('N8: Währungsangabe "EURO" gilt als Euro (kein Hinweis, Satz bleibt)', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await post('ablefy', JSON.stringify({ event: 'order.one_time.paid', order_id: 'N8', created_at: '25.06.2026 14:54', revenue: '119.00', currency: 'Euro', product: { name: 'Kurs' } }), { 'Content-Type': 'application/json' });
+  const b = belege('ablefy_webhook')[0];
+  assert.equal(w(b, 'kategorie'), 'Einnahmen 19%');
+  assert.ok(!/Fremdwährung/.test(w(b, 'buchungstext')));
+});

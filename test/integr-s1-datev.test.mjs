@@ -51,7 +51,7 @@ test('Regelbesteuerter: Plattform-Einnahme mit "Keine Angabe" (Satz keine, ohne 
   const z = await exportiere(false, { a: plattformBeleg() });
   assert.equal(z.status, 200);
   assert.equal(zeile(z, 'R-a'), undefined, 'nicht exportiert');
-  assert.match(z.warnung, /1 Einnahme\(n\) ohne Steuersatz wurden NICHT exportiert/);
+  assert.match(z.warnung, /1 Plattform-Einnahme\(n\) ohne Steuersatz bzw\. Kategorie/);
 });
 
 test('Kleinunternehmer (bewusst keine) bleibt unverändert: Buchung auf dem KU-Konto, keine Warnung zum Satz', async () => {
@@ -73,11 +73,57 @@ test('Plattformbeleg mit bestimmtem Steuerfall (plattform_daten) und Satz keine 
   const z = await exportiere(false, { a: plattformBeleg({ ...pd, buchungstext: S('') }), b: plattformBeleg({ ...pd }) });
   assert.ok(zeile(z, 'R-a'));
   assert.equal(zeile(z, 'R-b'), undefined);
-  assert.match(z.warnung, /1 Einnahme\(n\) ohne Steuersatz/);
+  assert.match(z.warnung, /1 Plattform-Einnahme\(n\) ohne Steuersatz/);
 });
 
 test('Plattform-Einnahme mit Fremdwährungs-Hinweis (Satz offen) wird bei Regelbesteuerten ausgelassen', async () => {
   const z = await exportiere(false, { a: plattformBeleg({ buchungstext: S('Fremdwährung: 50,00 USD, nicht in Euro umgerechnet, bitte prüfen. · Steuersatz offen: Betrag in Fremdwährung, bitte Satz und Betrag im Beleg ergänzen.') }) });
   assert.equal(zeile(z, 'R-a'), undefined);
-  assert.match(z.warnung, /ohne Steuersatz/);
+  assert.match(z.warnung, /in Fremdwährung wurden NICHT exportiert/);
+});
+
+// ── Nach der Gegenlesung: H1, M1, N1, N2 ──────────────────────────────────────────────────────────────────
+const FREMD = 'Fremdwährung: 50,00 USD, nicht in Euro umgerechnet, bitte prüfen.';
+const OFFEN = 'Steuersatz offen: Betrag in Fremdwährung, bitte Satz und Betrag im Beleg ergänzen.';
+const erstattung = (extra = {}) => ({ typ: S('rechnung_eingehend'), betrag: N(119), bezahlt: B(true), bezahlt_am: S('2026-05-25'), datum: S('2026-05-25'), mwst_satz: S('keine'), quelle: S('stripe_webhook'), buchungstext: S('Stripe-Rückerstattung'), ...extra });
+const inland = (extra = {}) => ({ typ: S('rechnung_ausgehend'), betrag: N(119), bezahlt: B(true), bezahlt_am: S('2026-05-10'), datum: S('2026-05-10'), mwst_satz: S('19'), kategorie: S('Einnahmen 19%'), quelle: S('stripe_webhook'), ...extra });
+
+test('H1: Eine Fremdwährungs-Einnahme als letzte Einnahme der Quelle verfälscht den Satz der Inlandserstattung nicht (8400 statt 8200); Fremdwährungs-Belege werden nicht als Euro exportiert', async () => {
+  const z = await exportiere(false, {
+    a: inland(),
+    b: plattformBeleg({ bezahlt_am: S('2026-05-20'), datum: S('2026-05-20'), buchungstext: S(`${FREMD} · ${OFFEN}`) }),
+    c: erstattung(),
+    d: erstattung({ betrag: N(50), bezahlt_am: S('2026-05-26'), datum: S('2026-05-26'), buchungstext: S(`Stripe-Rückerstattung · ${FREMD}`) }),
+  });
+  assert.equal(zeile(z, 'R-a')[7], '8400');
+  assert.equal(zeile(z, 'R-c')[7], '8400', 'Inlandserstattung mindert das Konto der Inlandserlöse');
+  assert.equal(zeile(z, 'R-b'), undefined, 'Fremdwährungs-Einnahme ausgelassen');
+  assert.equal(zeile(z, 'R-d'), undefined, 'Fremdwährungs-Erstattung nicht als Euro exportiert');
+  assert.match(z.warnung, /2 Plattformbeleg\(e\) in Fremdwährung wurden NICHT exportiert/);
+});
+
+test('M1: Fremdwährung bei Kleinunternehmer oder Satz keine mit Kategorie: Fremdbetrag wird nie als Euro exportiert, Warnung', async () => {
+  for (const ku of [true, false]) {
+    const z = await exportiere(ku, { a: plattformBeleg({ kategorie: S('Einnahmen steuerfrei'), buchungstext: S(FREMD) }) });
+    assert.equal(zeile(z, 'R-a'), undefined, `ku=${ku}`);
+    assert.match(z.warnung, /in Fremdwährung wurden NICHT exportiert/);
+  }
+});
+
+test('H1: Erstattung in einer Quelle, deren Einnahmen alle ohne Satz sind, geht mit Textmarke und Warnung in den Stapel statt still auf ein Aufwandskonto', async () => {
+  const z = await exportiere(false, { a: plattformBeleg(), c: erstattung() });
+  assert.ok(zeile(z, 'R-c'));
+  assert.match(z.text, /Steuersatz prüfen/);
+  assert.match(z.warnung, /Ausgabe\(n\) ohne Steuersatz/);
+});
+
+test('N1: Auslandskunde bei Feature plattform (Satz keine, Hinweis "Kunde im Ausland") wird wie Satz fehlt behandelt', async () => {
+  const z = await exportiere(false, { a: plattformBeleg({ plattform_daten: { mapValue: { fields: {} } }, buchungstext: S('Kunde im Ausland (US): Umsatzsteuer nicht berechnet, bitte im Beleg klären.') }) });
+  assert.equal(zeile(z, 'R-a'), undefined);
+  assert.match(z.warnung, /Plattform-Einnahme\(n\) ohne Steuersatz/);
+});
+
+test('N2: Warntext nennt Steuersatz und Kategorie', async () => {
+  const z = await exportiere(false, { a: plattformBeleg() });
+  assert.match(z.warnung, /Steuersatz bzw\. die Kategorie/);
 });
