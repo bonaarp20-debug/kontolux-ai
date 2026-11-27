@@ -100,3 +100,57 @@ test('Ablefy-PDF: Weiterleitung innerhalb der Ablefy-Hosts wird gefolgt', async 
   await rechnung('https://app.ablefy.io/invoices/5.pdf', 'H1');
   assert.ok(w(beleg('H1'), 'storage_url'));
 });
+
+// ── Nach der Gegenlesung: H2 (Marker je Zahlung statt je Bestellung) ─────────────────────────────────────
+test('H2: Rate 1 über die Bestellfamilie, spätere Raten nur noch über die Zahlungsfamilie (Bestellfamilie abbestellt): jede Rate wird genau einmal gebucht', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'order.installment.paid', order_id: 'S-1', created_at: '01.06.2026 10:00' }));
+  await sende(zahlung({ event: 'payment.successful', order_id: 'S-1', created_at: '01.06.2026 10:00' })); // gleiche Zahlung, andere Familie
+  await sende(zahlung({ event: 'payment.successful', order_id: 'S-1', created_at: '01.07.2026 10:00' })); // Rate 2: nur noch Zahlungsfamilie
+  await sende(zahlung({ event: 'payment.successful', order_id: 'S-1', created_at: '01.08.2026 10:00' })); // Rate 3
+  await sende(zahlung({ event: 'order.installment.paid', order_id: 'S-1', created_at: '01.08.2026 10:00' })); // gleiche Rate, andere Familie
+  assert.equal(belege('ablefy_webhook').length, 3);
+});
+
+test('H2: Abo (unbefristet): Zahlungen kommen nur über payment.successful, danach nur über order.*.paid: alle werden gebucht', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'payment.successful', order_id: 'ABO-1', created_at: '05.06.2026 08:00' }));
+  await sende(zahlung({ event: 'order.limited_subscription.paid', order_id: 'ABO-1', created_at: '05.07.2026 08:00' }));
+  assert.equal(belege('ablefy_webhook').length, 2);
+});
+
+test('H2: Mit gleicher Zahlungs-ID gilt dieselbe Zahlung auch bei abweichendem Zeitstempel als eine', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'order.one_time.paid', order_id: 'ID-1', payment_id: 'P9', created_at: '30.06.2026 23:59' }));
+  await sende(zahlung({ event: 'payment.successful', order_id: 'ID-1', payment_id: 'P9', created_at: '02.07.2026 00:01' }));
+  assert.equal(belege('ablefy_webhook').length, 1);
+});
+
+test('H2: Ist der Marker der anderen Familie nicht lesbar, antwortet der Worker 503 (Ablefy wiederholt) statt doppelt zu buchen oder zu verwerfen', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'payment.successful', order_id: 'L-1' }));
+  api.fsFehler = (url, method) => (method === 'GET' && url.includes('ablefy_zahlung') ? new Response('{}', { status: 500 }) : null);
+  const r = await sende(zahlung({ event: 'order.one_time.paid', order_id: 'L-1' }));
+  assert.equal(r.status, 503);
+  assert.equal(belege('ablefy_webhook').length, 1);
+  api.fsFehler = null;
+  const r2 = await sende(zahlung({ event: 'order.one_time.paid', order_id: 'L-1' }));
+  assert.equal(r2.status, 200);
+  assert.equal(belege('ablefy_webhook').length, 1, 'Wiederholung wird als doppelt erkannt');
+});
+
+// ── Nach der Gegenlesung: M3 ────────────────────────────────────────────────────────────────────────────
+test('M3: Ein Link auf einen nicht erlaubten Host ergibt einen Beleg ohne PDF, mit Hinweis am Beleg und Warnprotokoll mit dem Hostnamen (ohne Pfad)', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  const warnungen = []; const alt = console.warn; console.warn = (...a) => warnungen.push(a.join(' '));
+  try {
+    api.pdfAntworten.set('https://cdn.beispiel-speicher.example/geheimer/pfad/r.pdf?token=abc', pdfOk);
+    await rechnung('https://cdn.beispiel-speicher.example/geheimer/pfad/r.pdf?token=abc', 'M3');
+  } finally { console.warn = alt; }
+  const b = beleg('M3');
+  assert.equal(w(b, 'storage_url'), undefined);
+  assert.match(w(b, 'buchungstext'), /Rechnungs-PDF nicht archiviert: Host nicht erlaubt/);
+  const zeile = warnungen.find((x) => x.includes('Host nicht erlaubt'));
+  assert.ok(zeile && zeile.includes('cdn.beispiel-speicher.example'), 'Hostname im Warnprotokoll');
+  assert.ok(!zeile.includes('geheimer') && !zeile.includes('token'), 'kein Pfad, kein Token im Protokoll');
+});

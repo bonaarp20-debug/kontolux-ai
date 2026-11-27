@@ -8592,13 +8592,13 @@ async function archiveInvoicePdf(userId, platformPrefix, fileNameSuffix, pdfUrl,
   // Nur https, und nie eine lokale/interne Adresse (die URL stammt aus einem signierten, aber vom Nutzer selbst gesendeten Ereignis)
   let pdfZiel;
   try { pdfZiel = new URL(pdfUrl); } catch (e) { throw new Error('Invoice-PDF-URL ungültig'); }
-  if (pdfZiel.protocol !== 'https:' || /^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.)/i.test(pdfZiel.hostname) || !pdfZiel.hostname.includes('.')) throw new Error('Invoice-PDF-URL nicht erlaubt');
+  if (pdfZiel.protocol !== 'https:' || /^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.)/i.test(pdfZiel.hostname) || !pdfZiel.hostname.includes('.')) throw Object.assign(new Error('Invoice-PDF-URL nicht erlaubt'), { code: 'host_nicht_erlaubt', host: pdfZiel.hostname });
   const udHeaders = { 'User-Agent': 'Kontolux-AI-Webhook/1.0 (+https://kontolux-ai.de)' };
   let pdfRes;
   if (opts.erlaubteHosts) {
     const hostOk = (u) => u.protocol === 'https:' && !u.username && !u.password && (!u.port || u.port === '443')
       && opts.erlaubteHosts.some((d) => u.hostname.toLowerCase() === d || u.hostname.toLowerCase().endsWith('.' + d));
-    if (!hostOk(pdfZiel)) throw new Error('Invoice-PDF-Host nicht erlaubt');
+    if (!hostOk(pdfZiel)) throw Object.assign(new Error('Invoice-PDF-Host nicht erlaubt'), { code: 'host_nicht_erlaubt', host: pdfZiel.hostname });
     let aktuell = pdfZiel;
     for (let sprung = 0; ; sprung++) {
       pdfRes = await fetch(aktuell.href, { redirect: 'manual', headers: udHeaders });
@@ -8606,7 +8606,7 @@ async function archiveInvoicePdf(userId, platformPrefix, fileNameSuffix, pdfUrl,
       if (!ort) break;
       let naechster;
       try { naechster = new URL(ort, aktuell); } catch (e) { throw new Error('Invoice-PDF-Weiterleitung ungültig'); }
-      if (sprung >= 3 || !hostOk(naechster)) throw new Error('Invoice-PDF-Weiterleitung nicht erlaubt');
+      if (sprung >= 3 || !hostOk(naechster)) throw Object.assign(new Error('Invoice-PDF-Weiterleitung nicht erlaubt'), { code: 'host_nicht_erlaubt', host: naechster.hostname });
       aktuell = naechster;
     }
   } else {
@@ -10454,15 +10454,18 @@ function ablefyEventKey(orderId, eventType, createdAt) {
 }
 
 /**
- * Eine Ereignisfamilie je Zahlung (Stufe 1, Fehler 7): Ablefy kennt für dieselbe Zahlung zwei Wege, die Bestellereignisse (order.*.paid bzw.
- * order.*.refunded) und die Zahlungsereignisse (payment.successful bzw. refund.successful). Abonniert der Kunde beide, käme jede Zahlung doppelt an.
- * Die Familie, die für eine Bestellung zuerst ankommt, gewinnt (atomar: Marker mit currentDocument.exists=false); Ereignisse der anderen Familie zur
- * selben Bestellung werden bestätigt, aber nicht gebucht. Innerhalb der Familie bleibt es beim Schlüssel je Ereignis (Raten einer Bestellung, Wiederholungen).
- * @returns {Promise<string>} die Familie, die für diese Bestellung gilt ('bestellung' | 'zahlung')
+ * Eine Ereignisfamilie je Zahlung (Stufe 1, Fehler 7; nach der Gegenlesung H2 je ZAHLUNG statt je Bestellung): Ablefy kennt für dieselbe Zahlung zwei Wege,
+ * die Bestellereignisse (order.*.paid bzw. order.*.refunded) und die Zahlungsereignisse (payment.successful bzw. refund.successful). Abonniert der Kunde
+ * beide, käme jede Zahlung doppelt an. Der Marker gilt deshalb je Zahlung (Bestellung plus Zahlungs-ID, ohne ID Zahlungstag und Betrag), nicht je Bestellung:
+ * jede Rate und jede Abo-Zahlung wird genau einmal gebucht, auch wenn ab einer späteren Rate nur noch eine der beiden Familien ankommt. Die Familie, die für
+ * DIESE Zahlung zuerst ankommt, gewinnt (atomar: Marker mit currentDocument.exists=false); das Ereignis der anderen Familie zur selben Zahlung wird bestätigt,
+ * aber nicht gebucht. Innerhalb der Familie bleibt es beim Schlüssel je Ereignis (Wiederholungen).
+ * Fail-safe: Ist der Marker nach einem Konflikt nicht lesbar, wirft die Funktion (der Handler antwortet 503, Ablefy wiederholt), statt doppelt zu buchen oder zu verwerfen.
+ * @returns {Promise<string>} die Familie, die für diese Zahlung gilt ('bestellung' | 'zahlung')
  */
-async function ablefyFamilieBeanspruchen(userId, orderId, art, familie, adminToken) {
-  const id = `ablefy_familie_${String(orderId).replace(/[^a-zA-Z0-9_.-]/g, '_')}_${art}`;
-  const pfad = `users/${userId}/webhook_processed/${encodeURIComponent(id)}`;
+async function ablefyFamilieBeanspruchen(userId, orderId, art, familie, zahlungsSchluessel, adminToken) {
+  const hash = (await sha256Hex(`${userId}|${orderId}|${art}|${zahlungsSchluessel}`)).slice(0, 32);
+  const pfad = `users/${userId}/webhook_processed/ablefy_zahlung_${hash}`;
   const res = await fetch(`https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${pfad}?currentDocument.exists=false`, {
     method: 'PATCH',
     headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
@@ -10470,10 +10473,12 @@ async function ablefyFamilieBeanspruchen(userId, orderId, art, familie, adminTok
   });
   if (res.ok) return familie;
   if (res.status === 409 || res.status === 412) {
-    const doc = await firestoreGetDoc(pfad, adminToken);
-    return firestoreValue(doc?.fields?.familie) || familie;
+    let gelesen = null;
+    try { gelesen = firestoreValue((await firestoreGetDoc(pfad, adminToken))?.fields?.familie); } catch (e) { gelesen = null; }
+    if (gelesen !== 'bestellung' && gelesen !== 'zahlung') throw new Error('Ablefy-Zahlungsmarker nicht lesbar');
+    return gelesen;
   }
-  throw new Error(`Ablefy-Familienmarker fehlgeschlagen (${res.status})`);
+  throw new Error(`Ablefy-Zahlungsmarker fehlgeschlagen (${res.status})`);
 }
 
 /**
@@ -10700,7 +10705,16 @@ async function handleAblefyWebhook(request, url, env, cors) {
 
     // Eine Ereignisfamilie je Zahlung (Stufe 1, Fehler 7): Ereignis der anderen Familie zur selben Bestellung bucht nicht noch einmal.
     const familie = eventType.startsWith('order.') ? 'bestellung' : 'zahlung';
-    const geltendeFamilie = await ablefyFamilieBeanspruchen(userId, orderId, istRueckerstattung ? 'erstattung' : 'einnahme', familie, adminToken);
+    const zahlungId = payload.payment_id || payload.transaction_id || payload.payment?.id || payload.transaction?.id;
+    const zahlungsSchluessel = zahlungId ? `id:${zahlungId}` : `${belegData.bezahlt_am}|${Math.round(belegData.betrag * 100)}`;
+    let geltendeFamilie;
+    try {
+      geltendeFamilie = await ablefyFamilieBeanspruchen(userId, orderId, istRueckerstattung ? 'erstattung' : 'einnahme', familie, zahlungsSchluessel, adminToken);
+    } catch (e) {
+      // Marker nicht lesbar oder nicht schreibbar: weder doppelt buchen noch verwerfen, Ablefy soll wiederholen
+      console.error('Ablefy-Webhook: Zahlungsmarker nicht verfügbar, Wiederholung angefordert:', e.message, 'userId=', kurz(userId));
+      return new Response(JSON.stringify({ error: 'Temporarily unavailable, retry later' }), { status: 503, headers: { ...cors, 'Content-Type': 'application/json' } });
+    }
     if (geltendeFamilie !== familie) {
       return new Response(JSON.stringify({ received: true, ignored: 'andere_ereignisfamilie' }), {
         status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'duplikat' }
@@ -10742,6 +10756,12 @@ async function handleAblefyWebhook(request, url, env, cors) {
       try {
         belegData.storage_url = await archiveInvoicePdf(userId, 'ablefy', eventKey, payload.invoice_link, env, { erlaubteHosts: ABLEFY_PDF_HOSTS });
       } catch (e) {
+        // Nach der Gegenlesung (M3): Die Hostliste ist eine Annahme. Fällt ein Link wegen des Hosts heraus, steht das am Beleg und im Warnprotokoll (nur der Hostname,
+        // kein Pfad oder Token), damit eine zu enge Liste auffällt und nicht still alle PDFs verloren gehen.
+        if (e && e.code === 'host_nicht_erlaubt') {
+          belegData.buchungstext = `${belegData.buchungstext || ''} · Rechnungs-PDF nicht archiviert: Host nicht erlaubt.`.replace(/^ · /, '');
+          console.warn('Ablefy-Rechnungs-PDF: Host nicht erlaubt:', String(e.host || '').slice(0, 100));
+        }
         console.error('Ablefy-Webhook: Invoice-PDF-Archivierung fehlgeschlagen, Beleg wird trotzdem angelegt:', e.message, 'userId=', kurz(userId), 'orderId=', orderId);
       }
     }
