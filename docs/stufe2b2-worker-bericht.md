@@ -187,7 +187,8 @@ Grundlage: `docs/integrationen-analyse/AT-gegenlesung-worker-2b2-korrektur.md` (
 | `ce9c7a6` | App-Aufträge 1 bis 3 (Drift, `periode_id`, Altfälle) |
 | `0d17ff2` | AT-N7 (Speicher-Umzug) |
 | `12e358f` | AT-N6 (API-Doku, dazu Neuzuordnung, Altfälle, Shopify) |
-| siehe `git log` | Quelltext-Test des Speicher-Umzugs angepasst, dieser Bericht |
+| `69d71e4` | Quelltext-Test des Speicher-Umzugs angepasst |
+| letzter Commit | dieser Bericht |
 
 ### 9.2 Behoben
 
@@ -217,7 +218,7 @@ Grundlage: `docs/integrationen-analyse/AT-gegenlesung-worker-2b2-korrektur.md` (
 
 - **Frage S6:** Reicht die vorsichtige Variante (keine Rückbuchungen, keine Belege mit vorhandener Markierung)? Falls Chargeback-Altfälle auch zuordenbar sein sollen, müsste `korrektur_art 'rueckbuchung'` mit dem Rückbuchungs-Hinweis gesetzt werden (Entscheidung).
 - **`ALTFAELLE_ZUORDNEBAR` erst nach Opus-Gegenlesung umstellen.** Die App sendet `altfall_bestaetigt: true` erst nach der ausdrücklichen Bestätigung des Nutzers je Beleg (nie für eine ganze Gruppe still). Antwort `KEINE_ERSTATTUNG` heißt für Altfälle „nicht zuordenbar“.
-- **GESPERRT:** `periode_id` steht oberste Ebene der Antwort (`d.periode_id`), die App liest es dort schon.
+- **GESPERRT:** `periode_id` steht auf oberster Ebene der Antwort (`d.periode_id`), die App liest es dort schon.
 - **Neuzuordnung bei Drift** braucht keine neue Anfrageform (gleiche Anfrage wie bisher).
 - Shopify-Hinweis (Abschnitt 8.3 Nr. 5) erweitert: Belege mit `channel_liable` oder unbekanntem Gateway bekommen auch mit Freigabe kein `fremd`.
 
