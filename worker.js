@@ -7831,6 +7831,10 @@ function nettoAusBrutto(brutto, mwst_satz) {
   return brutto;
 }
 
+// Stufe 2b-I S1: Form des Verweises 'plattform:<ID>' (wie refBereinigen in regel/plattform.js: höchstens 80 Zeichen nach dem Doppelpunkt)
+const PLATTFORM_REF_MUSTER = /^[a-z0-9]{3,20}:[A-Za-z0-9_.\-]{1,80}$/;
+export function plattformRefGueltig(ref) { return typeof ref === 'string' && PLATTFORM_REF_MUSTER.test(ref); }
+
 export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
   // Ersatz für die Regel 'Betrag >= 0 und begrenzt' (TR-integration-006): kein Beleg mit 0, negativem, nicht endlichem oder über 10 Mio EUR liegendem Betrag.
   const bBetrag = belegData.betrag;
@@ -7869,6 +7873,7 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
       ...(belegData.sachkonto ? { sachkonto: { stringValue: belegData.sachkonto } } : {}),
       ...(belegData.buchungstext ? { buchungstext: { stringValue: belegData.buchungstext } } : {}),
       ...(belegData.storage_url ? { storage_url: { stringValue: belegData.storage_url } } : {}),
+      ...(plattformRefGueltig(belegData.plattformRef) ? { plattform_ref: { stringValue: belegData.plattformRef } } : {}), // Stufe 2b-I S1: Plattform + ID der Zahlung, für die spätere Zuordnung einer Erstattung (kein Schalter, ohne Wirkung)
       betrag_netto: { doubleValue: belegData.betrag_netto != null ? belegData.betrag_netto : nettoAusBrutto(belegData.betrag, belegData.mwst_satz) }
     }
   };
@@ -9133,6 +9138,8 @@ async function handleStripeWebhook(request, url, env, cors) {
       });
     }
 
+    // Stufe 2b-I S1: Verweis auf die Zahlung (PaymentIntent) an der Einnahme; die Gegenbuchung einer gescheiterten Erstattung ist keine Zahlung und trägt keinen
+    if (event.type === 'payment_intent.succeeded') belegData.plattformRef = refBereinigen('stripe', event.data?.object?.id);
     // ── MwSt-Setting + Sachkonto (Phase 2, Aufgabe 1) — nur für Einnahmen ───────────────
     // Ein charge.refunded-Beleg (typ 'rechnung_eingehend') ist keine Einnahme und bekommt
     // bewusst KEINE Einnahmen-Kategorie — die Nutzer-Einstellung "Meine Stripe-EINNAHMEN
@@ -9455,6 +9462,7 @@ async function handleMollieWebhook(request, url, env, cors) {
     const plattformAn = await plattformFeatureAktiv(adminToken, userId); // KX-EB A6
     if (!(await isAlreadyProcessed(userId, payment.id, adminToken))) {
       const belegData = mollieEventToBeleg(payment);
+      belegData.plattformRef = refBereinigen('mollie', payment.id); // Stufe 2b-I S1
 
       // ── MwSt-Setting + Sachkonto — identisches Muster wie handleStripeWebhook ──────────
       // BP-21a-W: Kundenland aus shippingAddress/billingAddress/countryCode, Steuerzeilen aus lines (nur bei Feature 'plattform' an)
@@ -9748,6 +9756,7 @@ async function handleDigistore24Webhook(request, url, env, cors) {
     const mwstSetting = firestoreValue(configFields.mwst_setting) || null; // R2: kein Standard '19'
     const gutschriftMitUst = gutschriftMitUstWert(firestoreValue(configFields.gutschrift_mit_ust));
     const belegData = digistore24EventToBeleg(fields, mwstSetting, istErstattung, gutschriftMitUst);
+    if (!istErstattung) belegData.plattformRef = refBereinigen('digistore24', digistore24FieldValue(fields, 'order_id')); // Stufe 2b-I S1
 
     // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
     const waehrungDigi = digistore24FieldValue(fields, 'currency');
@@ -9957,6 +9966,7 @@ async function handleCopecartWebhook(request, url, env, cors) {
 
     const mwstSetting = firestoreValue(configFields.mwst_setting) || null; // R2: kein Standard '19'
     const belegData = copecartEventToBeleg(event, mwstSetting, istErstattung);
+    if (!istErstattung) belegData.plattformRef = refBereinigen('copecart', event.order_id); // Stufe 2b-I S1
 
     // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen (Währungsfeld nur, wenn CopeCart eines mitsendet)
     const waehrungCope = event.transaction_currency || event.currency;
@@ -10249,6 +10259,7 @@ async function handlePaypalWebhook(request, url, env, cors) {
     }
 
     const belegData = paypalEventToBeleg(event);
+    if (!istErstattung) belegData.plattformRef = refBereinigen('paypal', event.resource?.id); // Stufe 2b-I S1: Capture-ID
     // BP-21a-W: Kundenland aus der Order (Capture hat keine Adresse), Erstattung mit Bezug auf die Capture (nur bei Feature 'plattform' an)
     const plattformAn = await plattformFeatureAktiv(adminToken, userId); // KX-EB A6
     let pfKategorie = null;
@@ -10459,6 +10470,7 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
       const dedupKey = `sumup_${item.transaction_id || item.id || item.transaction_code}_${String(item.type || 'PAYMENT').toUpperCase()}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
       if (await isAlreadyProcessed(userId, dedupKey, adminToken)) continue;
       if (belegData.typ === 'rechnung_ausgehend') {
+        belegData.plattformRef = refBereinigen('sumup', item.transaction_id || item.id || item.transaction_code); // Stufe 2b-I S1
         mwstSettingAnwenden(belegData, sumupSatz);
         if (sachkonto) belegData.sachkonto = sachkonto;
       }
@@ -10960,6 +10972,7 @@ async function handleAblefyWebhook(request, url, env, cors) {
       });
     }
 
+    if (!istRueckerstattung && !istAufhebung) belegData.plattformRef = refBereinigen('ablefy', orderId); // Stufe 2b-I S1 (die Aufhebung einer Rückbuchung ist keine Zahlung)
     // Eine Ereignisfamilie je Zahlung (Stufe 1, Fehler 7): Ereignis der anderen Familie zur selben Bestellung bucht nicht noch einmal.
     const familie = eventType.startsWith('order.') ? 'bestellung' : 'zahlung';
     // Schlüssel der Zahlung über beide Familien: Zahlungstag und Betrag (die Zahlungs-ID gibt es nur im Zahlungsereignis, nicht im Bestellereignis)
@@ -11353,6 +11366,7 @@ async function handleShopifyWebhook(request, url, env, cors) {
       return json({ received: true, ignored: topic || 'unknown' });
     }
 
+    if (topic === 'orders/paid') belegData.plattformRef = refBereinigen('shopify', payload.id); // Stufe 2b-I S1: Bestell-ID
     // BP-21a-W: Kundenland, Steuerzeilen, Währung, Erstattung mit Bezug (nur bei Feature 'plattform' an)
     const plattformAn = await plattformFeatureAktiv(adminToken, userId); // KX-EB A6
     let pfKategorie = null;

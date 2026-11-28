@@ -26,6 +26,8 @@ export const api = {
   commits: [],              // Stufe 2a: alle :commit-Aufrufe (writes)
   fsCommitFehler: null,     // (writes) => Response | null (Fehler beim commit einspielen)
   vorPatch: null,           // async (pfad) – Hook, um Gleichzeitigkeit nachzustellen
+  queries: [],              // Stufe 2b-I: Bodies der Abfragen unter users/{uid}
+  mollieEmbedded: new Map(), // Stufe 2b-I: Zahlungs-ID -> { refunds: [...], chargebacks: [...] }
 };
 
 const holeKind = (pfad) => [...docs.keys()].filter((k) => k.startsWith(pfad + '/') && k.split('/').length === pfad.split('/').length + 1);
@@ -44,7 +46,7 @@ globalThis.fetch = async (input, init = {}) => {
   // Mollie
   if (url.startsWith('https://api.mollie.com/v2/payments/')) {
     const [id, unter] = url.slice('https://api.mollie.com/v2/payments/'.length).split('/').map(decodeURIComponent);
-    if (unter) return json(200, { _embedded: { [unter]: [] } });
+    if (unter) return json(200, { _embedded: { [unter]: api.mollieEmbedded.get(id)?.[unter] || [] } });
     return api.mollie.has(id) ? json(200, api.mollie.get(id)) : json(404, { title: 'Not Found' });
   }
   // SumUp
@@ -104,6 +106,22 @@ globalThis.fetch = async (input, init = {}) => {
     return json(200, []);
   }
   if (url.startsWith(FS + ':runQuery')) return json(200, []);
+  // Stufe 2b-I: Abfrage unter users/{uid} (collectionId dokumente) mit EQUAL-Filter auf ein (verschachteltes) Feld, damit die Suche nach dem Original prüfbar ist
+  if (url.startsWith(FS + '/users/') && url.endsWith(':runQuery') && method === 'POST') {
+    api.queries.push(String(init.body));
+    const eltern = decodeURIComponent(url.slice(FS.length + 1, -':runQuery'.length));
+    const sq = JSON.parse(init.body || '{}').structuredQuery || {};
+    const f = sq.where?.fieldFilter;
+    if (sq.from?.[0]?.collectionId !== 'dokumente' || !f || f.op !== 'EQUAL') return json(200, [{ readTime: new Date().toISOString() }]);
+    const feld = f.field.fieldPath.split('.');
+    const wert = f.value.stringValue;
+    const treffer = [...docs.entries()].filter(([pfad]) => pfad.startsWith(eltern + '/dokumente/')).filter(([, fl]) => {
+      let x = fl;
+      for (let i = 0; i < feld.length; i++) { x = i === 0 ? x[feld[i]] : x?.mapValue?.fields?.[feld[i]]; if (!x) return false; }
+      return x.stringValue === wert;
+    }).slice(0, sq.limit || 100);
+    return json(200, treffer.length ? treffer.map(([pfad, fl]) => ({ document: { name: `projects/kontolux-ai/databases/(default)/documents/${pfad}`, fields: fl, updateTime: '2026-11-28T10:00:00Z' } })) : [{ readTime: new Date().toISOString() }]);
+  }
   if (url.startsWith(FS + '/')) {
     if (api.fsFehler) { const f = api.fsFehler(url, method); if (f) return f; }
     const [pfadRoh, query = ''] = url.slice(FS.length + 1).split('?');
@@ -188,7 +206,7 @@ export async function settings(body) {
 }
 export const belege = (quelle) => [...docs.entries()].filter(([p, f]) => p.startsWith(`users/${USER}/dokumente/`) && f.quelle?.stringValue === quelle).map(([, f]) => f);
 export const empfang = (plattform) => w(docs.get(`users/${USER}/webhook_secrets/${plattform}`), 'letzter_empfang_art');
-export const zuruecksetzen = () => { docs.clear(); kvMap.clear(); api.paypalGesehen.length = 0; api.runQueryAnzahl = 0; api.mollie.clear(); api.sumupTransaktionen.length = 0; api.sumupAnfragen.length = 0; api.pdfAntworten.clear(); api.pdfAbrufe.length = 0; api.storageUploads = 0; api.fsFehler = null; api.commits.length = 0; api.fsCommitFehler = null; api.vorPatch = null; api.sumupKeyGueltig = true; api.paypalAntwort = 'SUCCESS'; };
+export const zuruecksetzen = () => { docs.clear(); kvMap.clear(); api.paypalGesehen.length = 0; api.runQueryAnzahl = 0; api.mollie.clear(); api.sumupTransaktionen.length = 0; api.sumupAnfragen.length = 0; api.pdfAntworten.clear(); api.pdfAbrufe.length = 0; api.storageUploads = 0; api.fsFehler = null; api.commits.length = 0; api.fsCommitFehler = null; api.vorPatch = null; api.queries.length = 0; api.mollieEmbedded.clear(); api.sumupKeyGueltig = true; api.paypalAntwort = 'SUCCESS'; };
 
 export function stripeSigniert(body, secret, t = Math.floor(Date.now() / 1000)) {
   return { 'Stripe-Signature': `t=${t},v1=${crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex')}` };
@@ -199,8 +217,8 @@ export function shopifySigniert(topic, obj, secret, id = crypto.randomUUID()) {
 }
 
 // config/features mit den genannten Funktionen auf 'an' (Notausschalter-Dokument, wie es der Worker liest)
-export function featureSetzen(namen, wert = 'an') {
+export function featureSetzen(namen, wert = 'an', kernMax = 'aus') {
   const felder = {};
   for (const n of namen) felder[n] = S(wert);
-  docs.set('config/features', { kern_max: S('aus'), features: { mapValue: { fields: felder } }, version: { integerValue: '1' }, schema: { integerValue: '1' } });
+  docs.set('config/features', { kern_max: S(kernMax), features: { mapValue: { fields: felder } }, version: { integerValue: '1' }, schema: { integerValue: '1' } });
 }
