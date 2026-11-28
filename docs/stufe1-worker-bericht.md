@@ -119,3 +119,26 @@ Aufbauend auf den Stufe-2a-Commits. Rot/grün: Die roten Läufe liefen vor der j
 | Nicht geändert, mit Grund | R-N3 (Bestellereignis ohne `success_date`: braucht echte Nutzlast, Gate), R-N4 (nur kosmetische Zählung), R-N5 (Gate prüft `sumup_abgleich`), R-N7 (Hinweis ohne Handlungsbedarf), R-N8 (Kundenpreis bleibt mit Hinweis; Offenlassen ist eine Entscheidung für J4), R-N11 (App-Paritätstest macht der App-Agent), R-N12 (Übergangsfenster, nicht lösbar) | | |
 
 Testläufe nach der zweiten Korrekturrunde: `npm test` 1281 Tests grün (0 übersprungen), Zeitraum-Lauf 129 grün, Testskripte 18 ok; `node test-integrationen-lokal.mjs` 82 bestanden. Dasselbe Ergebnis mit `TZ=UTC` (1281, 129, 18 ok, 82).
+
+
+## Dritte Korrekturrunde (U-gegenlesung-2a-und-runde2.md, V-gegenlesung-app-landing-stufe1.md)
+
+Aufbauend auf 0edef83 (Stufe 2b-I), nichts davon zurückgenommen. Rot/grün: Die neuen Tests liefen vor der jeweiligen Änderung und schlugen fehl, außer wo vermerkt.
+
+| Befund | Änderung | Test | rot → grün |
+|---|---|---|---|
+| U-M1 Ablefy Sammelereignis zuerst | Summen je Bestellung und Art (Marker `ablefy_summe_<hash>`, atomar per increment, mit Gesamtsumme): Das Sammelereignis (`order.*.refunded`, `.chargebacked`) bucht nur den Rest (Gesamtsumme minus bisher gebucht), ein Einzelereignis nach dem Sammelereignis höchstens einen vorhandenen Rest, nie darüber hinaus. 120 € in jeder Reihenfolge, Wiederholungen ändern nichts, eine Resterstattung nur als Sammelereignis geht nicht verloren (U-N3). Der bisherige "andere Reihenfolge"-Teilfall des R-M1-Tests war auch gegen den alten Stand grün und beweist nichts; er ist durch echte Folgen mit anderen Tagen und Beträgen ersetzt. Annahme: gleichzeitige Zustellung kann die Summe knapp überschreiten (lesen, buchen, dann erhöhen); der Fehlerfall bleibt klein | `integr-s1-ablefy.test.mjs` "U-M1" (Sammel zuerst, Teil zuerst, Rückbuchungen, Wiederholung) | rot → grün |
+| U-M2 `chargeback.canceled` ohne Rückbuchung | Gegenbuchung nur, wenn zur Bestellung eine Rückbuchung gebucht ist (Summe der Art rueckbuchung > 0), höchstens in deren Höhe; sonst 200 `rueckbuchung_nicht_gebucht` ohne Beleg | "U-M2" | rot → grün |
+| U-M3 Überwachung nach save/url_erneuern | `konfiguriert_am` wird von `save` (voll) und `url_erneuern` gesetzt; "noch nie" und die Schwelle rechnen ab diesem Zeitpunkt (Bestand ohne Feld: `created_at`) | `integr-s2a-ueberwachung.test.mjs` "U-M3" (Funktion, Stripe save, url_erneuern, SumUp, Bestand) | rot → grün |
+| U-M4 Stripe succeeded scheitert später | Marker `stripe_refund_pending_<id>` für jede gebuchte Erstattung (pending und succeeded); Gegenbuchung genau einmal. Nebenbefund (refund.failed vor refund.created) bleibt offen: Stripe garantiert keine Reihenfolge, der Fall ist selten | `integr-s2a-restfehler.test.mjs` "U-M4" (Test "nie gebucht" angepasst) | rot → grün |
+| U-M5 Stripe-Zahlungstag | `event.created`, dann `obj.created`; Charge-Zeitpunkte entfallen (bei SEPA liegt die Charge Tage vor dem Erfolg) | "(d) Stripe: reine Funktion" angepasst | rot → grün |
+| U-N1 DATEV-Warnung | je Beleg Kennung, Plattform, Zahlungstag und Fremdbetrag (höchstens 10, dann "und N weitere"); Text nicht mehr doppelt | `integr-s1-datev.test.mjs` "R-M4" erweitert | rot → grün |
+| U-N2 Digistore24 | `nein` mit Satz 7: 7/107 herausgerechnet (Netto 47,66 bei 51 €); Kleinunternehmer bekommen bei `unbekannt` keinen Hinweis | `integr-s1-digistore.test.mjs` | rot → grün |
+| U-N4 | `chargeback.canceled` löscht den Zustand "nur Bestellereignisse" nicht (nur `payment.successful`) | "U-N4" | rot → grün |
+| U-N5/U-N6 | Tagesfelder älter als 7 Tage werden beim Zählen gelöscht; höchstens 30 Zählungen je Minute und Integration. Abweichung vom Vorschlag "1 je Minute": das würde die Zählung bis zur Schwelle 5 verfälschen | `integr-s2a-ueberwachung.test.mjs` "U-N5", "U-N6" | rot → grün |
+| U-N9 Shopify-Netto | Das Plattform-Netto wird nur bei gewähltem Satz 19 oder 7 und bei Kleinunternehmern (Satz keine) bei Abweichung verworfen; bei Satz offen (Satz nicht aus der Integration) bleibt es erhalten | `integr-s2a-restfehler.test.mjs` "U-N9" | rot → grün |
+| U-N10 | Nur dokumentiert: Für das Format ohne Zeitzone gelten bei CopeCart "Berliner Ortszeit" und bei Ablefy "UTC" (Pipedream-Beispiel). Weder in Q-daten-ohne-konto.md noch in P gibt es eine Doku-Aussage zu CopeCart; Gate-Punkt, beide Annahmen mit einem echten Kauf prüfen | | |
+| V-M6, V-M8 | V-M6 durch U-M3 abgedeckt. V-M8: `get` liefert `nurBestellereignisse` für Ablefy schon (R-M3); Feldname und Bedeutung in `docs/integrationen-2a-api.md` festgehalten | | |
+| Nicht geändert | U-N7 (Ton der Anzeige "still" ist Sache der App), U-N8 (vertretbar laut U), U-N11 bis U-N13 (kein Handlungsbedarf bzw. kosmetisch) | | |
+
+Testläufe nach der dritten Korrekturrunde: `npm test` 1342 Tests grün (0 übersprungen), Zeitraum-Lauf 138 grün, Testskripte 18 ok; `node test-integrationen-lokal.mjs` 82 bestanden. Dasselbe mit `TZ=UTC`.

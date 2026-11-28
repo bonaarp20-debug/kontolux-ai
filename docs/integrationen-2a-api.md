@@ -73,3 +73,10 @@ Damit eine gescheiterte Erstattung gegengebucht werden kann, muss der Nutzer bei
 ## Unverändert
 
 Alle Aktionen (`save`, `prepare`, `trennen_jetzt`, `url_erneuern`, ...) und alle bisherigen Felder der get-Antwort. Neu ist nur die Vergrößerung der get-Antwort um die beiden Felder.
+
+
+## Dritte Korrekturrunde: Felder und Verhalten für die Karte
+
+- **`nurBestellereignisse`** (nur `get` für `ablefy`, true/false): `true`, wenn zuletzt ein Sammelereignis (`order.installment.paid`, `order.limited_subscription.paid`) ohne gebuchte Einzelzahlungen ankam, also vermutlich nur Bestellereignisse abonniert sind (Raten 1 bis n−1 und Abo-Zahlungen fehlen). Die Karte soll dann zeigen: "Bitte bei Ablefy auch `payment.successful`, `refund.successful` und `chargeback.successful` abonnieren." Das Feld wird `false`, sobald eine Zahlung über `payment.successful` ankommt (`chargeback.canceled` ändert es nicht). Der Beleg trägt dazu den Hinweis "Nur Bestellereignisse abonniert: Raten einzeln nicht erfasst, bitte payment.successful abonnieren." Das deckt V-M8 ab.
+- **`ueberwachung`**: Bezugszeitpunkt für "noch nie eine Nachricht" ist der letzte Konfigurationszeitpunkt (`konfiguriert_am`, gesetzt von `save` mit Zugangsdaten und `url_erneuern`; Bestandsintegrationen ohne das Feld: wie bisher `created_at`). Direkt nach dem Einrichten oder Erneuern der URL meldet `get` also `wartet`, nicht `still`; `still` erst nach der Schwelle ab diesem Zeitpunkt (V-M6).
+- Signaturfehler-Zähler: je Integration höchstens 30 Zählungen je Minute; Tagesfelder älter als 7 Tage werden gelöscht (die Anzeige liest die letzten 7 Tage).
