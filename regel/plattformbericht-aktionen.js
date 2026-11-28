@@ -8,12 +8,12 @@ import { schreibe, zeitstempel, kodiereWert, dekodiereWert } from './firestore.j
 import { auditKette, kopfPfad } from './audit.js';
 import { legacyHash, steuerGueltig } from './drift.js';
 import { wirkPerioden } from './schreibweg-v2.js';
-import { belegIdBilden, stornoBelegId, stornoRechnungsnr } from './plattformbericht-plan.js';
+import { belegIdBilden, stornoBelegId, stornoRechnungsnr, regelId } from './plattformbericht-plan.js';
 import { belegSignieren, belegSigPruefen } from './plattformbericht-signatur.js';
 import { berichtBelegPruefen } from './beleg-echtheit.js';
 import { belegZaehlerPfad } from './integr-fundament.js';
 import { PF, PLATTFORM_NAMEN, indexSchreiben, tagesbewegungSchreiben, protokollStatus, auszahlungsStatus } from './plattformbericht-daten.js';
-import { ERINNERUNG_FASSUNGEN } from './plattformbericht-form.js';
+import { ERINNERUNG_FASSUNGEN, PLATTFORM_FELDER_EINSTELLUNGEN } from './plattformbericht-form.js';
 
 const WIDERRUF_FELDER = ['userId', 'token', 'anfrage_id', 'aktion', 'erinnerung_mail', 'erinnerung_hinweis_version', 'erinnerung_hinweis_gesehen'];
 // Ein reiner Widerruf der Erinnerungsmail (erinnerung_mail: false, sonst höchstens die Fassung und "gesehen") hängt nie an Schalter, Steuerprofil, AGB-Fassung oder bestätigter Adresse.
@@ -258,5 +258,91 @@ export async function aktionMonatVollstaendig(c) {
   return { writes, erfolg: () => antwort({ ok: true, monat: a.monat, vollstaendig: a.vollstaendig, markiert_am: zeit }, 200, c.cors) };
 }
 
-// ── einstellungen (Vertrag 6.3): folgt im nächsten Teilschritt ──────────────────────────────────────────────────────────────────────────
-export const aktionEinstellungen = async (c) => ({ antwort: fehlerAntwort(501, 'NICHT_GEBAUT', c.cors) });
+// ── einstellungen (Vertrag 6.1a und 6.3, AY B-M1, B-M2) ─────────────────────────────────────────────────────────────────────────────────
+// Kontofelder (erinnerung_mail, erinnerung_hinweis_version, erinnerung_hinweis_gesehen) wirken immer auf plattformbericht_status/_konto, Plattformfelder auf plattformbericht_status/{plattform}.
+// Pflichten der Einwilligung: (1) Zeitpunkte nur Server-Zeit, erinnerung_mail_zustimmung_am nur beim Übergang auf true (zusammen mit der Fassung des Nachweises; erneutes true ändert nichts);
+// (2) nur Fassungen aus der festen Liste (Form); (3) Widerruf löscht den Zeitpunkt, Fassung und Merker bleiben; (4) true nur mit bestätigter Adresse (deps.emailBestaetigt, sonst 403
+// EMAIL_NICHT_BESTAETIGT); (5) keine Vorbelegung: "gesehen" schreibt nur erinnerung_hinweis_gesehen_am; (6) Audit mit Weg (popup oder schalter, aus der Fassung), ohne Adresse und Beträge.
+export const PROFIL_VERSIONEN = Object.freeze({ stripe_payout_itemized: 1, paypal_aktivitaet: 1 }); // aktuelle profil_version je Profil (Daten; eingefroren bis zum ersten Deploy, Vertrag 4.8 Nr. 4)
+export const REGELN_MAX = 300;
+const HILFSFELDER = ['plattform', 'hinweis_version', 'ku_13b_hinweis_version', 'erinnerung_hinweis_version'];
+const vorzeichenNetto = { '+': 1, '-': -1, 0: 0, '0': 0 };
+
+export async function aktionEinstellungen(c) {
+  const { fs, uid, body: a, zeit, deps } = c;
+  const hatKonto = a.erinnerung_mail !== undefined || a.erinnerung_hinweis_gesehen !== undefined;
+  const hatPlattform = a.plattform !== undefined && PLATTFORM_FELDER_EINSTELLUNGEN.some((f) => a[f] !== undefined);
+  if (a.erinnerung_mail === true && deps.emailBestaetigt !== true) return fehl(c, 403, 'EMAIL_NICHT_BESTAETIGT');
+  const pfade = [kopfPfad(uid)]; if (hatKonto) pfade.push(PF.konto(uid)); if (hatPlattform) pfade.push(PF.status(uid, a.plattform));
+  const docs = await fs.batchGet(pfade);
+  const gesetzt = Object.keys(a).filter((k) => !['userId', 'token', 'anfrage_id', 'aktion', ...HILFSFELDER].includes(k) && a[k] !== undefined);
+  const ts = zeitstempel(zeit);
+  const writes = []; const eintraege = [];
+  let kontoAntwort = {}; let statusAntwort;
+  // Kontodokument
+  if (hatKonto) {
+    const kd = docs.get(PF.konto(uid)); const ka = kd && istObjekt(kd.daten) ? kd.daten : null;
+    const felder = {}; const maske = []; let stufe = null; let weg = 'popup';
+    if (a.erinnerung_mail === true) {
+      const schonJa = ka && ka.erinnerung_mail === true && ka.erinnerung_mail_zustimmung_am !== undefined && ka.erinnerung_mail_zustimmung_am !== null && Object.hasOwn(FASSUNGEN, ka.erinnerung_hinweis_version);
+      if (!schonJa) { Object.assign(felder, { erinnerung_mail: true, erinnerung_mail_zustimmung_am: ts, erinnerung_hinweis_version: a.erinnerung_hinweis_version }); maske.push('erinnerung_mail', 'erinnerung_mail_zustimmung_am', 'erinnerung_hinweis_version'); stufe = 'zugestimmt'; weg = FASSUNGEN[a.erinnerung_hinweis_version]; }
+    } else if (a.erinnerung_mail === false) {
+      if (ka && (ka.erinnerung_mail === true || ka.erinnerung_mail_zustimmung_am !== undefined)) { Object.assign(felder, { erinnerung_mail: false }); maske.push('erinnerung_mail', 'erinnerung_mail_zustimmung_am'); stufe = 'widerrufen'; weg = a.erinnerung_hinweis_version ? FASSUNGEN[a.erinnerung_hinweis_version] : 'schalter'; } // Widerruf löscht den Zeitpunkt
+    }
+    if (a.erinnerung_hinweis_gesehen === true) { Object.assign(felder, { erinnerung_hinweis_gesehen_am: ts }); maske.push('erinnerung_hinweis_gesehen_am'); stufe = stufe || 'gesehen'; }
+    if (maske.length) {
+      const daten = { ...felder, aktualisiert_am: ts }; const m = [...maske, 'aktualisiert_am'];
+      writes.push(kd && ka ? schreibe.aendern(PF.konto(uid), daten, m, { updateTime: kd.updateTime }) : schreibe.setzen(PF.konto(uid), daten, { exists: false }));
+      eintraege.push({ aktion: 'bericht_einwilligung', ziel: 'plattformbericht_status/_konto', details: { weg, stufe, ...(a.erinnerung_hinweis_gesehen === true && stufe !== 'gesehen' ? { gesehen: true } : {}) } });
+    }
+    const neu = { ...(ka || {}), ...Object.fromEntries(Object.entries(felder).map(([k, v]) => [k, v === ts ? zeit : v])) };
+    if (stufe === 'widerrufen') delete neu.erinnerung_mail_zustimmung_am;
+    kontoAntwort = {
+      erinnerung_mail: neu.erinnerung_mail === true,
+      ...(neu.erinnerung_hinweis_version !== undefined ? { erinnerung_hinweis_version: neu.erinnerung_hinweis_version } : {}),
+      ...(neu.erinnerung_hinweis_gesehen_am !== undefined ? { erinnerung_hinweis_gesehen_am: String(neu.erinnerung_hinweis_gesehen_am) } : {}),
+      ...(neu.erinnerung_mail_zustimmung_am !== undefined ? { erinnerung_mail_zustimmung_am: String(neu.erinnerung_mail_zustimmung_am) } : {}),
+    };
+  }
+  // Plattformdokument
+  if (hatPlattform) {
+    const sd = docs.get(PF.status(uid, a.plattform)); const sa = sd && istObjekt(sd.daten) ? sd.daten : null;
+    const felder = {}; const gesetztPlattform = [];
+    if (a.original_archiv !== undefined) { Object.assign(felder, { original_archiv: a.original_archiv, original_archiv_gewaehlt_am: ts, original_archiv_hinweis_version: a.hinweis_version }); gesetztPlattform.push('original_archiv'); }
+    if (a.ku_13b_hinweis_bestaetigt === true) { Object.assign(felder, { ku_13b_hinweis_bestaetigt_am: ts, ku_13b_hinweis_version: a.ku_13b_hinweis_version }); gesetztPlattform.push('ku_13b_hinweis_bestaetigt'); }
+    if (a.konto_ref_liste !== undefined) { felder.konto_ref_liste = [...a.konto_ref_liste]; gesetztPlattform.push('konto_ref_liste'); }
+    let regelAudit = null;
+    if (a.regeln_setzen !== undefined || a.regeln_loeschen !== undefined) {
+      const aktuell = PROFIL_VERSIONEN[`${a.plattform === 'paypal' ? 'paypal_aktivitaet' : 'stripe_payout_itemized'}`];
+      const regeln = {}; let entfernt = 0;
+      for (const [id, r] of Object.entries(istObjekt(sa && sa.regeln) ? sa.regeln : {})) { if (istObjekt(r) && r.profil_version === aktuell) regeln[id] = r; else entfernt++; } // fremde profil_version: entfernen (mit Audit)
+      const geloescht = [];
+      for (const id of a.regeln_loeschen || []) if (id in regeln) { delete regeln[id]; geloescht.push(id); }
+      const angelegt = [];
+      for (const r of a.regeln_setzen || []) {
+        if (r.profil_version !== aktuell) return fehl(c, 400, 'FORM', { feld: 'regeln_setzen' });
+        const id = await regelId({ plattform: a.plattform, profil_id: r.profil_id, profil_version: r.profil_version, art_roh: r.art_roh, netto_cent: vorzeichenNetto[r.vorzeichen] });
+        if (id !== r.regel_id) return fehl(c, 400, 'FORM', { feld: 'regeln_setzen' }); // der Worker rechnet regel_id nach
+        const alt = regeln[id];
+        regeln[id] = { ziel: r.ziel, profil_id: r.profil_id, profil_version: r.profil_version, art_roh: r.art_roh, vorzeichen: r.vorzeichen, angelegt_am: alt && alt.angelegt_am ? alt.angelegt_am : ts, geaendert_am: ts };
+        angelegt.push(id);
+      }
+      if (Object.keys(regeln).length > REGELN_MAX) return fehl(c, 400, 'FORM', { feld: 'regeln_setzen' });
+      felder.regeln = regeln; if (a.regeln_setzen !== undefined) gesetztPlattform.push('regeln_setzen'); if (a.regeln_loeschen !== undefined) gesetztPlattform.push('regeln_loeschen');
+      regelAudit = { plattform: a.plattform, gesetzt: angelegt.slice(0, 50), geloescht: geloescht.slice(0, 50), entfernt_fremd: entfernt };
+    }
+    const daten = { ...felder, aktualisiert_am: ts };
+    writes.push(sd && sa ? schreibe.aendern(PF.status(uid, a.plattform), daten, Object.keys(daten), { updateTime: sd.updateTime }) : schreibe.setzen(PF.status(uid, a.plattform), { konto_ref_liste: ['standard'], ...daten }, { exists: false }));
+    eintraege.push({ aktion: 'bericht_einstellungen', ziel: `plattformbericht_status/${a.plattform}`, details: { plattform: a.plattform, felder: gesetztPlattform } });
+    if (regelAudit) eintraege.push({ aktion: 'bericht_regel', ziel: `plattformbericht_status/${a.plattform}`, details: regelAudit });
+    const { regeln: _ohne, ...rest } = { ...(sa || { konto_ref_liste: ['standard'] }), ...Object.fromEntries(Object.entries(felder).map(([k, v]) => [k, v === ts ? zeit : v])), aktualisiert_am: zeit };
+    void _ohne;
+    statusAntwort = Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, v]));
+  }
+  if (!writes.length) return { antwort: antwort({ ok: true, ...(a.plattform ? { plattform: a.plattform } : {}), gesetzt, ...(statusAntwort ? { status: statusAntwort } : {}), ...(hatKonto ? { konto: kontoAntwort } : {}) }, 200, c.cors) }; // nichts zu ändern
+  writes.push(...(await auditKette(uid, docs.get(kopfPfad(uid)), eintraege, zeit)).writes);
+  return {
+    writes,
+    erfolg: () => antwort({ ok: true, ...(hatPlattform ? { plattform: a.plattform } : {}), gesetzt, ...(statusAntwort ? { status: statusAntwort } : {}), ...(hatKonto ? { konto: kontoAntwort } : {}) }, 200, c.cors),
+  };
+}
