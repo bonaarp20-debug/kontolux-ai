@@ -4226,7 +4226,7 @@ async function handleDeleteAccountData(body, env, cors = {}) {
 // bleibt das Konto aktiv und der Nutzer kann es erneut versuchen.
 // Das Aufbewahrungsdatum ist konservativ: Ende des Jahres der Sperre plus 10 Jahre. Ein späterer
 // Purge-Lauf muss je Beleg gegen das Belegdatum prüfen (Stichtag mit dem Steuerberater abstimmen).
-const ARCHIV_LOESCHEN_COLLECTIONS = ['eigenefristen', 'absender_kategorien', 'webhook_secrets', 'webhook_processed'];
+const ARCHIV_LOESCHEN_COLLECTIONS = ['eigenefristen', 'absender_kategorien', 'webhook_secrets', 'webhook_processed', 'plattformbericht_status']; // plattformbericht_status (Stufe 3, B9): Einwilligung zur Erinnerungsmail, Merker, Einstellungen: keine Buchungsunterlage, geht mit der Kontolöschung (AY B-N10)
 
 // Löscht viele Dokumente mit EINER Anfrage (batchWrite, bis 500 je Aufruf). Einzelne DELETE-Aufrufe zählen je als Unteranfrage;
 // auf dem Free-Plan von Cloudflare sind nur 50 je Aufruf erlaubt, ein Konto mit vielen Dokumenten ließ sich so nicht löschen.
@@ -4437,7 +4437,7 @@ async function prueferZugangSuchen(adminToken, feld, wert) {
 // Steuerberater, Prüfer), der Zugang ist befristet und widerrufbar, die Pfade sind nicht erratbar (Zeitstempel plus Dateiname) und es gibt kein Verzeichnis zum Auflisten.
 // angebote bleibt draußen: Angebote liegen in der Sammlung angebote, nicht in den Prüfer-Daten; es gibt dort nichts zu verlinken.
 // Die Liste begrenzt den Abruf per Pfad (POST /pruefer-datei) auf diese Ordner des eigenen Kontos.
-const PRUEFER_DATEI_ORDNER = ['kasse', 'belege', 'rechnungen', 'mahnungen', 'sammelbelege', 'uploads'];
+const PRUEFER_DATEI_ORDNER = ['kasse', 'belege', 'rechnungen', 'mahnungen', 'sammelbelege', 'uploads', 'plattformberichte']; // plattformberichte (Stufe 3, B9, Vertrag 6.2): Originalarchiv des Berichtsimports (ZIP), einzige Quelle des maschinellen Datenzugriffs nach § 147 Abs. 6 AO
 const PRUEFER_UID_FORMAT = /^[A-Za-z0-9]{10,40}$/;
 
 // Erlaubter Speicherpfad: users/{uid}/{erlaubter Ordner}/…, ohne Backslash, Steuerzeichen, leere, „.“- oder „..“-Segmente.
@@ -6589,6 +6589,7 @@ export async function fristErinnerungenSenden(env, optionen = {}) {
 // Aufbewahrungsende ist Ende des Jahres der Sperre plus 10 Jahre. Das ist konservativ: alle
 // Belege sind höchstens im Sperrjahr entstanden, also reicht ein Datum für das ganze Konto.
 const ARCHIV_VORWARN_TAGE = 30;
+const UMZUG_OHNE_URLS = ['tagesbuchungen', 'klaerliste_kurs', 'plattformbericht_status', 'plattformimporte', 'plattformpakete', 'plattformtage', 'plattformauszahlungen', 'plattformbank']; // Sammlungen ohne Speicher-URLs: der Speicher-Umzug liest sie nicht
 const ARCHIV_SAMMLUNGEN = [
   'chats', 'dokumente', 'monatsabschluesse', 'abschreibungen', 'privatvorgaenge', 'tagesdaten',
   'audit_log', 'angebote', 'kunden', 'zeiteintraege', 'reisekosten', 'sammelbelege',
@@ -6887,7 +6888,8 @@ async function handleAdminSpeicherUmzug(request, authHeader, env, cors = {}) {
   try {
     const adminToken = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
     // Korrektur AT (N7): tagesbuchungen und klaerliste_kurs enthalten keine Speicher-URLs (nur Beträge, IDs, Zeiträume), der Umzug liest sie nicht (bis 20.000 Dokumente Last ohne Wirkung)
-    const sammlungen = [...new Set([...ARCHIV_SAMMLUNGEN.filter((c) => c !== 'tagesbuchungen' && c !== 'klaerliste_kurs'), 'messages', ...REGEL_UNTERSAMMLUNGEN])];
+    // Stufe 3 (B9): die Sammlungen des Berichtsimports tragen Pfade (archiv_pfad), keine Speicher-URLs; die ZIP-Dateien zieht der Umzug über das Präfix users/{uid}/ mit
+    const sammlungen = [...new Set([...ARCHIV_SAMMLUNGEN.filter((c) => !UMZUG_OHNE_URLS.includes(c)), 'messages', ...REGEL_UNTERSAMMLUNGEN])];
     const bericht = { trocken, dokumente_geprueft: 0, dokumente_geaendert: 0, felder_geaendert: 0, je_sammlung: {} };
     const schreibvorgaenge = [];
     for (const coll of sammlungen) {

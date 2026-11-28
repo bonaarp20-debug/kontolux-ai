@@ -57,7 +57,7 @@ export const FEATURES_MAX = 40;
 // Diese Funktionen hängen am Kern und gehen bei kern_max 'aus' mit aus
 // KASSE-P1b: auch das Kassenbuch (Tagesabschluss-Belege sind reine Kern-Belege v2, ohne Kern gäbe es keine Wirkung)
 // Stufe 2b-II (W6): auch fremdwaehrung (Umrechnung und Kursdifferenz sind Kern-Wirkungen K5 bis K8). ust_kurse (Kurstabelle) hängt nicht am Kern: sie hat keine Zahlenwirkung.
-const KERN_ABHAENGIG = ['migration', 'festschreibung', 'kasse', 'erstattung_korrektur', 'fremdwaehrung']; // Stufe 2b-I: der Korrekturbeleg ist ein Kern-Beleg v2, kern_max 'aus' schaltet ihn mit ab
+const KERN_ABHAENGIG = ['migration', 'festschreibung', 'kasse', 'erstattung_korrektur', 'fremdwaehrung', 'bericht_import', 'bericht_import_paypal']; // Stufe 2b-I: der Korrekturbeleg ist ein Kern-Beleg v2, kern_max 'aus' schaltet ihn mit ab
 // Standard ohne lesbare Konfiguration: Schreibwege auf Belege und Perioden bleiben aus (tot geschaltet bis zur Freigabe,
 // migration-rollout.md 6.1 Schritt 3). Das Steuerprofil ist eine Nutzerangabe ohne Belegwirkung und bleibt an.
 const FEATURE_STANDARD = { steuerprofil: true, migration: false, festschreibung: false };
@@ -169,7 +169,7 @@ export const kontoEintragOk = (u) => typeof u === 'string' && (UID_MUSTER.test(u
 function kontenBereinigen(roh) {
   if (roh === undefined) return null;
   const o = {};
-  for (const name of FEATURES_KASSE) {
+  for (const name of FEATURES_KONTEN_NAMEN) {
     const liste = istObjekt(roh) ? roh[name] : [];
     if (istObjekt(roh) && liste === undefined) continue;
     o[name] = Array.isArray(liste) ? liste.filter(kontoEintragOk).slice(0, KONTEN_MAX) : [];
@@ -201,6 +201,16 @@ export const FEATURE_KASSE_RETOURE = 'kasse_retoure';
 // FEATURE_STANDARD); in der App (Lader) gilt ein fehlender Name als an: das Drehbuch setzt beide Namen vor dem App-Deploy ausdrücklich auf 'aus'.
 // 'kasse' hängt am Kern (KERN_ABHAENGIG: kern_max 'aus' schaltet das Kassenbuch mit ab). Die Liste schaltet nichts; sie dient Drehbuch und Paritätstest.
 export const FEATURES_KASSE = Object.freeze(['kasse', 'kasse_ki', FEATURE_KASSE_RETOURE]);
+// Stufe 3 (B9, S13): Schalter des Berichtsimports. Fehlender Name = aus (featureAktiv, nicht in FEATURE_STANDARD); in der App (Lader) gilt ein fehlender Name als an, das Drehbuch setzt sie vor dem
+// App-Deploy ausdrücklich auf 'aus' (B12). bericht_import und bericht_import_paypal hängen am Kern (KERN_ABHAENGIG: die Belege sind Kern-Belege v2); bericht_erinnerung nicht (die Mail
+// läuft nur, wenn zusätzlich bericht_import an ist, regel/plattformbericht-erinnerung.js). PayPal: bericht_import_paypal ist Pflicht für vorschau und buchen mit plattform paypal (sonst
+// PAYPAL_NUR_LESEN). Pilotkonten: features_konten wirkt auch für diese Namen (eigene Liste statt Erweiterung von FEATURES_KASSE, damit die Paritätsprüfung der Kassen-Liste mit dem Lader
+// der App unberührt bleibt; die App trägt die Namen bei B12 selbst ein).
+export const FEATURES_BERICHT = Object.freeze(['bericht_import', 'bericht_import_paypal', 'bericht_erinnerung']);
+export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT]);
+// Mindestfassung der Nutzungsbedingungen für den Berichtsimport (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS und Kassenbuch). Datenvertrag 7.1 Schritt 4: FAIL-CLOSED:
+// null (leer) schaltet nichts frei, der Endpunkt antwortet 403 AGB_FASSUNG. Die Paid-Start-Fassung bestimmen Jona und B2 (Frage O5); sie wird hier an EINER Stelle gesetzt.
+export const AGB_MINDESTFASSUNG_BERICHT = null;
 // Integrationen Stufe 1 (nach Gegenlesung M2): Schalter für die Nutzerrouten "Integration trennen" (action trennen_jetzt) und "geheime URL erneuern" (action
 // url_erneuern) in POST /webhook-settings. Im Worker gilt ein fehlender Name als aus (featureAktiv, nicht in FEATURE_STANDARD); in der App (Lader) gilt ein
 // fehlender Name als an: das Drehbuch setzt den Namen vor dem App-Deploy ausdrücklich auf 'aus' (docs/integrationen-trennen-api.md). Bewusst OHNE AGB-Bindung:

@@ -16,7 +16,9 @@ export const REGEL_SAMMLUNGEN = Object.freeze(['steuerprofil', 'festschreibung',
   'kassen', 'kassentage', 'kassenbewegungen', 'betriebsstaetten', 'kassenmeldungen',
   // Gegenlesung AR M5: klaerliste_kurs (Klärliste des Kursnachtrags: Beleg-ID, Währung, Monat, Euro-Betrag) und tagesbuchungen (je Buchung ein Dokument, schreibt der Worker seit langem)
   // gehören in Archiv, Kontolöschung und Export (Art. 17 und 20 DSGVO); Wächtertest test/integr-2b2-ar-korrektur.test.mjs prüft jede vom Worker beschriebene Sammlung
-  'klaerliste_kurs', 'tagesbuchungen']);
+  'klaerliste_kurs', 'tagesbuchungen',
+  // Stufe 3 (B9, Vertrag 10.7, AY B-N10): Bericht-Import (Protokolle, Tagespakete, Tagesindex, Auszahlungen, Bankzuordnung, Einstellungen und Einwilligung); Archiv, Kontolöschung und Export
+  'plattformbericht_status', 'plattformimporte', 'plattformpakete', 'plattformtage', 'plattformauszahlungen', 'plattformbank']);
 // FIX-L (G-RECHT-B F-D3): Profil-Dokumente ohne Aufbewahrungspflicht, die schon die Kontolöschung (/konto-archivieren) entfernt.
 // selbsttest: Ergebnis des Abgleichs im Hintergrund (Zählwerte, Zeitpunkt, Version, Fingerabdruck), keine Unterlage nach § 147 AO.
 // Für vorher archivierte Konten räumt der Nachlauf nach der Kontolöschung es ab (NACHLAUF_PROFIL in regel/loeschlaeufe-konto.js).

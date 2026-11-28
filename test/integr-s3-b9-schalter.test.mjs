@@ -44,9 +44,10 @@ test('Pilotkonten: features_konten wirkt für die drei Namen wie beim Kassenbuch
   assert.equal(f({ bericht_import: [kontoHash(UID)] }, FREMD, 'bericht_erinnerung'), true, 'andere Funktionen ohne Liste unberührt');
   assert.equal(f({ bericht_import_paypal: [kontoHash(UID)] }, FREMD, 'bericht_import_paypal'), false);
   assert.equal(f({ bericht_erinnerung: [] }, UID, 'bericht_erinnerung'), false);
-  for (const kaputt of ['alle', 7, null, true, [UID], { bericht_import: 'alle' }, { bericht_import: { 0: UID } }]) {
-    for (const n of FEATURES_BERICHT) assert.equal(f(kaputt, UID, n), false, `${JSON.stringify(kaputt)} ${n}`);
+  for (const kaputt of ['alle', 7, null, true, [UID]]) {
+    for (const n of FEATURES_BERICHT) assert.equal(f(kaputt, UID, n), false, `${JSON.stringify(kaputt)} ${n}`); // keine lesbare Form: alle drei Funktionen mit leerer Liste
   }
+  for (const kaputt of ['alle', { 0: UID }, 5, null]) assert.equal(f({ bericht_import: kaputt }, UID, 'bericht_import'), false, `Liste kaputt: ${JSON.stringify(kaputt)}`); // nur die genannte Funktion
   assert.equal(f({ kasse: [kontoHash(UID)] }, UID, 'bericht_import'), true, 'Kassenliste berührt den Bericht-Import nicht');
   assert.deepEqual([...FEATURES_KONTEN_NAMEN], [...FEATURES_KASSE, ...FEATURES_BERICHT]);
 });
