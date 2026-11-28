@@ -27,6 +27,7 @@ const FS = 'https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 // ── Nachgebaute Plattform-APIs ────────────────────────────────────────────────────────────
+const commitBodies = [];            // Datenschutz H-1: alle :commit-Aufrufe (Tagesbewegungen)
 const mollieZahlungen = new Map(); // id → payment
 const mollieErstattungen = new Map(), mollieRueckbuchungen = new Map();
 let paypalVerify = 'SUCCESS';      // 'SUCCESS' | 'FAILURE' | 'DOWN'
@@ -62,7 +63,7 @@ globalThis.fetch = async (input, init = {}) => {
     }
   }
   // Firestore
-  if (url.startsWith(FS + ':commit')) return json(200, { commitTime: new Date().toISOString() });
+  if (url.startsWith(FS + ':commit')) { commitBodies.push(String(init.body || '')); return json(200, { commitTime: new Date().toISOString() }); }
   if (url.startsWith(FS + ':runQuery')) return json(200, []);
   if (url.startsWith(FS + '/')) {
     const [pfadRoh, query = ''] = url.slice(FS.length + 1).split('?');
@@ -437,6 +438,19 @@ abschnitt('Shopify');
   r = await sende('refunds/create', { id: 88001, order_id: 77001, created_at: '2026-09-25T10:00:00+02:00', transactions: [{ kind: 'refund', status: 'success', amount: '19.90' }] });
   pruefe('Teil-Erstattung als Abfluss gebucht (19,90 €)', belege('shopify_webhook').some(x => w(x, 'typ') === 'rechnung_eingehend' && w(x, 'betrag') === 19.9), r.text);
 }
+
+// ═══ Datenschutz H-1: Tagesbewegungen ohne Käuferdaten ════════════════════════════════════
+abschnitt('Datenschutz: Tagesbeschreibung ohne Käufer-E-Mail/-Name (geht über den Chat-Kontext an die KI)');
+{
+  const tages = commitBodies.flatMap(b => JSON.parse(b).writes || []);
+  const beschr = tages.map(wr => wr.update?.fields?.beschreibung?.stringValue).filter(v => v !== undefined);
+  const buchungsBeschr = tages.map(wr => JSON.stringify(wr.update?.fields || {})).join('\n');
+  pruefe('es gab Tagesbewegungen aus Plattformen', beschr.length >= 5, String(beschr.length));
+  pruefe('keine Käufer-E-Mail in Tagesbewegungen (tagesdaten und tagesbuchungen)', !/@/.test(buchungsBeschr) && !/kaeufer|kunde|k@example/.test(buchungsBeschr), buchungsBeschr.slice(0, 300));
+  pruefe('Plattformname statt Absender (Stripe-Zahlung, Digistore24-Zahlung, Shopify-Zahlung)', ['Stripe-Zahlung', 'Digistore24-Zahlung', 'Shopify-Zahlung'].every(n => beschr.includes(n)), JSON.stringify(beschr));
+  pruefe('Mollie-Erstattung: kein Händlertext (payment.description) in der Ausgabe-Beschreibung', beschr.includes('Mollie-Rückerstattung') && !beschr.some(v => /^Mollie-[^:]*:/.test(v)), JSON.stringify(beschr.filter(v => /Mollie/.test(v))));
+}
+
 
 console.log(`\n${ok} bestanden, ${fehler} fehlgeschlagen`);
 process.exit(fehler ? 1 : 0);
