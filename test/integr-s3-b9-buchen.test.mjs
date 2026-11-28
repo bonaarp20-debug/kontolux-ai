@@ -662,3 +662,30 @@ test('Deckung Weg 2: ein Eintrag im Tagesindex, dessen Paket herkunft webhook tr
   assert.equal(r.j.deckung.gedeckt, 1);
   assert.equal(r.j.deckung.fehlt_im_webhook, 0);
 });
+
+test('Commit-Vorbedingungen: Pakete, Belege und Tagesbuchungen werden nur mit exists=false angelegt, Index, Protokoll und Auszahlung mit updateTime oder exists=false; Zähler und Inkremente ohne Vorbedingung', async () => {
+  const fs = welt(); mitOriginal(fs);
+  let writes = null;
+  fs.haken.vorCommit = async (w) => { writes ??= structuredClone(w); };
+  const r = await post(fs, anfrage('buchen', [verkauf({ gebuehr: -114 })], { bestaetigungen: BEST_RC(114), auszahlungen: [{ auszahlung_ref: 'po_TEST_0001', datum: '2026-10-16', betrag_cent: 11786, waehrung: 'EUR' }] }));
+  assert.equal(r.status, 200, JSON.stringify(r.j));
+  const pfad = (w) => String((w.update && w.update.name) || w.delete).split('/documents/')[1];
+  const von = (teil) => writes.filter((w) => pfad(w).includes(`/${teil}/`));
+  for (const teil of ['plattformpakete', 'dokumente', 'tagesbuchungen']) { assert.ok(von(teil).length >= 1, teil); for (const w of von(teil)) assert.deepEqual(w.currentDocument, { exists: false }, teil); }
+  for (const teil of ['plattformtage', 'plattformimporte', 'plattformauszahlungen']) { assert.ok(von(teil).length >= 1, teil); for (const w of von(teil)) assert.ok(w.currentDocument && (w.currentDocument.exists === false || typeof w.currentDocument.updateTime === 'string'), teil); }
+  const kopf = writes.find((w) => pfad(w).endsWith('audit_v2/_kopf')); assert.ok(kopf.currentDocument, 'Audit-Kopf mit Vorbedingung (serialisiert gleichzeitige Commits)');
+  assert.ok(writes.length <= 100 && writes.length <= 60, `Schreibvorgänge geplant höchstens 60, war ${writes.length}`);
+});
+
+test('Wartende Zeilen: ein Tag mit einer gebuchten und einer wartenden Zeile ist teilweise, der Tag zählt noch nicht als gebucht, das Protokoll bleibt teilweise', async () => {
+  const fs = welt(); mitOriginal(fs);
+  const wartet = zeile({ ref: 'txn_TEST_0900', brutto: 700, gebuehr: 0, bezug_ref: 'pi_TEST_0900' }); // nicht gedeckt, ohne einnahme_fehlt
+  const r = await post(fs, anfrage('buchen', [verkauf({ gebuehr: -114 }), wartet], { bestaetigungen: BEST_RC(114) }));
+  assert.equal(r.status, 200, JSON.stringify(r.j));
+  assert.deepEqual([r.j.ergebnis, r.j.zeilen.neu, r.j.zeilen.offen, r.j.protokoll.status, r.j.protokoll.tage_gebucht], ['teilweise', 1, 1, 'teilweise', 0]);
+  assert.equal(Object.keys(fs.lies(P.index('stripe')).zeilen).length, 1, 'die wartende Zeile steht nicht im Index');
+  // mit der Bestätigung später: der Tag wird fertig
+  const r2 = await post(fs, anfrage('buchen', [verkauf({ gebuehr: -114 }), wartet], { bestaetigungen: { ...BEST_RC(0), einnahme_fehlt: true } }));
+  assert.equal(r2.status, 200, JSON.stringify(r2.j));
+  assert.deepEqual([r2.j.ergebnis, r2.j.protokoll.status, r2.j.protokoll.tage_gebucht], ['gebucht', 'gebucht', 1]);
+});
