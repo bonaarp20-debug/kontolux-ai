@@ -4038,9 +4038,11 @@ async function handleAboAbmelden(url, env, bestaetigt) {
 
 // ── Stufe 3 (B13): Erinnerung an fehlende Plattformberichte ──
 // Einmal je Konto und Monat, nur mit ausdrücklicher Einwilligung (regel/plattformbericht-erinnerung.js). Versand über dieselbe Resend-Funktion wie alle Mails.
-async function berichtErinnerungCron(env) {
+// anbieter: nur für Tests (echte Angaben statt der Konstante ANBIETER); im Betrieb ruft der Cron ohne zweites Argument auf
+export async function berichtErinnerungCron(env, anbieter) {
   const token = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
   return erinnerungLauf({
+    ...(anbieter ? { anbieter } : {}),
     token, fetchFn: (...a) => fetch(...a), heute: heuteBerlinIso(), jetzt: new Date().toISOString(), schluessel: env.TOKEN_ENCRYPTION_KEY, huelle: emailShell,
     adresse: (uid) => mailAdresseFuerErinnerung(uid, env, { nurBestaetigt: true }), // gesperrte Konten: null; unbestätigte Adresse: { grund: 'unbestaetigt' } (AY B-M4), jeweils keine Mail
     // true = gesendet, 'rate' = Resend 429 (Lauf endet sauber), false = abgelehnt; eine Ausnahme von fetch bleibt eine Ausnahme (mehrdeutig, der Merker bleibt)

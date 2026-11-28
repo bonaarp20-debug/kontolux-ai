@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { abmeldeTokenErzeugen, abmeldeTokenPruefen, erinnerungAbmelden, TOKEN_GUELTIG_TAGE } from '../regel/plattformbericht-erinnerung.js';
 import { kettepruefen } from '../regel/audit.js';
-import { welt, konto, STATUS, uidN, mailVon, SCHLUESSEL, JETZT, MERKER, FASSUNG, ZUSTIMMUNG, CONFIG_AN, abbild, mitKonsole } from './integr-s3-erinnerung-helfer.mjs';
+import { welt, konto, STATUS, uidN, mailVon, SCHLUESSEL, JETZT, MERKER, FASSUNG, ZUSTIMMUNG, CONFIG_AN, TEST_ANBIETER, abbild, mitKonsole } from './integr-s3-erinnerung-helfer.mjs';
 import { erzeugeTestEnv } from './harness.mjs';
 
 const T = (uid = uidN(1), jetzt = JETZT, schluessel = SCHLUESSEL) => abmeldeTokenErzeugen({ uid, schluessel, jetzt });
@@ -124,13 +124,15 @@ async function workerWelt({ config = CONFIG_AN, jetzt = JETZT, gesperrt = false,
   return { w, env, resend, ende };
 }
 const worker = async () => (await import('../worker.js')).default;
+// Der Cron-Lauf mit echten (erfundenen) Anbieterangaben; die Standardkonstante trägt PLATZHALTER und sendet seit BB-M2 nicht
+const cronMitAnbieter = async (env) => (await import('../worker.js')).berichtErinnerungCron(env, TEST_ANBIETER);
 const ctx = { waitUntil() {}, passThroughOnException() {} };
 const BASIS = 'https://kontolux-main.jonadrews012.workers.dev';
 
 test('Worker-Cron "0 3 * * *" im Fenster mit beiden Schaltern an: Mail über Resend an das Konto, mit Abmeldelink, Merker gesetzt', async () => {
   const { w, env, resend, ende } = await workerWelt();
   try {
-    await (await worker()).scheduled({ cron: '0 3 * * *' }, env, ctx);
+    await cronMitAnbieter(env);
   } finally { ende(); }
   const mails = resend.filter((m) => /Auszahlungsbericht/.test(m.subject));
   assert.equal(mails.length, 2);
@@ -141,20 +143,20 @@ test('Worker-Cron "0 3 * * *" im Fenster mit beiden Schaltern an: Mail über Res
 
 test('Worker-Cron mit Schalter aus (config/features ohne bericht_erinnerung): keine Erinnerungsmail, kein Merker', async () => {
   const { w, env, resend, ende } = await workerWelt({ config: { kern_max: 'an', features: { bericht_import: 'an' } } });
-  try { await (await worker()).scheduled({ cron: '0 3 * * *' }, env, ctx); } finally { ende(); }
+  try { await cronMitAnbieter(env); } finally { ende(); }
   assert.equal(resend.filter((m) => /Auszahlungsbericht/.test(m.subject)).length, 0);
   assert.equal(w.fs.lies(STATUS(uidN(1)))[MERKER], undefined);
 });
 
 test('Worker-Cron außerhalb des Fensters (15.): keine Mail', async () => {
   const { env, resend, ende } = await workerWelt({ jetzt: '2026-11-15T03:00:00.000Z' });
-  try { await (await worker()).scheduled({ cron: '0 3 * * *' }, env, ctx); } finally { ende(); }
+  try { await cronMitAnbieter(env); } finally { ende(); }
   assert.equal(resend.filter((m) => /Auszahlungsbericht/.test(m.subject)).length, 0);
 });
 
 test('Worker-Cron: gesperrtes Konto (Konto deaktiviert) bekommt nichts', async () => {
   const { w, env, resend, ende } = await workerWelt({ gesperrt: true });
-  try { await (await worker()).scheduled({ cron: '0 3 * * *' }, env, ctx); } finally { ende(); }
+  try { await cronMitAnbieter(env); } finally { ende(); }
   assert.equal(resend.filter((m) => /Auszahlungsbericht/.test(m.subject)).length, 0);
   assert.equal(w.fs.lies(STATUS(uidN(1)))[MERKER], undefined);
 });
@@ -218,4 +220,12 @@ test('Route: andere Methoden werden nicht angenommen, Antworten tragen keine Per
     assert.equal(g.headers.get('set-cookie'), null);
     assert.match(g.headers.get('cache-control') || '', /no-store/);
   } finally { ende(); }
+});
+
+test('Worker-Cron "0 3 * * *" über scheduled mit der Standardkonstante (PLATZHALTER): keine Mail, kein Merker (BB-M2)', async () => {
+  const { w, env, resend, ende } = await workerWelt();
+  try { await (await worker()).scheduled({ cron: '0 3 * * *' }, env, ctx); } finally { ende(); }
+  assert.equal(resend.filter((m) => /Auszahlungsbericht/.test(m.subject)).length, 0);
+  assert.equal(w.fs.lies(STATUS(uidN(1)))[MERKER], undefined);
+  assert.equal(w.fs.lies(STATUS(uidN(2)))[MERKER], undefined);
 });

@@ -24,8 +24,9 @@ test('B-M3 Standardkonstante: Impressum-Link der Landing, Name und Anschrift aus
   await lauf(w);
   assert.match(w.mails[0].html, /Anbieter: ERFUNDEN Beispielanbieter GmbH, Musterstraße 1, 12345 Musterstadt\. Impressum: .*kontolux-ai\.de\/impressum/);
   const w2 = welt();
-  await erinnerungLauf({ token: 'T', fetchFn: w2.fs.fetchFn, heute: '2026-11-10', jetzt: JETZT, adresse: w2.adresse, sende: w2.sende, schluessel: SCHLUESSEL });
-  assert.match(w2.mails[0].html, new RegExp(ANBIETER.name.slice(0, 20)), 'ohne Angabe gilt die Konstante');
+  const r2 = await erinnerungLauf({ token: 'T', fetchFn: w2.fs.fetchFn, heute: '2026-11-10', jetzt: JETZT, adresse: w2.adresse, sende: w2.sende, schluessel: SCHLUESSEL });
+  assert.equal(r2.abbruch, 'anbieter_fehlt', 'ohne Angabe gilt die Konstante, und mit PLATZHALTER wird nicht gesendet (BB-M2)');
+  assert.equal(w2.mails.length, 0);
 });
 
 // ── B-N1: Text passt zur Bedingung ("nicht vollständig") ─────────────────────────────────────────────────
@@ -171,7 +172,7 @@ async function workerLauf({ verifiziert, google = false, status429 = false, rese
   };
   const RealDate = Date; const FEST = RealDate.parse(JETZT);
   globalThis.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(FEST); } static now() { return FEST; } };
-  try { await (await import('../worker.js')).default.scheduled({ cron: '0 3 * * *' }, env, { waitUntil() {}, passThroughOnException() {} }); } finally { globalThis.fetch = echt; globalThis.Date = RealDate; }
+  try { await (await import('../worker.js')).berichtErinnerungCron(env, TEST_ANBIETER); } finally { globalThis.fetch = echt; globalThis.Date = RealDate; }
   return { w, resend: resend.filter((m) => /Auszahlungsbericht/.test(m.subject)) };
 }
 
@@ -189,4 +190,45 @@ test('B-N4 Worker-Cron: Resend antwortet 429: Merker zurückgenommen, kein Fehle
   assert.ok(r.w.uids.every((u) => r.w.fs.lies(STATUS(u))[MERKER] === undefined));
   const n = await workerLauf({ verifiziert: true, resendWirft: true });
   assert.ok(n.w.fs.lies(STATUS(uidN(1)))[MERKER] || n.w.fs.lies(STATUS(uidN(2)))[MERKER], 'Merker bleibt nach Ausnahme');
+});
+
+// ── BB-M2: kein Versand mit Platzhalter oder leeren Anbieterangaben ──────────────────────────────────────
+test('BB-M2 Standardkonstante (PLATZHALTER) mit Schalter an: abbruch anbieter_fehlt, keine Mail, kein Merker, keine Firestore-Abfrage über die Konfiguration hinaus', async () => {
+  const w = welt({ konten: 2 });
+  const vorher = JSON.stringify([...w.fs.docs.entries()]);
+  const { ergebnis, zeilen } = await mitKonsole(() => erinnerungLauf({ token: 'T', fetchFn: w.fs.fetchFn, heute: '2026-11-10', jetzt: JETZT, adresse: w.adresse, sende: w.sende, schluessel: SCHLUESSEL }));
+  assert.equal(ergebnis.abbruch, 'anbieter_fehlt');
+  assert.equal(ergebnis.gesendet, 0);
+  assert.equal(w.mails.length, 0);
+  assert.equal(w.gesendetAn.length, 0);
+  assert.equal(JSON.stringify([...w.fs.docs.entries()]), vorher, 'nichts geschrieben, kein Merker');
+  assert.ok(zeilen.some((z) => /Anbieterangaben fehlen/.test(z)));
+});
+
+test('BB-M2 Platzhalter nur im Namen, nur in der Anschrift (auch klein geschrieben) oder leere/fehlende Angaben: Abbruch; echte Angaben: Versand wie bisher', async () => {
+  const faelle = [
+    { ...TEST_ANBIETER, name: 'PLATZHALTER Name' }, { ...TEST_ANBIETER, anschrift: 'Platzhalter Anschrift' },
+    { ...TEST_ANBIETER, name: '' }, { ...TEST_ANBIETER, anschrift: '   ' }, { impressum: TEST_ANBIETER.impressum }, { ...TEST_ANBIETER, name: null }, { ...TEST_ANBIETER, anschrift: 42 },
+  ];
+  for (const a of faelle) {
+    const w = welt();
+    const r = await lauf(w, { anbieter: a });
+    assert.equal(r.abbruch, 'anbieter_fehlt', JSON.stringify(a));
+    assert.equal(w.mails.length, 0);
+    assert.equal(w.fs.lies(STATUS(uidN(1)))[MERKER], undefined);
+  }
+  const ok = welt();
+  const r = await lauf(ok);
+  assert.equal(r.abbruch, null);
+  assert.equal(r.gesendet, 1);
+  assert.ok(ok.fs.lies(STATUS(uidN(1)))[MERKER]);
+});
+
+test('BB-M2 ausserhalb des Fensters und mit Schalter aus bleiben die Ergebnisse unverändert (aussenFenster, aus), auch mit Platzhalter', async () => {
+  const w = welt({ config: { kern_max: 'an', features: {} } });
+  const r = await erinnerungLauf({ token: 'T', fetchFn: w.fs.fetchFn, heute: '2026-11-10', jetzt: JETZT, adresse: w.adresse, sende: w.sende, schluessel: SCHLUESSEL });
+  assert.equal(r.aus, true);
+  assert.equal(r.abbruch, null);
+  const r2 = await erinnerungLauf({ token: 'T', fetchFn: w.fs.fetchFn, heute: '2026-11-20', jetzt: JETZT, adresse: w.adresse, sende: w.sende, schluessel: SCHLUESSEL });
+  assert.equal(r2.aussenFenster, true);
 });

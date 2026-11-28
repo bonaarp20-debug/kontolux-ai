@@ -39,6 +39,7 @@ export const ANBIETER = Object.freeze({
   anschrift: 'PLATZHALTER ladungsfähige Anschrift (vom Anwalt festzulegen)',
   impressum: 'https://kontolux-ai.de/impressum',
 });
+export const anbieterVollstaendig = (a) => !!a && nichtLeer(a.name) && nichtLeer(a.anschrift) && !/PLATZHALTER/i.test(`${a.name} ${a.anschrift}`);
 // Grenzen je Lauf. Der Lauf teilt sich den Cron-Aufruf mit anderen Aufgaben (Löschläufe, Fristen, Kurse): 800 Unteranfragen sind gut 8 % des Limits (Paid: 10.000).
 // Je Mail rund 8 Unteranfragen (Liste, Verbindungsprüfung, Kopf, Merker-commit, Adresse, Versand; bei Fehlschlag Kopf und Rücknahme).
 export const GRENZEN = Object.freeze({ mails: 100, unteranfragen: 800, fehler: 5, konten: 300 });
@@ -173,6 +174,8 @@ export async function erinnerungLauf({ token, fetchFn, heute, jetzt, adresse, se
     const cfgDok = await fs.get(CONFIG_PFAD);
     const config = configBereinigen(cfgDok ? cfgDok.daten : null);
     if (!featureAktiv(config, FEATURE_BERICHT_ERINNERUNG) || !featureAktiv(config, FEATURE_BERICHT_IMPORT)) return { ...ergebnis, aus: true };
+    // BB-M2: technische Sperre gegen den Versand ohne echte Anbieterkennzeichnung (§ 7 Abs. 2 Nr. 3 UWG): Platzhalter oder leere Angaben, vor jeder weiteren Abfrage, kein Versand, kein Merker
+    if (!anbieterVollstaendig(anbieter)) { console.error('Berichts-Erinnerung: Anbieterangaben fehlen, kein Versand'); return { ...ergebnis, abbruch: 'anbieter_fehlt' }; }
 
     // Kandidaten: Konten mit mindestens einer Plattform mit Einwilligung und ohne Merker dieses Monats (die Abfrage liefert nur erinnerung_mail == true)
     const zeilen = await fs.runQuery('', abfrage());
