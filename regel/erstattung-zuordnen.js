@@ -11,13 +11,13 @@
 import * as Steuerkern from '../steuerkern/index.js';
 import {
   antwort, fehlerAntwort, grundpruefung, istObjekt, nurSchluessel, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, featureAusAntwort, jetztIso, schichtFuer, regelFehler, listeAlle,
-  ANFRAGE_ID_MUSTER, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, FEATURE_ERSTATTUNG_KORREKTUR,
+  ANFRAGE_ID_MUSTER, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, FEATURE_ERSTATTUNG_KORREKTUR, kernOptionenFuerKontoLaden,
 } from './gemeinsam.js';
 import { schreibe, kodiereFelder, FirestoreFehler, BudgetFehler } from './firestore.js';
 import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
 import { aktuellPfad } from './steuerprofil.js';
 import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
-import { korrekturBauen, istFremdwaehrungstext, PLATTFORM_QUELLEN } from './erstattung-korrektur.js';
+import { korrekturBauen, istFremdwaehrungstext, PLATTFORM_QUELLEN, fremdErstattungAus } from './erstattung-korrektur.js';
 
 export const ZUORDNEN_AKTION = 'erstattung_zuordnen';
 const DOK_ID_MUSTER = /^[A-Za-z0-9_.-]{1,200}$/;
@@ -50,6 +50,8 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     const config = configFuerKonto(configBereinigen(docs.get(CONFIG_PFAD)?.daten), uid);
     if (featureAktiv(config, FEATURE_ERSTATTUNG_KORREKTUR) !== true) return featureAusAntwort(cors);
     if (!(await agbZustimmungAb(uid, AGB_FASSUNG_RELEASE_B, { fs, streng: true }))) return featureAusAntwort(cors);
+    // Stufe 2b-II (W4): Kern-Optionen des Kontos (plattform_erstattung: Restbetragsregel und Kleinunternehmer, fremdwaehrung: Erstattung in Fremdwährung), dieselben wie beim Webhook
+    const optionen = await kernOptionenFuerKontoLaden(uid, config, { fs, streng: true });
     const profil = docs.get(aktuellPfad(uid))?.daten;
     if (!profilBereit(profil)) return fehlerAntwort(409, 'PROFIL_NICHT_BESTAETIGT', cors);
     const erst = docs.get(dokPfad(uid, body.erstattung_id));
@@ -73,11 +75,14 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     const abgelehnt = (grund) => (SPERR_GRUENDE.includes(grund) ? fehlerAntwort(409, 'GESPERRT', cors, { grund }) : fehlerAntwort(409, 'ZUORDNUNG_ABGELEHNT', cors, { grund }));
     // gleiche Plattform (Quelle), Typ Einnahme, nicht gelöscht; Währung: Erstattung und Original ohne Fremdwährungshinweis
     if (o.typ !== 'rechnung_ausgehend' || o.quelle !== e.quelle || o.deleted === true || o.storniert === true) return abgelehnt('original_ungueltig');
-    if (istFremdwaehrungstext(e.buchungstext) || istFremdwaehrungstext(o.buchungstext)) return abgelehnt('fremdwaehrung');
+    // Erstattung in Fremdwährung nur mit Option fremdwaehrung und gespeicherten Angaben (Feld fremd der Erstattung); ein Original in Fremdwährung prüft korrekturBauen (Kurs endgültig?)
+    const fremdErst = optionen.regeln.fremdwaehrung === true ? fremdErstattungAus(e.fremd) : null;
+    if (!fremdErst && (istFremdwaehrungstext(e.buchungstext) || istFremdwaehrungstext(o.buchungstext))) return abgelehnt('fremdwaehrung');
     const tag = istTag(e.bezahlt_am) ? e.bezahlt_am : null;
     const cent = Steuerkern.euroZuCent(typeof e.betrag === 'number' ? e.betrag : Number(e.betrag));
     if (!tag || !Number.isSafeInteger(cent) || cent <= 0) return abgelehnt('daten_unvollstaendig');
-    if (Steuerkern.statusAm(profil, tag).status !== 'regel') return abgelehnt('status_nicht_regel');
+    const stTag = Steuerkern.statusAm(profil, tag).status;
+    if (stTag !== 'regel' && !(stTag === 'ku' && optionen.regeln.plattform_erstattung === true)) return abgelehnt('status_nicht_regel'); // K10: Kleinunternehmer mit der Option
     // Sechste Korrekturrunde N-F, siebte N-K: Die Zuordnung ersetzt die bisherige, steuerwirksame Einstufung; sie fällt in deren Wirkzeiträumen weg (welche das sind, bestimmt der Steuerteil über
     // Rechnungsdatum, Leistung und Zahlungen, nicht das Feld datum; auch bei datum = Rückzahltag kann sie z. B. in einem früheren Quartal wirken). Ist einer festgeschrieben, nicht still ändern:
     // 409 GESPERRT (Lesefehler: 503). UNBEKANNT hat keine Wirkung und braucht keine Prüfung. Überschneidet sich ein Wirkzeitraum mit dem der Rückzahlung, sperrt korrekturBauen ohnehin (kein falsches 409).
@@ -94,12 +99,13 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     const r = await korrekturBauen({
       fs, uid, profil, docId: body.erstattung_id, tag, cent, art, bezugRef: typeof o.plattform_ref === 'string' ? o.plattform_ref : null,
       orig: { id: body.ursprung_id, daten: o }, erst: { betrag: e.betrag, quelle: e.quelle, createdAt: e.createdAt, buchungstext: e.buchungstext, name: e.name, absender: e.absender },
-      felder: kodiereFelder(e), zeit, basis,
+      felder: kodiereFelder(e), zeit, basis, optionen, fremdErst,
     });
     if (r.grund) return r.grund === 'lesefehler' ? fehlerAntwort(503, 'LESEFEHLER', cors) : abgelehnt(r.grund);
-    const felder = { ...r.zusatz, steuer: r.steuer, schema_version: 2 };
-    const maske = [...Object.keys(felder), 'erstattung_grund']; // erstattung_grund ohne Wert: Feld wird gelöscht
+    const felder = { ...r.zusatz, steuer: r.steuer, schema_version: 2, ...(r.overrides ? { betrag: r.overrides.betrag, betrag_netto: r.overrides.betrag_netto, buchungstext: r.overrides.buchungstext } : {}) };
+    const maske = [...Object.keys(felder), 'erstattung_grund', ...r.entfernen]; // erstattung_grund (und bei Fremdwährung ust_unklar) ohne Wert: Feld wird gelöscht
     const write = schreibe.aendern(dokPfad(uid, body.erstattung_id), felder, maske, { updateTime: erst.updateTime });
+    if (r.overrides) { write.update.fields.betrag = { doubleValue: r.overrides.betrag }; write.update.fields.betrag_netto = { doubleValue: r.overrides.betrag_netto }; } // Beträge wie die Webhooks als doubleValue
     const audit = await auditSchreibvorgaenge(uid, docs.get(kopfPfad(uid)), {
       aktion: 'erstattung_zuordnen', ziel: body.anfrage_id,
       // Fünfte Korrekturrunde N-A: vorher_hash über den bisherigen Steuerteil (und Markierung), damit die alte Einstufung nachweisbar ist; Klartext nur Steuerfall und Belegart (keine Beträge)

@@ -32,32 +32,58 @@ function kernAlles(profil = PROFIL()) {
   return { ws, ausgeschlossen: ws.filter((w) => w.status && w.status !== 'berechnet') };
 }
 
-test('H1: 100 € (19 %) mit 50 + 50: der zweite Teil, den der Kern ausschließen würde, wird nicht als Korrekturbeleg geschrieben (ohne_bezug / kern_summe); der Kern schließt dann nichts aus', async () => {
+// Stufe 2b-II (W4, Kern -28, Option plattform_erstattung K9): Restbetragsregel. Die frühere Antwort dieser Tests (letzter Teil ohne_bezug / kern_summe, 2b-I) gilt nur noch ohne die Option
+// (kernNimmtKorrekturAn ohne optionen, siehe der Einheitentest unten). Mit dem Schalter erstattung_korrektur ist die Option an: alle Teile sind Korrekturbelege, die Summe ist das Original auf den Cent.
+const kernOpt = { regeln: { plattform_erstattung: true } };
+function summenMinderung(profil = PROFIL()) {
+  const belegeK = [...einn(), ...erst().filter((x) => x.d.steuer)].map((x) => K.belegFuerKern({ ...x.d, id: x.id }, profil, kernOpt).beleg);
+  const ws = K.alleWirkungen(belegeK, profil, kernOpt);
+  const m = ws.filter((w) => w.welt === 'ust' && w.rolle === 'minderung' && w.status === 'berechnet');
+  return { je: m.map((w) => [w.netto_cent, w.ust_cent]).sort((a, b) => a[0] - b[0] || a[1] - b[1]), netto: m.reduce((a, w) => a + w.netto_cent, 0), ust: m.reduce((a, w) => a + w.ust_cent, 0), kz183: ws.filter((w) => w.welt === 'euer' && w.kz === 183 && w.status === 'berechnet').reduce((a, w) => a + w.netto_cent, 0), ausgeschlossen: ws.filter((w) => w.status && w.status !== 'berechnet') };
+}
+
+test('H1/K9 (G13): 100 € (19 %) mit 50 + 50: beide Teile sind Korrekturbelege, Summe der Minderungen = Original (-84,03 / -15,97), Kz 183 100,00, nichts ausgeschlossen', async () => {
   zuruecksetzen(); config('stripe', { stripe_signing_secret: S(SS) }, '19'); bereit();
   await zahlung('pi_1', 100);
   await erstattung('re_1', 'pi_1', 50, 12); await erstattung('re_2', 'pi_1', 50, 13);
-  assert.deepEqual(stati(), ['re_1:zugeordnet', 're_2:ohne_bezug/kern_summe']);
-  assert.equal(erst()[1].d.steuer, undefined);
-  assert.equal(kernAlles().ausgeschlossen.length, 0, 'keine ausgeschlossene Korrektur im Kern');
+  assert.deepEqual(stati(), ['re_1:zugeordnet', 're_2:zugeordnet']);
+  const m = summenMinderung();
+  assert.deepEqual([m.netto, m.ust, m.kz183], [-8403, -1597, 10000]);
+  assert.equal(m.ausgeschlossen.length, 0, 'keine ausgeschlossene Korrektur im Kern');
+  assert.deepEqual(m.je, [[-4202, -798], [-4201, -799]], 'der zweite Teil nimmt den Rest (Wirkung des Kerns, nicht das gespeicherte steuer)');
 });
 
-test('H1: 33,33 + 33,33 + 33,34 auf 100 (19 %): die ersten zwei Korrekturbelege, der dritte markiert; 3,33 + 3,33 + 3,34 auf 10 ebenso', async () => {
+test('H1/K9 (G14): 33,33 + 33,33 + 33,34 auf 100 (19 %): alle drei Korrekturbelege (-28,01 / -5,32 zweimal, dann -28,01 / -5,33), Summe = Original; 3,33 + 3,33 + 3,34 auf 10 ebenso', async () => {
   zuruecksetzen(); config('stripe', { stripe_signing_secret: S(SS) }, '19'); bereit();
   await zahlung('pi_1', 100);
   await erstattung('re_1', 'pi_1', 33.33, 12); await erstattung('re_2', 'pi_1', 33.33, 13); await erstattung('re_3', 'pi_1', 33.34, 14);
-  assert.deepEqual(stati(), ['re_1:zugeordnet', 're_2:zugeordnet', 're_3:ohne_bezug/kern_summe']);
-  assert.equal(kernAlles().ausgeschlossen.length, 0);
+  assert.deepEqual(stati(), ['re_1:zugeordnet', 're_2:zugeordnet', 're_3:zugeordnet']);
+  const m = summenMinderung();
+  assert.deepEqual(m.je, [[-2801, -533], [-2801, -532], [-2801, -532]], 'zwei Teile -28,01 / -5,32, der letzte -28,01 / -5,33 (sortiert)');
+  assert.deepEqual([m.netto, m.ust, m.kz183, m.ausgeschlossen.length], [-8403, -1597, 10000, 0]);
   zuruecksetzen(); config('stripe', { stripe_signing_secret: S(SS) }, '19'); bereit();
   await zahlung('pi_2', 10);
   await erstattung('re_4', 'pi_2', 3.33, 12); await erstattung('re_5', 'pi_2', 3.33, 13); await erstattung('re_6', 'pi_2', 3.34, 14);
-  assert.deepEqual(stati(), ['re_4:zugeordnet', 're_5:zugeordnet', 're_6:ohne_bezug/kern_summe']);
+  assert.deepEqual(stati(), ['re_4:zugeordnet', 're_5:zugeordnet', 're_6:zugeordnet']);
+  const m2 = summenMinderung();
+  assert.equal(m2.netto + m2.ust, -1000 + 0 + (m2.kz183 - 1000), 'Brutto-Summe der Minderungen = Original');
+  assert.equal(m2.ausgeschlossen.length, 0);
 });
 
-test('H1: 7-%-Fall (1,00 € mit 0,33 + 0,33 + 0,34) ebenso; glatte Fälle (119 mit 59,50 + 59,50, 107 mit 53,50 + 53,50) bleiben Korrekturbelege', async () => {
+test('H1/K9 (G16): 60 + 50 auf 100: der zweite Teil übersteigt das Ursprungsentgelt und bleibt ohne Bezug (ueber_ursprungsentgelt), auch mit der Option', async () => {
+  zuruecksetzen(); config('stripe', { stripe_signing_secret: S(SS) }, '19'); bereit();
+  await zahlung('pi_1', 100);
+  await erstattung('re_1', 'pi_1', 60, 12); await erstattung('re_2', 'pi_1', 50, 13);
+  assert.deepEqual(stati(), ['re_1:zugeordnet', 're_2:ohne_bezug/ueber_ursprungsentgelt']);
+  assert.equal(summenMinderung().ausgeschlossen.length, 0);
+});
+
+test('H1/K9 (G15): 7-%-Fall (1,00 € mit 0,33 + 0,33 + 0,34): alle drei Korrekturbelege (-0,31 / -0,02 zweimal, dann -0,31 / -0,03); glatte Fälle (119 mit 59,50 + 59,50, 107 mit 53,50 + 53,50) bleiben Korrekturbelege', async () => {
   zuruecksetzen(); config('stripe', { stripe_signing_secret: S(SS) }, '7'); bereit();
   await zahlung('pi_1', 1);
   await erstattung('re_1', 'pi_1', 0.33, 12); await erstattung('re_2', 'pi_1', 0.33, 13); await erstattung('re_3', 'pi_1', 0.34, 14);
-  assert.deepEqual(stati(), ['re_1:zugeordnet', 're_2:zugeordnet', 're_3:ohne_bezug/kern_summe']);
+  assert.deepEqual(stati(), ['re_1:zugeordnet', 're_2:zugeordnet', 're_3:zugeordnet']);
+  assert.deepEqual(summenMinderung().je, [[-31, -3], [-31, -2], [-31, -2]], 'zwei Teile -0,31 / -0,02, der letzte -0,31 / -0,03 (sortiert)');
   zuruecksetzen(); config('stripe', { stripe_signing_secret: S(SS) }, '19'); bereit();
   await zahlung('pi_2', 119); await erstattung('re_4', 'pi_2', 59.5, 12); await erstattung('re_5', 'pi_2', 59.5, 13);
   assert.deepEqual(stati(), ['re_4:zugeordnet', 're_5:zugeordnet']);
@@ -75,7 +101,11 @@ test('H1: kernNimmtKorrekturAn arbeitet mit dem echten Kern (Einheit): einzelne 
   };
   const e1 = bau('e1', 50, '2026-05-12'), e2 = bau('e2', 50, '2026-05-13');
   assert.equal(kernNimmtKorrekturAn({ profil: PROFIL(), origId: 'o1', origDaten: orig, fruehere: [], docId: 'e1', steuer: e1.steuer }), true);
-  assert.equal(kernNimmtKorrekturAn({ profil: PROFIL(), origId: 'o1', origDaten: orig, fruehere: [{ id: 'e1', daten: { ...e1.leg, schema_version: 2, steuer: e1.steuer } }], docId: 'e2', steuer: e2.steuer }), false);
+  const fruehere = [{ id: 'e1', daten: { ...e1.leg, schema_version: 2, steuer: e1.steuer } }];
+  assert.equal(kernNimmtKorrekturAn({ profil: PROFIL(), origId: 'o1', origDaten: orig, fruehere, docId: 'e2', steuer: e2.steuer }), false, 'ohne Optionen (Kern -26 Verhalten) schließt der Kern den Rest aus');
+  // Stufe 2b-II (K9): mit der Kern-Option plattform_erstattung nimmt der letzte Teil den Rest, der Kern schließt nichts aus
+  assert.equal(kernNimmtKorrekturAn({ profil: PROFIL(), origId: 'o1', origDaten: orig, fruehere: [], docId: 'e1', steuer: e1.steuer, optionen: { regeln: { plattform_erstattung: true } } }), true);
+  assert.equal(kernNimmtKorrekturAn({ profil: PROFIL(), origId: 'o1', origDaten: orig, fruehere, docId: 'e2', steuer: e2.steuer, optionen: { regeln: { plattform_erstattung: true } } }), true);
 });
 
 test('M1: Kleinunternehmer mit Erstattung in Fremdwährung: ust_unklar an der Erstattung, der Kern rechnet sie nicht mehr als Euro-Abfluss (Kz 183), nur mit Schalter fremdwaehrung_sperre', async () => {

@@ -42,7 +42,7 @@ import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATU
 import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
 import { kodiereWert as kodiereFirestoreWert, kodiereFelder as kodiereFirestoreFelder, erzeugeSchicht as featuresSchicht, schreibe, zeitstempel } from './regel/firestore.js';
-import { fremdInfoVormerken, fremdPlattformVormerken, fremdFeldBauen, stripeBalanceTransaktionLaden, shopifyPresentment, istManagedMarkets } from './regel/fremd-feld.js'; // Stufe 2b-II W2: Feld fremd an Einnahmen in Fremdwährung
+import { fremdInfoVormerken, fremdPlattformVormerken, fremdAbflussVormerken, abflussAngaben, fremdFeldBauen, stripeBalanceTransaktionLaden, shopifyPresentment, istManagedMarkets } from './regel/fremd-feld.js'; // Stufe 2b-II W2: Feld fremd an Einnahmen in Fremdwährung
 import { kursNachtragFuerKonto, kursNachtragLauf, kursOffenMerken, fremdwaehrungOptionen } from './regel/kurs-nachtrag.js'; // Stufe 2b-II W3: Kursnachtrag
 import { SIGFEHLER_HEADER, konfigAusEnv as integrationKonfigAusEnv, zaehleSignaturfehler, zaehleBeleg, leseBelegZaehler, werteAusFields as ueberwachungWerteAusFields, ueberwachungZustand } from './regel/integr-fundament.js'; // Integrationen Stufe 2a
 import { REGEL_SAMMLUNGEN, REGEL_UNTERSAMMLUNGEN, untersammlungenLoeschen, untersammlungenExport, untersammlungLesen, profilRestLoeschen } from './regel/archiv.js';
@@ -7984,10 +7984,14 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
   // Stufe 2b-I S3 (Schalter erstattung_korrektur, fehlt = aus): Erstattung/Rückbuchung als Korrekturbeleg mit Bezug auf das Original, im selben PATCH wie die Altfelder.
   // Ohne Schalter oder ohne belegData.erstattungInfo null: dann ändert sich nichts. Wirft nie (Webhooks lehnen nie ab).
   let erstV2 = null;
+  let erKursOffen = false; // Stufe 2b-II W4: Erstattung in Fremdwährung wartet auf den Kurs ihres Originals
   if (belegData.erstattungInfo) {
     const er = await erstattungKorrekturFelder({ uid: userId, token: adminToken, fetchFn: (...a) => fetch(...a), belegData, felder: metadata.fields, docId, zeit: metadata.fields.createdAt.timestampValue });
     if (er) {
+      if (er.grund === 'kurs_offen') erKursOffen = true;
       Object.assign(metadata.fields, er.fields);
+      for (const k of (Array.isArray(er.entfernen) ? er.entfernen : [])) delete metadata.fields[k]; // Stufe 2b-II W4: bei zugeordneter Fremdwährungs-Erstattung entfällt ust_unklar
+      if (typeof er.betrag === 'number') belegData.betrag = er.betrag; // Altfeld betrag = Abfluss in Euro (Y 2.3), auch für die Tagesbewegung
       if (Array.isArray(er.nach_festschreibung) && er.nach_festschreibung.length) erstV2 = { nach_festschreibung: er.nach_festschreibung };
     }
   }
@@ -8027,6 +8031,7 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
   const v2Erg = erstV2 || v2; // Stufe 2b-I: die Erstattung als Korrekturbeleg ersetzt den Kern-Schreibweg des Belegs
   await nachFestschreibungMarkieren(env, userId, v2Erg, adminToken); // ABSCHLUSS-FIX M2
   // Stufe 2b-II W3: Konto für den Tageslauf vormerken und den Kurs sofort nachtragen, wenn der Monat in der Tabelle steht (Fehler ändern am gespeicherten Beleg nichts)
+  if (erKursOffen) await kursOffenMerken(env.PROFIL_KV, userId);
   if (fremdFeld) {
     await kursOffenMerken(env.PROFIL_KV, userId);
     try { await kursNachtragFuerKonto({ uid: userId, deps: kursNachtragDeps(env, adminToken), nurId: docId }); } catch (e) { console.warn('kurs_nachtrag_sofort_fehler ' + String(e && e.name || 'Error').slice(0, 40)); }
@@ -9278,7 +9283,15 @@ async function handleStripeWebhook(request, url, env, cors) {
       }));
     }
     // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
-    if (belegData.typ === 'rechnung_eingehend') fremdwaehrungAnwenden(belegData, event.data?.object?.currency, firestoreValue(fields.mwst_setting));
+    if (belegData.typ === 'rechnung_eingehend') {
+      fremdwaehrungAnwenden(belegData, event.data?.object?.currency, firestoreValue(fields.mwst_setting));
+      // Stufe 2b-II W4: tatsächlich abgeflossener Euro-Betrag der Erstattung aus der balance_transaction (nur mit API-Schlüssel des Nutzers und eingeschaltetem Schalter)
+      const ro = event.data?.object || {};
+      if (belegData.fremdInfo && event.type === 'refund.created' && typeof ro.balance_transaction === 'string' && await fremdwaehrungOptionen({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) {
+        const schluessel = await gespeichertesGeheimnis(fields, 'api_key', env);
+        if (schluessel) fremdAbflussVormerken(belegData, 'stripe', { balance_transaction: await stripeBalanceTransaktionLaden({ balanceId: ro.balance_transaction, schluessel, fetchFn: (...a) => fetch(...a) }) });
+      }
+    }
     if (belegData.typ === 'rechnung_ausgehend') {
       let kategorie = (plattformAn && !gescheitertId) ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(fields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
       if (fremdwaehrungAnwenden(belegData, event.data?.object?.currency, firestoreValue(fields.mwst_setting))) {
@@ -9437,8 +9450,8 @@ async function mollieErstattungenBuchen(userId, payment, apiKey, env, adminToken
   };
   const posten = [];
   try {
-    if (hatErstattung) for (const r of await hole('refunds')) if (r.status === 'refunded') posten.push({ id: r.id, art: 'Rückerstattung', waehrung: r.amount?.currency, betrag: wert(r.amount), datum: r.createdAt, text: r.description });
-    if (hatRueckbuchung) for (const c of await hole('chargebacks')) if (!c.reversedAt) posten.push({ id: c.id, art: 'Rückbuchung', waehrung: c.amount?.currency, betrag: wert(c.amount), datum: c.createdAt, text: c.reason?.description });
+    if (hatErstattung) for (const r of await hole('refunds')) if (r.status === 'refunded') posten.push({ id: r.id, art: 'Rückerstattung', waehrung: r.amount?.currency, betrag: wert(r.amount), datum: r.createdAt, text: r.description, abfluss: abflussAngaben('mollie', { refund: r }) });
+    if (hatRueckbuchung) for (const c of await hole('chargebacks')) if (!c.reversedAt) posten.push({ id: c.id, art: 'Rückbuchung', waehrung: c.amount?.currency, betrag: wert(c.amount), datum: c.createdAt, text: c.reason?.description, abfluss: abflussAngaben('mollie', { refund: c }) });
   } catch (e) {
     // Nicht kritisch für die Zahlung selbst — beim nächsten Webhook-Aufruf erneut versucht.
     console.warn('Mollie-Webhook: Erstattungen abrufen fehlgeschlagen:', e.message, 'paymentId=', payment.id);
@@ -9473,6 +9486,7 @@ async function mollieErstattungenBuchen(userId, payment, apiKey, env, adminToken
         waehrung: payment.amount?.currency || null, leistungHerkunft: 'erstattungsdatum', ohneSteuer: true });
     }
     fremdwaehrungAnwenden(erstBeleg, p.waehrung, null); // Fremdwährung (Stufe 1): nur Hinweis, Erstattungen tragen keinen Satz
+    if (erstBeleg.fremdInfo && p.abfluss) erstBeleg.fremdInfo.abfluss_euro_cent = p.abfluss; // Stufe 2b-II W4: Abfluss in Euro laut settlementAmount der Erstattung
     await writeBelegAsAdmin(userId, erstBeleg, env, adminToken);
     await markAsProcessed(userId, p.id, adminToken);
     await incrementWebhookBelegCount(userId, env);
@@ -10428,6 +10442,7 @@ async function handlePaypalWebhook(request, url, env, cors) {
       belegData.name = belegData.name.replace(/^PayPal(-Zahlung|:)/, 'PayPal-Rückerstattung');
       belegData.buchungstext = `PayPal-Rückerstattung${belegData.absender && belegData.absender !== 'PayPal-Kunde' ? ` an ${belegData.absender}` : ''}`;
       fremdwaehrungAnwenden(belegData, event.resource?.amount?.currency_code, null); // Fremdwährung (Stufe 1): nur Hinweis
+      fremdAbflussVormerken(belegData, 'paypal', { resource: event.resource }); // Stufe 2b-II W4: Abfluss in Euro (seller_payable_breakdown), nachgebaut
     } else {
       // ── MwSt-Setting + Sachkonto — identisches Muster wie bei den anderen Plattformen ────────
       let kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(configFields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)

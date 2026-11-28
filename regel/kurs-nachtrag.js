@@ -15,6 +15,7 @@ import { istObjekt, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv
 import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
 import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
 import { kategorieFuerSatz } from './fremd-feld.js';
+import { kursOffeneErstattungenBauen } from './erstattung-korrektur.js';
 import { ustKursPfad } from './ust-kurse.js';
 
 export const KURSOFFEN_PRAEFIX = 'kursoffen:v1:';
@@ -202,7 +203,10 @@ export async function kursNachtragFuerKonto({ uid, deps, nurId = null, mitEndgue
         }
         if (neuV2 && istObjekt(neuV2.steuer)) { felder.steuer = neuV2.steuer; felder.schema_version = 2; maske.push('steuer', 'schema_version'); } else maske.push('steuer', 'schema_version');
       }
-      writes.push(schreibe.aendern(k.pfad, felder, [...new Set(maske)], { updateTime: k.updateTime }));
+      const w = schreibe.aendern(k.pfad, felder, [...new Set(maske)], { updateTime: k.updateTime });
+      w.update.fields.betrag = { doubleValue: felder.betrag }; // Beträge wie die Webhooks als doubleValue (auch bei ganzen Euro)
+      w.update.fields.betrag_netto = { doubleValue: felder.betrag_netto };
+      writes.push(w);
       belege.push({ id, alt: dok.fremd.status, neu: 'endgueltig', monat: v.km.monat });
       ergebnis.geschrieben++;
       if (writes.length >= 20) break;
@@ -216,6 +220,12 @@ export async function kursNachtragFuerKonto({ uid, deps, nurId = null, mitEndgue
       await fs.commit([...writes, ...audit.writes]);
     }
     if (klaer.length) await fs.commit(klaer.slice(0, 20));
+    // Erstattungen, die auf den Kurs ihres Originals gewartet haben (Grund kurs_offen), jetzt als Korrekturbeleg bauen (W4 a)
+    if (!nurId && optionen.regeln.plattform_erstattung === true) {
+      const eb = await kursOffeneErstattungenBauen({ fs, uid, profil, optionen, zeit: deps.jetzt || new Date().toISOString() });
+      ergebnis.erstattungen = eb.gebaut;
+      ergebnis.offen += eb.offen;
+    }
     return ergebnis;
   } catch (e) {
     try { console.warn('kurs_nachtrag_fehler ' + JSON.stringify({ art: String(e && e.name || 'Error').slice(0, 40), klasse: e && e.klasse ? String(e.klasse).slice(0, 40) : null })); } catch { /* nichts */ }

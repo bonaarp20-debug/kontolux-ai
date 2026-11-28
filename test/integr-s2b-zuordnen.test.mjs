@@ -84,18 +84,20 @@ test('Falsches Original: andere Plattform, gelöscht, Erstattung als Original, O
   }
 });
 
-test('Summe zu hoch: brutto über dem Ursprungsentgelt und die Kern-Summe (frühere Teile) werden abgelehnt (ueber_ursprungsentgelt, kern_summe)', async () => {
+test('Summe zu hoch: brutto über dem Ursprungsentgelt wird abgelehnt (ueber_ursprungsentgelt); 50 + 50 auf 100 gehen seit der Restbetragsregel (Stufe 2b-II, K9), ein dritter Teil nicht', async () => {
   let u = umgebung({ o1: ORIG(), e1: ERST({ betrag: 150 }) });
   let r = await u.rufe('e1', 'o1');
   assert.equal(grund(r), 'ueber_ursprungsentgelt');
-  // 100 € (19 %): 50 zugeordnet, die zweiten 50 schließt der Kern wegen der Netto-Rundung aus (H1): nicht als Korrekturbeleg schreiben
-  u = umgebung({ o1: ORIG({ betrag: 100, betrag_netto: 84.03 }), e1: ERST({ betrag: 50 }), e2: ERST({ betrag: 50, plattform_ref: 'stripe:re_2' }) });
+  // 100 € (19 %): 50 und 50 sind Korrekturbelege (der zweite nimmt den Rest), ein weiterer Cent nicht mehr
+  u = umgebung({ o1: ORIG({ betrag: 100, betrag_netto: 84.03 }), e1: ERST({ betrag: 50 }), e2: ERST({ betrag: 50, plattform_ref: 'stripe:re_2' }), e3: ERST({ betrag: 0.01, plattform_ref: 'stripe:re_3' }) });
   r = await u.rufe('e1', 'o1');
   assert.equal(r.json.code, 'zugeordnet', JSON.stringify(r.json));
   r = await u.rufe('e2', 'o1');
+  assert.equal(r.json.code, 'zugeordnet', JSON.stringify(r.json));
+  r = await u.rufe('e3', 'o1');
   assert.equal(r.status, 409);
-  assert.equal(grund(r), 'kern_summe');
-  assert.equal(u.fs.lies(P('e2')).steuer, undefined);
+  assert.equal(grund(r), 'ueber_ursprungsentgelt');
+  assert.equal(u.fs.lies(P('e3')).steuer, undefined);
 });
 
 test('Fremdes Konto: ein Beleg, der nur unter einer anderen UID liegt, wird nicht gefunden (404), nichts geschrieben', async () => {
@@ -138,8 +140,21 @@ test('Zeitraum der Rückzahlung festgeschrieben: 409 GESPERRT (grund zeitraum_fe
   assert.equal(fehlerCode(await u2.rufe('e1', 'o1')), 'PROFIL_NICHT_BESTAETIGT');
 });
 
-test('Kleinunternehmer-Status am Tag: ZUORDNUNG_ABGELEHNT status_nicht_regel (2b-II)', async () => {
+test('Kleinunternehmer (Stufe 2b-II, K10): Original und Rückzahlung im Status ku wird ein Korrekturbeleg A_KU (Kz 183, kein USt-Teil); Statuswechsel zwischen Verkauf und Rückzahlung bleibt status_nicht_regel', async () => {
   const ku = { ...PROFIL, status_verlauf: [{ gueltig_ab: '2020-01-01', status: 'ku', grund: 'beginn' }] };
-  const { rufe } = umgebung({ o1: ORIG({ mwst_satz: 'keine' }), e1: ERST() }, { profil: ku });
-  assert.equal(grund(await rufe('e1', 'o1')), 'status_nicht_regel');
+  const { fs, rufe } = umgebung({ o1: ORIG({ mwst_satz: 'keine', kategorie: 'Einnahmen steuerfrei', betrag_netto: 119 }), e1: ERST() }, { profil: ku });
+  const r = await rufe('e1', 'o1');
+  assert.equal(r.json.code, 'zugeordnet', JSON.stringify(r.json));
+  const e = fs.lies(P('e1'));
+  assert.equal(e.steuer.steuerfall, 'A_KU');
+  assert.deepEqual(e.steuer.rueckzahlung, { datum: '2026-05-12', betrag_cent: 5950 });
+  assert.equal(steuerGueltig(e, 'e1', ku).gueltig, true);
+  // Verkauf als Regelbesteuerter (März), Rückzahlung als Kleinunternehmer (Mai): kein Korrekturbeleg
+  const wechsel = { ...PROFIL, status_verlauf: [{ gueltig_ab: '2020-01-01', status: 'regel' }, { gueltig_ab: '2026-04-01', status: 'ku' }] };
+  const u = umgebung({ o1: ORIG(), e1: ERST() }, { profil: wechsel });
+  assert.equal(grund(await u.rufe('e1', 'o1')), 'status_nicht_regel');
+  // Verkauf als Kleinunternehmer, Rückzahlung als Regelbesteuerter: ebenso
+  const w2 = { ...PROFIL, status_verlauf: [{ gueltig_ab: '2020-01-01', status: 'ku' }, { gueltig_ab: '2026-04-01', status: 'regel' }] };
+  const v = umgebung({ o1: ORIG({ mwst_satz: 'keine', kategorie: 'Einnahmen steuerfrei' }), e1: ERST() }, { profil: w2 });
+  assert.equal(grund(await v.rufe('e1', 'o1')), 'status_nicht_regel');
 });

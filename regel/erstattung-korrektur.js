@@ -24,10 +24,10 @@
 // 3. Abfrage plattform_ref == bezugRef (Stripe, PayPal, Ablefy, Digistore24, CopeCart). Mehr als ein Treffer = mehrdeutig, nichts geraten.
 // plattform_ref ist nicht signiert (Entscheidung E8): ein Client kann das Feld nur an eigenen Belegen setzen, die Prüfungen begrenzen den Schaden auf das eigene Konto.
 import * as Steuerkern from '../steuerkern/index.js';
-import { erzeugeSchicht, kodiereFelder, dekodiereFelder } from './firestore.js';
+import { erzeugeSchicht, kodiereFelder, dekodiereFelder, schreibe } from './firestore.js';
 import { legacyHash, steuerGueltig } from './drift.js';
 import {
-  istObjekt, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, listeAlle,
+  istObjekt, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, listeAlle, kernOptionenFuerKontoLaden,
   FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG_SPERRE, FEATURES_AGB_ERSTATTUNG,
 } from './gemeinsam.js';
 import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
@@ -162,83 +162,189 @@ async function fruehereErstattungen(fs, uid, origId, selbstId) {
 export const HINWEIS_RUECKBUCHUNG = 'Streit offen: bitte nach Abschluss prüfen.';
 
 // Korrekturrunde H1: Prüft den neuen Korrekturbeleg so, wie der Kern es tut (Steuerkern.alleWirkungen über Original, frühere Korrekturbelege und den neuen Beleg).
-// Der Kern begrenzt das NETTO aller Korrekturen exakt auf das Netto des Originals und rundet jede Erstattung einzeln aus ihrem Brutto; bei Teilerstattungen bis zur
-// vollen Summe (50 + 50 auf 100, 33,33 + 33,33 + 33,34) schließt er den letzten Teil aus (korrektur_summe_ueber_original), dann fehlen Minderung und Kz 183. In dem Fall
-// schreibt der Worker KEINEN Korrekturbeleg, sondern markiert 'ohne_bezug' (Grund 'kern_summe'). Saubere Lösung (Restbetragsregel im Kern) ist für 2b-II vorgesehen.
-export function kernNimmtKorrekturAn({ profil, origId, origDaten, fruehere, docId, steuer }) {
+// Ohne die Kern-Option plattform_erstattung begrenzt der Kern das NETTO aller Korrekturen exakt auf das Netto des Originals und rundet jede Erstattung einzeln aus ihrem Brutto; bei
+// Teilerstattungen bis zur vollen Summe (50 + 50 auf 100, 33,33 + 33,33 + 33,34) schließt er den letzten Teil aus (korrektur_summe_ueber_original), dann fehlen Minderung und Kz 183.
+// In dem Fall schreibt der Worker KEINEN Korrekturbeleg, sondern markiert 'ohne_bezug' (Grund 'kern_summe').
+// Stufe 2b-II (W4, AL M1): mit den Kern-Optionen des Kontos (optionen, vorher {}): plattform_erstattung (K9 Restbetragsregel: der letzte Teil nimmt den Rest, die Summe der Minderungen ist
+// das Original auf den Cent; K10 Kleinunternehmer-Erstattung) und fremdwaehrung (K8: EÜR mit dem tatsächlichen Abfluss). Kleinunternehmer-Korrekturen (Steuerfall A_KU) haben keine
+// USt-Minderung: angenommen werden sie, wenn Kz 183 berechnet ist; die Vermerke ku_umsatz_minderung und ku_umsatz_ueberhang (Status 'information') sind erlaubt, alles andere nicht.
+const KU_VERMERKE = Object.freeze(['ku_umsatz_minderung', 'ku_umsatz_ueberhang']);
+export function kernNimmtKorrekturAn({ profil, origId, origDaten, fruehere, docId, steuer, optionen = {} }) {
   try {
-    const belege = [Steuerkern.belegFuerKern({ ...origDaten, id: origId }, profil).beleg];
-    for (const f of fruehere) if (f.daten.schema_version === 2 && istObjekt(f.daten.steuer)) belege.push(Steuerkern.belegFuerKern({ ...f.daten, id: f.id }, profil).beleg);
+    const opt = istObjekt(optionen) ? optionen : {};
+    const belege = [Steuerkern.belegFuerKern({ ...origDaten, id: origId }, profil, opt).beleg];
+    for (const f of fruehere) if (f.daten.schema_version === 2 && istObjekt(f.daten.steuer)) belege.push(Steuerkern.belegFuerKern({ ...f.daten, id: f.id }, profil, opt).beleg);
     belege.push({ schema_version: 2, id: docId, steuer });
     if (belege.some((b) => !b)) return false;
     const ids = new Set(belege.slice(1).map((b) => b.id));
-    const ws = Steuerkern.alleWirkungen(belege, profil, {});
+    const ws = Steuerkern.alleWirkungen(belege, profil, opt);
     const eigene = ws.filter((w) => w.beleg_id === docId);
-    if (ws.some((w) => ids.has(w.beleg_id) && w.status && w.status !== 'berechnet')) return false;
-    return eigene.some((w) => w.welt === 'ust' && w.rolle === 'minderung' && w.status === 'berechnet') && eigene.some((w) => w.welt === 'euer' && w.kz === 183 && w.status === 'berechnet');
+    const ku = (b) => istObjekt(b) && istObjekt(b.steuer) && b.steuer.steuerfall === 'A_KU';
+    const zugelassen = (w) => !w.status || w.status === 'berechnet' || (w.status === 'information' && KU_VERMERKE.includes(w.rolle) && ku(belege.find((b) => b.id === w.beleg_id)));
+    if (ws.some((w) => ids.has(w.beleg_id) && !zugelassen(w))) return false;
+    const euerKz183 = eigene.some((w) => w.welt === 'euer' && w.kz === 183 && w.status === 'berechnet');
+    if (steuer && steuer.steuerfall === 'A_KU') return euerKz183 && !eigene.some((w) => w.welt === 'ust' && w.status === 'berechnet');
+    return eigene.some((w) => w.welt === 'ust' && w.rolle === 'minderung' && w.status === 'berechnet') && euerKz183;
   } catch { return false; }
 }
 
-// Gemeinsamer Kern von S3 und der Nutzeraktion erstattung_zuordnen: baut den Korrekturbeleg zu einem festen Original.
-// in: { fs, uid, profil, docId, tag, cent, art, bezugRef, orig {id, daten}, erst (Altfelder der Erstattung), felder (REST-Felder der Erstattung, mit datum) , zeit, basis }
-// Ergebnis { grund } oder { zusatz, steuer }. Alle Prüfungen ab "Original bezahlt" stehen hier an einer Stelle.
-export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, bezugRef, orig, erst, felder, zeit, basis }) {
+// ---------------------------------------------------------------------------------------------
+// Stufe 2b-II (W4): Erstattungen in Fremdwährung (Datenvertrag Y 2.3)
+// ---------------------------------------------------------------------------------------------
+// Erstattung in Fremdwährung: { waehrung, betrag_cent (1/100 der Währungseinheit), abfluss_cent (tatsächlich abgeflossener Euro-Betrag laut Plattform) | null }.
+// Quelle: belegData.fremdInfo (Webhook, von fremdwaehrungAnwenden vorgemerkt, abfluss_euro_cent von der Plattform) oder das Feld fremd am Beleg (Zuordnung, Nachbau).
+const istCentPos = (x) => Number.isSafeInteger(x) && x > 0;
+export function fremdErstattungAus(q) {
+  if (!istObjekt(q) || !/^[A-Z]{3}$/.test(String(q.waehrung)) || q.waehrung === 'EUR' || !istCentPos(q.betrag_cent)) return null;
+  const abfluss = istObjekt(q.plattform) && istCentPos(q.plattform.euro_brutto_cent) ? q.plattform.euro_brutto_cent : (istCentPos(q.abfluss_euro_cent) ? q.abfluss_euro_cent : null);
+  return { waehrung: q.waehrung, betrag_cent: q.betrag_cent, abfluss_cent: abfluss };
+}
+// Feld fremd an der Erstattung: Betrag in der Währung, Kursregel 'ursprungskurs' (Kurs des Verkaufs, J3 10 b), Abfluss als plattform.euro_brutto_cent. Kein kurs_quelle: der Kern
+// prüft Erstattungen nicht wie Einnahmen (K5), er liest nur das Feld fremd am Original (K8).
+export function fremdFeldErstattung(fe, orig = null, rz = null) {
+  const o = orig && istObjekt(orig.fremd) ? orig.fremd : null;
+  return {
+    version: 1, waehrung: fe.waehrung, betrag_cent: fe.betrag_cent, art: 'brutto', kurs: o && typeof o.kurs === 'string' ? o.kurs : null, kurs_regel: 'ursprungskurs',
+    ...(o && typeof o.kurs_monat === 'string' ? { kurs_monat: o.kurs_monat } : {}), ...(rz ? { euro_cent: rz.betrag_cent } : {}),
+    ...(istCentPos(fe.abfluss_cent) ? { plattform: { euro_brutto_cent: fe.abfluss_cent } } : {}),
+  };
+}
+const betragText = (cent) => (cent / 100).toFixed(2).replace('.', ',');
+// Buchungstext der Erstattung nach der Zuordnung: ohne die Fremdwährungs-Hinweise (sonst hielte jeder die Erstattung weiter für nicht umgerechnet), mit der Rechnung
+export function buchungstextErstattungFremd(text, fe, orig, betragCent, abflussCent, abflussGemeldet) {
+  const monat = orig && istObjekt(orig.fremd) && typeof orig.fremd.kurs_monat === 'string' ? orig.fremd.kurs_monat : null;
+  const teile = String(text || '').split(' · ').filter((t) => t !== '')
+    .filter((t) => !(t.startsWith('Fremdwährung:') && t.includes('nicht in Euro umgerechnet')))
+    .filter((t) => !(t.startsWith('Erstattung in ') && t.includes('nicht in Euro umgerechnet')));
+  teile.push(`Erstattung ${betragText(fe.betrag_cent)} ${fe.waehrung} zum Kurs des Verkaufs${monat ? ` (${monat})` : ''}: Minderung ${betragText(betragCent)} EUR, abgeflossen ${betragText(abflussCent)} EUR${abflussGemeldet ? '' : ' (Abfluss in Euro nicht gemeldet, mit dem Kurs des Verkaufs gerechnet)'}`);
+  return teile.join(' · ');
+}
+
+// Kern-Optionen des Kontos, wenn erstattung_korrektur für dieses Konto gilt (Schalter an, kern_max nicht aus, Zustimmung zur AGB-Fassung): { an: true, optionen } sonst { an: false }.
+// Dieselbe Entscheidung wie erstattungKorrekturAn, dazu die Optionen plattform_erstattung (K9 bis K11) und fremdwaehrung (K8) für den Kern (AL M1: bisher {}). Wirft nie.
+export async function kontoKern({ token, fetchFn, uid, fs: schicht = null }) {
+  try {
+    const fs = schicht || erzeugeSchicht({ token, fetchFn, budget: 4 });
+    const d = await fs.get(CONFIG_PFAD);
+    const config = configFuerKonto(configBereinigen(d ? d.daten : null), uid);
+    if (featureAktiv(config, FEATURE_ERSTATTUNG_KORREKTUR) !== true) return { an: false };
+    const optionen = await kernOptionenFuerKontoLaden(uid, config, { fs });
+    return optionen.regeln.plattform_erstattung === true ? { an: true, optionen } : { an: false };
+  } catch { return { an: false }; }
+}
+
+// Gemeinsamer Kern von S3, der Nutzeraktion erstattung_zuordnen und des Nachbaus nach dem Kursnachtrag: baut den Korrekturbeleg zu einem festen Original.
+// in: { fs, uid, profil, docId, tag, cent, art, bezugRef, orig {id, daten}, erst (Altfelder der Erstattung), felder (REST-Felder der Erstattung, mit datum) , zeit, basis,
+//       optionen (Kern-Optionen des Kontos), fremdErst (fremdErstattungAus, nur mit Option fremdwaehrung) }
+// Ergebnis { grund } oder { zusatz, steuer, overrides, entfernen }. Alle Prüfungen ab "Original bezahlt" stehen hier an einer Stelle.
+// Mit Option plattform_erstattung: Kleinunternehmer (Original und Rückzahlung im Status ku, Steuerfall A_KU, K10) statt Grund status_nicht_regel.
+// Mit Option fremdwaehrung und fremdErst: Erstattung in Fremdwährung gegen ein Original mit fremd.status 'endgueltig': Minderung = Ursprungsanteil (K8, der letzte Teil nimmt den Rest),
+// steuer.rueckzahlung.abfluss_cent = Abfluss laut Plattform (fehlt er: gleich dem Ursprungsanteil), Altfeld betrag = Abfluss (Y 2.3); overrides trägt die geänderten Altfelder.
+export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, bezugRef, orig, erst, felder, zeit, basis, optionen = {}, fremdErst = null }) {
   const od = orig.daten;
+  const opt = istObjekt(optionen) ? optionen : {};
+  const kuErlaubt = istObjekt(opt.regeln) && opt.regeln.plattform_erstattung === true;
   if (od.bezahlt !== true) return { grund: 'original_nicht_bezahlt' };
   const origTag = tagVon(od);
   if (!istTag(origTag) || origTag > tag) return { grund: 'original_nach_erstattung' };
+  const of = istObjekt(od.fremd) ? od.fremd : null;
+  if (fremdErst) {
+    // Erstattung in Fremdwährung: das Original muss mit demselben Kurs endgültig umgerechnet sein
+    if (!of) return { grund: 'fremdwaehrung' };
+    if (of.status === 'vorlaeufig_kurs_fehlt') return { grund: 'kurs_offen' };
+    if (!Steuerkern.fremdGueltig(of) || of.waehrung !== fremdErst.waehrung || of.kurs_quelle !== 'bmf_monat' || of.status !== 'endgueltig' || typeof of.kurs !== 'string' || eur(od.betrag) !== of.euro_cent) return { grund: 'original_satz_unklar' };
+  } else if (of && Steuerkern.fremdGueltig(of)) {
+    return { grund: 'fremdwaehrung' }; // Erstattung in Euro zu einem Verkauf in Fremdwährung: nicht gerechnet
+  }
   const satz = String(od.mwst_satz === undefined || od.mwst_satz === null ? '' : od.mwst_satz).trim();
-  if ((satz !== '19' && satz !== '7') || istFremdwaehrungstext(od.buchungstext)) return { grund: 'original_satz_unklar' };
+  const ku = satz === 'keine' && kuErlaubt;
+  if (!ku && ((satz !== '19' && satz !== '7') || istFremdwaehrungstext(od.buchungstext))) return { grund: 'original_satz_unklar' };
+  if (ku && istFremdwaehrungstext(od.buchungstext)) return { grund: 'original_satz_unklar' };
   // Korrekturrunde N1: mehrere Steuersätze der Plattform am Original (Shopify 19 und 7 %) oder abweichender Kern-Beleg: kein Satz geraten
   const ps = istObjekt(od.plattform_daten) && istObjekt(od.plattform_daten.plattform_steuer) ? od.plattform_daten.plattform_steuer.saetze : null;
   if (Array.isArray(ps) && new Set(ps).size > 1) return { grund: 'original_satz_unklar' };
   let kernOrig = null;
-  try { kernOrig = Steuerkern.belegFuerKern({ ...od, id: orig.id }, profil).beleg; } catch { kernOrig = null; }
+  try { kernOrig = Steuerkern.belegFuerKern({ ...od, id: orig.id }, profil, opt).beleg; } catch { kernOrig = null; }
   const ks = kernOrig && kernOrig.steuer;
-  if (!ks || !['A_INLAND_19', 'A_INLAND_7'].includes(ks.steuerfall) || (Array.isArray(ks.positionen) && new Set(ks.positionen.map((p) => p.satz_bp)).size > 1)
+  if (ku) {
+    if (!ks || ks.steuerfall !== 'A_KU') return { grund: 'original_satz_unklar' };
+  } else if (!ks || !['A_INLAND_19', 'A_INLAND_7'].includes(ks.steuerfall) || (Array.isArray(ks.positionen) && new Set(ks.positionen.map((p) => p.satz_bp)).size > 1)
     || (ks.steuerfall === 'A_INLAND_19') !== (satz === '19')) return { grund: 'original_satz_unklar' };
-  if (Steuerkern.statusAm(profil, origTag).status !== 'regel') return { grund: 'status_nicht_regel' };
+  // Status am Tag des Originals und am Tag der Rückzahlung: beide regel oder (mit Option) beide Kleinunternehmer; ein Wechsel dazwischen bleibt Klärung
+  const sollStatus = ku ? 'ku' : 'regel';
+  if (Steuerkern.statusAm(profil, origTag).status !== sollStatus || Steuerkern.statusAm(profil, tag).status !== sollStatus) return { grund: 'status_nicht_regel' };
   const origCent = eur(od.betrag);
   if (origCent === null || origCent <= 0) return { grund: 'original_satz_unklar' };
   const fruehere = await fruehereErstattungen(fs, uid, orig.id, docId);
-  let summe = 0;
-  for (const f of fruehere) { const c = eur(f.daten.betrag); if (c !== null) summe += c; }
-  if (cent + summe > origCent) return { grund: 'ueber_ursprungsentgelt' };
+  let betragCent = cent;
+  let abflussGemeldet = false;
+  let abflussCent = null;
+  if (fremdErst) {
+    let fremdSumme = 0;
+    let euroSumme = 0;
+    for (const f of fruehere) {
+      const ff = istObjekt(f.daten.fremd) ? f.daten.fremd : null;
+      const rz = istObjekt(f.daten.steuer) && istObjekt(f.daten.steuer.rueckzahlung) ? f.daten.steuer.rueckzahlung : null;
+      if (!ff || ff.waehrung !== fremdErst.waehrung || !istCentPos(ff.betrag_cent) || !rz || !istCentPos(rz.betrag_cent)) return { grund: 'kern_summe' };
+      fremdSumme += ff.betrag_cent;
+      euroSumme += rz.betrag_cent;
+    }
+    if (fremdSumme + fremdErst.betrag_cent > of.betrag_cent) return { grund: 'ueber_ursprungsentgelt' };
+    betragCent = Steuerkern.fremdAnteilEuroCent(of.betrag_cent, origCent, fremdErst.betrag_cent, { fruehere_fremd_cent: fremdSumme, fruehere_euro_cent: euroSumme });
+    if (!istCentPos(betragCent) || betragCent + euroSumme > origCent) return { grund: 'kern_lehnt_ab' };
+    abflussGemeldet = istCentPos(fremdErst.abfluss_cent);
+    abflussCent = abflussGemeldet ? fremdErst.abfluss_cent : betragCent;
+  } else {
+    let summe = 0;
+    for (const f of fruehere) { const c = eur(f.daten.betrag); if (c !== null) summe += c; }
+    if (cent + summe > origCent) return { grund: 'ueber_ursprungsentgelt' };
+  }
 
   // Korrekturbeleg über den Kern (wie die Umstellung): Erstattung mit ursprung_id gegen das Original; Altfelder des Originals unverändert
   const erstDoc = {
-    id: docId, typ: 'rechnung_eingehend', betrag: erst.betrag, quelle: erst.quelle, mwst_satz: 'keine', erstattung: true, ursprung_id: orig.id, datum: tag,
+    id: docId, typ: 'rechnung_eingehend', betrag: fremdErst ? betragCent / 100 : erst.betrag, quelle: erst.quelle, mwst_satz: 'keine', erstattung: true, ursprung_id: orig.id, datum: tag,
     createdAt: erst.createdAt || zeit, bezahlt: true, bezahlt_am: tag, buchungstext: erst.buchungstext || '', name: erst.name || '', absender: erst.absender || '',
   };
-  const plan = Steuerkern.migrationsPlan([erstDoc, { ...od, id: orig.id }], profil, { kern_version: Steuerkern.KERN_VERSION });
+  const plan = Steuerkern.migrationsPlan([erstDoc, { ...od, id: orig.id }], profil, { kern_version: Steuerkern.KERN_VERSION, regeln: { plattform_erstattung: kuErlaubt } });
   const e = plan && plan.plan && plan.plan.eintraege ? plan.plan.eintraege[0] : null;
   const s = e && e.aktion === 'schreiben' && e.schreibe ? e.schreibe.steuer : null;
   if (!istObjekt(s) || s.beleg_art !== 'gutschrift_erteilt' || !istObjekt(s.bezug) || s.bezug.korrigiert_beleg_id !== orig.id
-    || !istObjekt(s.rueckzahlung) || s.rueckzahlung.betrag_cent !== cent || s.rueckzahlung.datum !== tag || !['A_INLAND_19', 'A_INLAND_7'].includes(s.steuerfall)) return { grund: 'kern_lehnt_ab' };
+    || !istObjekt(s.rueckzahlung) || s.rueckzahlung.betrag_cent !== betragCent || s.rueckzahlung.datum !== tag || !(ku ? ['A_KU'] : ['A_INLAND_19', 'A_INLAND_7']).includes(s.steuerfall)) return { grund: 'kern_lehnt_ab' };
 
-  const zusatz = { ...basis, erstattung_status: 'zugeordnet', ursprung_id: orig.id };
-  const felderOhneSteuer = { ...(istObjekt(felder) ? felder : {}), ...kodiereFelder(zusatz) };
+  const fremdFeld = fremdErst ? fremdFeldErstattung(fremdErst, od, s.rueckzahlung) : null;
+  const zusatz = { ...basis, erstattung_status: 'zugeordnet', ursprung_id: orig.id, ...(fremdFeld ? { fremd: fremdFeld } : {}) };
+  // Altfelder der Erstattung in Fremdwährung (Y 2.3): betrag = Abfluss in Euro, Hinweise raus, ust_unklar entfällt; sie gehen in den Fingerabdruck
+  const alt = dekodiereFelder(istObjekt(felder) ? felder : {});
+  const overrides = fremdErst ? { betrag: abflussCent / 100, betrag_netto: abflussCent / 100, buchungstext: buchungstextErstattungFremd(alt.buchungstext, fremdErst, od, betragCent, abflussCent, abflussGemeldet) } : null;
+  const entfernen = fremdErst ? ['ust_unklar'] : [];
+  const felderKern = { ...(istObjekt(felder) ? felder : {}) };
+  for (const k of entfernen) delete felderKern[k];
+  if (overrides) Object.assign(felderKern, { betrag: { doubleValue: overrides.betrag }, betrag_netto: { doubleValue: overrides.betrag_netto }, buchungstext: { stringValue: overrides.buchungstext } });
+  const felderOhneSteuer = { ...felderKern, ...kodiereFelder(zusatz) };
   const steuer = {
     ...s,
     steuerfall_herkunft: 'migration', // wie erstattungsBeleg im Kern: der Satz stammt vom Original, nicht aus der Integrationseinstellung (Drift-Wächter: nur das Rechnungsdatum zählt)
     herkunft: { ...(istObjekt(s.herkunft) ? s.herkunft : {}), weg: wegVon(erst.quelle), kern_version: Steuerkern.KERN_VERSION },
     bezug: { ...s.bezug, ...(typeof bezugRef === 'string' && bezugRef ? { plattform_ref: bezugRef } : {}) },
+    ...(fremdErst ? { rueckzahlung: { ...s.rueckzahlung, abfluss_cent: abflussCent } } : {}),
     ...(art === 'rueckbuchung' ? { kennzeichen: [...(Array.isArray(s.kennzeichen) ? s.kennzeichen : []), 'rueckbuchung'] } : {}),
     migration: { ...(istObjekt(s.migration) ? s.migration : { flags: [], hinweise: [] }), legacy_hash: legacyHash(dekodiereFelder(felderOhneSteuer)) },
   };
-  // Gegenprobe: der Drift-Wächter des Kerns muss das gespeicherte steuer zu diesen Altfeldern bestätigen, sonst nicht schreiben
+  // Gegenprobe: der Drift-Wächter des Kerns muss das gespeicherte steuer zu diesen Altfeldern bestätigen, sonst nicht schreiben. Bei Fremdwährung steht im Altfeld betrag der Abfluss,
+  // im steuer der Ursprungsanteil (rueckzahlung.betrag_cent): beides muss zu den Beträgen aus der Rechnung passen.
   let gueltig = false;
-  try { gueltig = steuerGueltig({ ...dekodiereFelder(felderOhneSteuer), steuer, schema_version: 2 }, docId, profil).gueltig === true; } catch { gueltig = false; }
+  try { gueltig = steuerGueltig({ ...dekodiereFelder(felderOhneSteuer), steuer, schema_version: 2 }, docId, profil, opt).gueltig === true; } catch { gueltig = false; }
   if (!gueltig) return { grund: 'drift' };
+  if (fremdErst && (steuer.rueckzahlung.abfluss_cent !== abflussCent || eur(dekodiereFelder(felderOhneSteuer).betrag) !== abflussCent || steuer.rueckzahlung.betrag_cent !== betragCent)) return { grund: 'drift' };
   // H1: würde der Kern den Beleg (oder einen früheren Teil) ausschließen, nicht als Korrekturbeleg schreiben
-  if (!kernNimmtKorrekturAn({ profil, origId: orig.id, origDaten: od, fruehere, docId, steuer })) return { grund: 'kern_summe' };
+  if (!kernNimmtKorrekturAn({ profil, origId: orig.id, origDaten: od, fruehere, docId, steuer, optionen: opt })) return { grund: 'kern_summe' };
   // Festgeschriebener Zeitraum der Rückzahlung: nie still ändern (J3 10 d), Markierung statt Buchung; Weg über erstattung_zuordnen nach Entsperren
   try {
     const liste = await listeAlle(fs, `users/${uid}/festschreibung`);
     const fest = liste.dokumente.filter((d) => ['festgeschrieben', 'sperre_laeuft'].includes(d.daten && d.daten.status)).map((d) => String(d.pfad).split('/').pop());
-    if (fest.length && wirkPerioden({ id: docId, schema_version: 2, steuer }, profil).some((p) => fest.includes(p))) return { grund: 'zeitraum_festgeschrieben' };
+    if (fest.length && wirkPerioden({ id: docId, schema_version: 2, steuer }, profil, opt).some((p) => fest.includes(p))) return { grund: 'zeitraum_festgeschrieben' };
   } catch { return { grund: 'lesefehler' }; }
-  return { zusatz, steuer };
+  return { zusatz, steuer, overrides, entfernen };
 }
 
 // Hauptfunktion für Webhooks. belegData: wie an writeBelegAsAdmin übergeben (mit erstattungInfo); felder: bisherige REST-Felder des Belegs (für den Fingerabdruck);
@@ -246,7 +352,11 @@ export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, b
 export async function erstattungKorrekturFelder({ uid, token, fetchFn, belegData, felder, docId, zeit }) {
   const info = belegData && belegData.erstattungInfo;
   if (!istObjekt(info) || !ERSTATTUNG_ARTEN.includes(info.art) || belegData.typ !== 'rechnung_eingehend') return null;
-  if (!(await erstattungKorrekturAn({ token, fetchFn, uid }))) return null;
+  const kern = await kontoKern({ token, fetchFn, uid });
+  if (!kern.an) return null;
+  const optionen = kern.optionen;
+  // Erstattung in Fremdwährung nur mit Option fremdwaehrung (Schalter fremdwaehrung, Kern an, Zustimmung); sonst Grund 'fremdwaehrung' wie in 2b-I
+  const fremdErst = optionen.regeln.fremdwaehrung === true && istObjekt(belegData.fremdInfo) ? fremdErstattungAus(belegData.fremdInfo) : null;
 
   const tag = istTag(belegData.bezahlt_am) ? belegData.bezahlt_am : null;
   const basis = {
@@ -257,11 +367,14 @@ export async function erstattungKorrekturFelder({ uid, token, fetchFn, belegData
   // Rückbuchung: Hinweis im Buchungstext (auch ohne Bezug); nur mit Schalter, deshalb hier und nicht im Handler
   const bt = String(belegData.buchungstext || '');
   const rb = info.art === 'rueckbuchung' ? { buchungstext: bt.includes(HINWEIS_RUECKBUCHUNG) ? bt : `${bt ? `${bt} · ` : ''}${HINWEIS_RUECKBUCHUNG}` } : {};
-  const ohne = (grund) => ({ fields: kodiereFelder({ ...basis, ...rb, erstattung_status: 'ohne_bezug', erstattung_grund: grund }), status: 'ohne_bezug', grund });
+  // Erstattung in Fremdwährung ohne Zuordnung: Betrag in der Währung und Bezug bleiben am Beleg, damit der Kursnachtrag (Grund kurs_offen) oder die Zuordnung sie später bauen kann
+  const bezug = { ...(typeof info.bezugRef === 'string' && info.bezugRef ? { ref: info.bezugRef } : {}), ...(Array.isArray(info.abgeleiteteIds) && info.abgeleiteteIds.length ? { beleg_ids: info.abgeleiteteIds.filter((x) => typeof x === 'string').slice(0, 3) } : {}) };
+  const fremdMerken = fremdErst ? { fremd: fremdFeldErstattung(fremdErst), ...(Object.keys(bezug).length ? { erstattung_bezug: bezug } : {}) } : {};
+  const ohne = (grund) => ({ fields: kodiereFelder({ ...basis, ...rb, erstattung_status: 'ohne_bezug', erstattung_grund: grund, ...fremdMerken }), status: 'ohne_bezug', grund });
   try {
     const cent = eur(belegData.betrag);
     if (!tag || cent === null || cent <= 0) return ohne('daten_unvollstaendig');
-    if (istFremdwaehrungstext(belegData.buchungstext)) return ohne('fremdwaehrung');
+    if (istFremdwaehrungstext(belegData.buchungstext) && !fremdErst) return ohne('fremdwaehrung');
     const quelle = String(belegData.quelle || '');
     const hatBezug = (typeof info.bezugRef === 'string' && info.bezugRef) || (Array.isArray(info.abgeleiteteIds) && info.abgeleiteteIds.length)
       || (istObjekt(belegData.plattform_daten) && istObjekt(belegData.plattform_daten.bezug) && belegData.plattform_daten.bezug.beleg_id);
@@ -272,18 +385,63 @@ export async function erstattungKorrekturFelder({ uid, token, fetchFn, belegData
     const profilDok = await fs.get(`users/${uid}/steuerprofil/aktuell`);
     const profil = profilDok && istObjekt(profilDok.daten) && Array.isArray(profilDok.daten.status_verlauf) ? profilDok.daten : null;
     if (!profilBereit(profil)) return ohne('profil_fehlt');
-    if (Steuerkern.statusAm(profil, tag).status !== 'regel') return ohne('status_nicht_regel');
+    // regel am Tag der Rückzahlung, oder (Option plattform_erstattung, K10) Kleinunternehmer; ob das Original denselben Status hatte, prüft korrekturBauen
+    const stTag = Steuerkern.statusAm(profil, tag).status;
+    if (stTag !== 'regel' && !(stTag === 'ku' && optionen.regeln.plattform_erstattung === true)) return ohne('status_nicht_regel');
 
     const o = await originalFinden(fs, uid, info, quelle, pd ? [pd] : []);
     if (o.grund) return ohne(o.grund);
     const felderNeu = { ...(istObjekt(felder) ? felder : {}), ...kodiereFelder(rb) };
-    const r = await korrekturBauen({ fs, uid, profil, docId, tag, cent, art: info.art, bezugRef: info.bezugRef, orig: o, erst: { betrag: belegData.betrag, quelle, createdAt: zeit, buchungstext: belegData.buchungstext, name: belegData.name, absender: belegData.absender }, felder: felderNeu, zeit, basis });
+    const r = await korrekturBauen({ fs, uid, profil, docId, tag, cent, art: info.art, bezugRef: info.bezugRef, orig: o, erst: { betrag: belegData.betrag, quelle, createdAt: zeit, buchungstext: belegData.buchungstext, name: belegData.name, absender: belegData.absender }, felder: felderNeu, zeit, basis, optionen, fremdErst });
     if (r.grund) return ohne(r.grund);
     return {
-      fields: { ...kodiereFelder(r.zusatz), ...kodiereFelder(rb), ...kodiereFelder({ steuer: r.steuer, schema_version: 2 }) },
+      fields: { ...kodiereFelder(r.zusatz), ...kodiereFelder(rb), ...kodiereFelder({ steuer: r.steuer, schema_version: 2 }), ...(r.overrides ? restOverrides(r.overrides) : {}) },
       status: 'zugeordnet', ursprung_id: o.id, nach_festschreibung: [],
+      ...(r.entfernen.length ? { entfernen: r.entfernen } : {}), ...(r.overrides ? { betrag: r.overrides.betrag } : {}),
     };
   } catch {
     return ohne('lesefehler');
   }
+}
+
+// REST-Form der geänderten Altfelder (betrag immer als doubleValue wie in writeBelegAsAdmin)
+export function restOverrides(o) {
+  return { betrag: { doubleValue: o.betrag }, betrag_netto: { doubleValue: o.betrag_netto }, buchungstext: { stringValue: o.buchungstext } };
+}
+
+// Nachbau der Korrekturbelege, die auf den Kurs des Originals warteten (erstattung_grund 'kurs_offen', Bauplan W4 (a)): nach dem Kursnachtrag, im selben Tageslauf. Höchstens 5 je Aufruf.
+// in: { fs, uid, profil, optionen, zeit }. Ergebnis { gebaut, offen }. Wirft nie.
+export async function kursOffeneErstattungenBauen({ fs, uid, profil, optionen, zeit }) {
+  const erg = { gebaut: 0, offen: 0 };
+  try {
+    const liste = (await fs.runQuery(`users/${uid}`, abfrage('erstattung_grund', 'kurs_offen', 5))).filter((t) => String(t.pfad).startsWith(`users/${uid}/dokumente/`) && istObjekt(t.daten) && nichtGeloescht(t.daten));
+    for (const t of liste) {
+      const id = String(t.pfad).split('/').pop();
+      const e = t.daten;
+      const fremdErst = fremdErstattungAus(e.fremd);
+      const tag = istTag(e.bezahlt_am) ? e.bezahlt_am : null;
+      const bz = istObjekt(e.erstattung_bezug) ? e.erstattung_bezug : {};
+      if (!fremdErst || !tag || !PLATTFORM_QUELLEN.includes(e.quelle)) { erg.offen++; continue; }
+      const info = { bezugRef: typeof bz.ref === 'string' ? bz.ref : null, abgeleiteteIds: Array.isArray(bz.beleg_ids) ? bz.beleg_ids : [] };
+      const o = await originalFinden(fs, uid, info, e.quelle, []);
+      if (o.grund) { erg.offen++; continue; }
+      const art = e.korrektur_art === 'rueckbuchung' ? 'rueckbuchung' : 'erstattung';
+      const basis = { erstattung: true, korrektur_art: art, ...(typeof e.plattform_ref === 'string' && e.plattform_ref ? { plattform_ref: e.plattform_ref } : {}), datum: tag };
+      const r = await korrekturBauen({ fs, uid, profil, docId: id, tag, cent: fremdErst.betrag_cent, art, bezugRef: info.bezugRef, orig: o, erst: { betrag: e.betrag, quelle: e.quelle, createdAt: e.createdAt, buchungstext: e.buchungstext, name: e.name, absender: e.absender }, felder: kodiereFelder(e), zeit, basis, optionen, fremdErst });
+      if (r.grund === 'kurs_offen' || r.grund === 'lesefehler') { erg.offen++; continue; }
+      if (r.grund) {
+        // endgültig nicht baubar (z. B. über dem Ursprungsentgelt): der Grund wechselt, die Erstattung bleibt wie gebucht
+        await fs.commit([schreibe.aendern(t.pfad, { erstattung_grund: r.grund }, ['erstattung_grund'], { updateTime: t.updateTime })]);
+        continue;
+      }
+      const felder = { ...r.zusatz, steuer: r.steuer, schema_version: 2, ...(r.overrides ? { betrag: r.overrides.betrag, betrag_netto: r.overrides.betrag_netto, buchungstext: r.overrides.buchungstext } : {}) };
+      const maske = [...Object.keys(felder), 'erstattung_grund', ...r.entfernen];
+      const w = schreibe.aendern(t.pfad, felder, maske, { updateTime: t.updateTime });
+      if (w.update.fields.betrag) w.update.fields.betrag = { doubleValue: r.overrides.betrag };
+      if (w.update.fields.betrag_netto) w.update.fields.betrag_netto = { doubleValue: r.overrides.betrag_netto };
+      await fs.commit([w]);
+      erg.gebaut++;
+    }
+  } catch { erg.offen++; }
+  return erg;
 }

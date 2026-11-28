@@ -16,8 +16,8 @@ import { belegFuerKern } from '../steuerkern/index.js';
 // Gilt das gespeicherte 'steuer' eines v2-Belegs (Drift 'ok', 'ohne' oder 'neu_pruefen' mit passenden neuen Feldern)? Kern-Entscheidung,
 // ohne eigene Regel. Ergebnis { gueltig, quelle, neu_pruefen, beleg } (beleg: Kern-Beleg, bei veraltet aus den Legacy-Feldern neu, bei
 // Kern-Fehler null). v1-Belege (ohne schema_version 2) und unlesbare Dokumente: gueltig false.
-export function steuerGueltig(daten, id, profil) {
+export function steuerGueltig(daten, id, profil, optionen) {
   const d = daten !== null && typeof daten === 'object' && !Array.isArray(daten) ? daten : {};
-  const r = belegFuerKern(id === undefined ? d : { ...d, id }, profil);
+  const r = belegFuerKern(id === undefined ? d : { ...d, id }, profil, optionen);
   return { gueltig: r.quelle === 'v2', quelle: r.quelle, neu_pruefen: r.neu_pruefen === true, beleg: r.beleg };
 }

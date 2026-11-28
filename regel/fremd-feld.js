@@ -158,13 +158,53 @@ export function fremdFeldBauen(belegData) {
   return f;
 }
 
-// Stripe: balance_transaction der Zahlung über den (optionalen) API-Schlüssel des Nutzers. Fehler = null, ohne Schlüssel kein Abruf.
-export async function stripeBalanceTransaktionLaden({ chargeId, schluessel, fetchFn }) {
-  if (!schluessel || typeof chargeId !== 'string' || !/^(ch|py)_[A-Za-z0-9_]+$/.test(chargeId)) return null;
+// Stripe: balance_transaction der Zahlung (chargeId) oder der Erstattung (balanceId, txn_...) über den (optionalen) API-Schlüssel des Nutzers. Fehler = null, ohne Schlüssel kein Abruf.
+export async function stripeBalanceTransaktionLaden({ chargeId = null, balanceId = null, schluessel, fetchFn }) {
+  if (!schluessel) return null;
   try {
+    if (typeof balanceId === 'string' && /^txn_[A-Za-z0-9_]+$/.test(balanceId)) {
+      const res = await (fetchFn || fetch)(`https://api.stripe.com/v1/balance_transactions/${balanceId}`, { headers: { Authorization: `Bearer ${schluessel}` } });
+      if (!res.ok) return null;
+      const b = await res.json();
+      return istObjekt(b) ? b : null;
+    }
+    if (typeof chargeId !== 'string' || !/^(ch|py)_[A-Za-z0-9_]+$/.test(chargeId)) return null;
     const res = await (fetchFn || fetch)(`https://api.stripe.com/v1/charges/${chargeId}?expand[]=balance_transaction`, { headers: { Authorization: `Bearer ${schluessel}` } });
     if (!res.ok) return null;
     const c = await res.json();
     return istObjekt(c) && istObjekt(c.balance_transaction) ? c.balance_transaction : null;
   } catch { return null; }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Erstattungen in Fremdwährung (W4): tatsächlich abgeflossener Euro-Betrag laut Plattform (positiv, ganze Cent) oder null
+//   stripe:  { balance_transaction } der Erstattung (amount negativ in EUR)
+//   paypal:  { resource } der Erstattung: seller_payable_breakdown.gross_amount in EUR
+//   mollie:  { refund } bzw. Rückbuchung: settlementAmount in EUR (negativ)
+// Nachgebaut nach der Dokumentation, echte Daten fehlen (O9): ohne gültige Angabe null, der Kern rechnet dann mit dem Ursprungsanteil.
+// ---------------------------------------------------------------------------------------------
+export function abflussAngaben(plattform, payload) {
+  const p = istObjekt(payload) ? payload : {};
+  const absCent = (wert, waehrung) => { const c = eurCent(typeof wert === 'string' ? wert : Number(wert) , waehrung); return positiv(c) ? c : null; };
+  if (plattform === 'stripe') {
+    const bt = istObjekt(p.balance_transaction) ? p.balance_transaction : null;
+    if (!bt || String(bt.currency || '').toLowerCase() !== 'eur' || !Number.isSafeInteger(bt.amount) || bt.amount === 0) return null;
+    return Math.abs(bt.amount);
+  }
+  if (plattform === 'paypal') {
+    const b = istObjekt(p.resource) && istObjekt(p.resource.seller_payable_breakdown) ? p.resource.seller_payable_breakdown : null;
+    const g = b && istObjekt(b.gross_amount) ? b.gross_amount : null;
+    return g ? absCent(String(g.value).replace('-', ''), g.currency_code) : null;
+  }
+  if (plattform === 'mollie') {
+    const x = istObjekt(p.refund) ? p.refund : {};
+    const sa = istObjekt(x.settlementAmount) ? x.settlementAmount : null;
+    return sa ? absCent(String(sa.value).replace('-', ''), sa.currency) : null;
+  }
+  return null;
+}
+export function fremdAbflussVormerken(belegData, plattform, payload) {
+  if (!istObjekt(belegData) || !istObjekt(belegData.fremdInfo)) return;
+  const a = abflussAngaben(plattform, payload);
+  if (a !== null) belegData.fremdInfo.abfluss_euro_cent = a;
 }

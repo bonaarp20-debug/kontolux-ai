@@ -163,13 +163,18 @@ test('S3 Stripe-Erstattung ohne payment_intent (nur charge): kein sicherer Bezug
   assert.equal(r.d.erstattung_grund, 'kein_bezug');
 });
 
-test('S3 Kleinunternehmer (Status am Tag ku): keine Korrektur (E2, erst 2b-II), Markierung', async () => {
+test('S3 Kleinunternehmer (Status am Tag ku, Stufe 2b-II K10): Korrekturbeleg A_KU statt Markierung; Verkauf März, Erstattung Mai im selben Jahr: Kz 183 und Vermerk ku_umsatz_minderung', async () => {
   zuruecksetzen(); stripeKonto('keine'); bereit({ status: 'ku' });
   await stripeZahlung('pi_1'); await stripeErstattung();
   const r = erstattungen()[0];
-  assert.equal(r.d.erstattung_status, 'ohne_bezug');
-  assert.equal(r.d.erstattung_grund, 'status_nicht_regel');
-  assert.equal(r.d.steuer, undefined);
+  assert.equal(r.d.erstattung_status, 'zugeordnet');
+  assert.equal(r.d.steuer.steuerfall, 'A_KU');
+  assert.deepEqual(r.d.steuer.rueckzahlung, { datum: '2026-05-12', betrag_cent: 5950 });
+  const profil = PROFIL('ku');
+  const ws = K.alleWirkungen([einnahmen()[0], r].map((x) => K.belegFuerKern({ ...x.d, id: x.id }, profil, { regeln: { plattform_erstattung: true } }).beleg), profil, { regeln: { plattform_erstattung: true } });
+  assert.ok(ws.some((w) => w.welt === 'euer' && w.kz === 183 && w.status === 'berechnet' && w.netto_cent === 5950));
+  assert.ok(ws.some((w) => w.rolle === 'ku_umsatz_minderung'));
+  assert.ok(!ws.some((w) => w.welt === 'ust' && w.rolle === 'minderung'), 'keine USt-Minderung beim Kleinunternehmer');
 });
 
 test('S3 Original ohne Satz (Satz keine, Fremdwährung oder offen): keine Korrektur, Markierung "original_satz_unklar"', async () => {
