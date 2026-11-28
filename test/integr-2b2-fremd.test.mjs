@@ -26,6 +26,7 @@ const TABELLE = (monate = ['2026-09', '2026-10']) => ({
 });
 function bereit({ features = ['fremdwaehrung'], kern = 'an', agb = true, profil = PROFIL(), tabelle = TABELLE(), setting = '19', konto = 'stripe' } = {}) {
   zuruecksetzen();
+  delete env.SHOPIFY_FREMD_FREIGABE;
   featureSetzen(features, 'an', kern);
   if (agb) setze(`users/${USER}/agb_zustimmung/z1`, { version: '2026-11-15-1' });
   if (profil) setze(`users/${USER}/steuerprofil/aktuell`, profil);
@@ -382,13 +383,14 @@ test('W2 Digistore24 und CopeCart USD: Betrag in der Währung (Verkäuferanteil 
 
 test('W2 Ablefy USD und Shopify-Shop in USD: gleicher Weg', async () => {
   bereit({ konto: null });
+  env.SHOPIFY_FREMD_FREIGABE = 'an';
   config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
   await post('ablefy', JSON.stringify({ event: 'payment.successful', order_id: 'AB2', id: 'p2', created_at: '15.10.2026 14:54', revenue: '119.00', currency: 'USD', product: { name: 'Kurs' } }), { 'Content-Type': 'application/json' });
   const a = einnahmen('ablefy_webhook')[0].d;
   assert.equal(a.fremd.waehrung, 'USD');
   assert.equal(a.fremd.status, 'endgueltig');
   config('shopify', { webhook_secret: S(SH) }, '19');
-  const o = shopifySigniert('orders/paid', { id: 4712, name: '#2', total_price: '40.00', currency: 'USD', presentment_currency: 'USD', email: 'k@example.com', processed_at: '2026-10-15T12:00:00+02:00', line_items: [{ title: 'Tasse' }] }, SH);
+  const o = shopifySigniert('orders/paid', { id: 4712, name: '#2', total_price: '40.00', currency: 'USD', presentment_currency: 'USD', email: 'k@example.com', processed_at: '2026-10-15T12:00:00+02:00', line_items: [{ title: 'Tasse' }], ...DE }, SH);
   await post('shopify', o.body, o.headers);
   const s = einnahmen('shopify_webhook')[0].d;
   assert.equal(s.fremd.betrag_cent, 4000);
@@ -396,12 +398,14 @@ test('W2 Ablefy USD und Shopify-Shop in USD: gleicher Weg', async () => {
   assert.equal(s.betrag, 35.71, '40,00 USD / 1,1202');
 });
 
+const DE = { shipping_address: { country_code: 'DE' }, billing_address: { country_code: 'DE' }, payment_gateway_names: ['shopify_payments'] }; // Gegenlesung AR: V5 nur für Inlandskunden mit bekanntem Gateway
 test('W2 Shopify V5: Shop in EUR, Kunde zahlt in USD (presentment_money): fremd mit dem USD-Betrag, shop_money als Plattform-Gutschrift, Euro-Betrag zum BMF-Kurs; ohne presentment_money wie heute', async () => {
   bereit({ konto: null });
+  env.SHOPIFY_FREMD_FREIGABE = 'an'; // Gegenlesung AR M2: Freigabe O1/O2 (sonst kein rechnender Shopify-Zweig)
   config('shopify', { webhook_secret: S(SH) }, '19');
-  const mit = shopifySigniert('orders/paid', { id: 5001, name: '#5', total_price: '36.50', currency: 'EUR', presentment_currency: 'USD', total_price_set: { shop_money: { amount: '36.50', currency_code: 'EUR' }, presentment_money: { amount: '40.00', currency_code: 'USD' } }, email: 'k@example.com', processed_at: '2026-10-15T12:00:00+02:00', line_items: [{ title: 'Tasse' }] }, SH);
+  const mit = shopifySigniert('orders/paid', { id: 5001, name: '#5', total_price: '36.50', currency: 'EUR', presentment_currency: 'USD', total_price_set: { shop_money: { amount: '36.50', currency_code: 'EUR' }, presentment_money: { amount: '40.00', currency_code: 'USD' } }, email: 'k@example.com', processed_at: '2026-10-15T12:00:00+02:00', line_items: [{ title: 'Tasse' }], ...DE }, SH);
   await post('shopify', mit.body, mit.headers);
-  const ohne = shopifySigniert('orders/paid', { id: 5002, name: '#6', total_price: '36.50', currency: 'EUR', presentment_currency: 'USD', email: 'k@example.com', processed_at: '2026-10-15T12:00:00+02:00', line_items: [{ title: 'Tasse' }] }, SH);
+  const ohne = shopifySigniert('orders/paid', { id: 5002, name: '#6', total_price: '36.50', currency: 'EUR', presentment_currency: 'USD', email: 'k@example.com', processed_at: '2026-10-15T12:00:00+02:00', line_items: [{ title: 'Tasse' }], ...DE }, SH);
   await post('shopify', ohne.body, ohne.headers);
   const l = einnahmen('shopify_webhook');
   const a = l.find((x) => x.d.plattform_ref === 'shopify:5001').d;
@@ -420,6 +424,7 @@ test('W2 Shopify V5: Shop in EUR, Kunde zahlt in USD (presentment_money): fremd 
 
 test('W2 Shopify Managed Markets (Global-e): Klärung, nie gerechnet', async () => {
   bereit({ konto: null });
+  env.SHOPIFY_FREMD_FREIGABE = 'an';
   config('shopify', { webhook_secret: S(SH) }, '19');
   const m = shopifySigniert('orders/paid', { id: 5003, name: '#7', total_price: '36.50', currency: 'EUR', presentment_currency: 'USD', payment_gateway_names: ['Global-e'], total_price_set: { shop_money: { amount: '36.50', currency_code: 'EUR' }, presentment_money: { amount: '40.00', currency_code: 'USD' } }, email: 'k@example.com', processed_at: '2026-10-15T12:00:00+02:00', line_items: [{ title: 'Tasse' }] }, SH);
   await post('shopify', m.body, m.headers);

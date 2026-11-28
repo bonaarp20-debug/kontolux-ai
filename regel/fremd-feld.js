@@ -130,6 +130,33 @@ export function istManagedMarkets(payload) {
   return /global[-_ ]?e|managed[-_ ]?markets/.test(text);
 }
 
+// Korrektur nach Gegenlesung AR (M2): Der Shopify-Zweig der Fremdwährung rechnet erst, wenn O1 (Feld presentment_money im Webhook) und O2 (Erkennung Managed Markets/Global-e)
+// an echten Payloads bestätigt sind. Bis dahin sperrt der Worker: kein BMF-Weg für Shopify (V5 bleibt beim heutigen Verhalten, ein Shop in Fremdwährung bleibt gesperrt wie in Stufe 1).
+// Die Freigabe ist eine Umgebungsvariable des Workers (SHOPIFY_FREMD_FREIGABE = 'an'), nicht in wrangler.toml und nicht in config/features; fehlt sie, gilt die Sperre.
+export function shopifyFremdFreigegeben(env) { return !!env && env.SHOPIFY_FREMD_FREIGABE === 'an'; }
+
+// channel_liable steht bei Shopify an den Steuerzeilen (tax_lines[] der Bestellung, der Positionen und der Versandzeilen), nicht auf Bestellebene.
+// true = mindestens eine Zeile mit channel_liable true (der Marktplatz/Global-e haftet), false = alle vorhandenen Angaben false, null = keine Angabe. Das alte Bestellfeld zählt weiter mit.
+export function shopifyChannelLiable(payload) {
+  const p = istObjekt(payload) ? payload : {};
+  const zeilen = [];
+  const sammle = (a) => { if (Array.isArray(a)) for (const z of a) if (istObjekt(z)) zeilen.push(z); };
+  sammle(p.tax_lines);
+  if (Array.isArray(p.line_items)) for (const li of p.line_items) if (istObjekt(li)) sammle(li.tax_lines);
+  if (Array.isArray(p.shipping_lines)) for (const sl of p.shipping_lines) if (istObjekt(sl)) sammle(sl.tax_lines);
+  const werte = zeilen.map((z) => z.channel_liable).filter((x) => typeof x === 'boolean');
+  if (p.channel_liable === true || werte.includes(true)) return true;
+  return werte.length ? false : null;
+}
+
+// Positivliste (M2): nur diese Gateways gelten als normale Zahlung an den Händler. Alles andere (auch ein fehlender Eintrag) ist im Zweifel Klärung statt Rechnen (Bauplan O2).
+export const SHOPIFY_GATEWAYS_BEKANNT = Object.freeze(['shopify_payments', 'paypal', 'manual']);
+export function shopifyGatewayUnbekannt(payload) {
+  const p = istObjekt(payload) ? payload : {};
+  const namen = Array.isArray(p.payment_gateway_names) ? p.payment_gateway_names.map((x) => String(x || '').trim().toLowerCase().replace(/\s+/g, '_')).filter(Boolean) : [];
+  return namen.length === 0 || !namen.every((n) => SHOPIFY_GATEWAYS_BEKANNT.includes(n));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Feld fremd (Datenvertrag Y 2.1)
 // ---------------------------------------------------------------------------------------------

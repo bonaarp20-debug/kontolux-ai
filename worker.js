@@ -42,7 +42,7 @@ import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATU
 import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
 import { kodiereWert as kodiereFirestoreWert, kodiereFelder as kodiereFirestoreFelder, erzeugeSchicht as featuresSchicht, schreibe, zeitstempel } from './regel/firestore.js';
-import { fremdInfoVormerken, fremdPlattformVormerken, fremdAbflussVormerken, abflussAngaben, fremdFeldBauen, stripeBalanceTransaktionLaden, shopifyPresentment, istManagedMarkets } from './regel/fremd-feld.js'; // Stufe 2b-II W2: Feld fremd an Einnahmen in Fremdwährung
+import { fremdInfoVormerken, fremdPlattformVormerken, fremdAbflussVormerken, abflussAngaben, fremdFeldBauen, stripeBalanceTransaktionLaden, shopifyPresentment, istManagedMarkets, shopifyFremdFreigegeben, shopifyChannelLiable, shopifyGatewayUnbekannt } from './regel/fremd-feld.js'; // Stufe 2b-II W2: Feld fremd an Einnahmen in Fremdwährung
 import { kursNachtragFuerKonto, kursNachtragLauf, kursOffenMerken, fremdwaehrungOptionen } from './regel/kurs-nachtrag.js'; // Stufe 2b-II W3: Kursnachtrag
 import { SIGFEHLER_HEADER, konfigAusEnv as integrationKonfigAusEnv, zaehleSignaturfehler, zaehleBeleg, leseBelegZaehler, werteAusFields as ueberwachungWerteAusFields, ueberwachungZustand } from './regel/integr-fundament.js'; // Integrationen Stufe 2a
 import { REGEL_SAMMLUNGEN, REGEL_UNTERSAMMLUNGEN, untersammlungenLoeschen, untersammlungenExport, untersammlungLesen, profilRestLoeschen } from './regel/archiv.js';
@@ -11706,18 +11706,28 @@ async function handleShopifyWebhook(request, url, env, cors) {
     if (belegData.typ === 'rechnung_eingehend') fremdwaehrungAnwenden(belegData, waehrungShopify, null);
     if (belegData.typ === 'rechnung_ausgehend') {
       let kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(configFields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
-      if (fremdwaehrungAnwenden(belegData, waehrungShopify, firestoreValue(configFields.mwst_setting))) { kategorie = belegData.kategorie || null; fremdPlattformVormerken(belegData, 'shopify', { payload }, { managed_markets: istManagedMarkets(payload), channel_liable: payload.channel_liable === true }); }
-      else if (topic === 'orders/paid') {
+      // Gegenlesung AR (M2): rechnen nur mit bestätigter Freigabe (O1/O2); sonst gilt der Stand von Stufe 1 bzw. das heutige Verhalten. Im Zweifel klären: unbekanntes Gateway = Managed-Markets-Klärung,
+      // channel_liable aus tax_lines[] (nicht auf Bestellebene) = kein fremd, Beleg bleibt in der Klärung.
+      const shopFrei = shopifyFremdFreigegeben(env);
+      const shopExtra = () => ({ managed_markets: istManagedMarkets(payload) || shopifyGatewayUnbekannt(payload), channel_liable: shopifyChannelLiable(payload) === true });
+      if (fremdwaehrungAnwenden(belegData, waehrungShopify, firestoreValue(configFields.mwst_setting))) {
+        kategorie = belegData.kategorie || null;
+        if (shopFrei) fremdPlattformVormerken(belegData, 'shopify', { payload }, shopExtra()); else delete belegData.fremdInfo;
+      }
+      else if (topic === 'orders/paid' && shopFrei) {
         // Stufe 2b-II W2 (V5): Shop in EUR, Kunde zahlt in einer Fremdwährung (total_price_set.presentment_money): Entgelt ist der vom Kunden gezahlte Betrag. Nur mit eingeschaltetem
         // Schalter fremdwaehrung; der Euro-Betrag des Shops (shop_money) wird zur Plattform-Gutschrift. Ohne presentment_money in der Payload (O1) gilt das heutige Verhalten.
-        const pres = shopifyPresentment(payload, null);
+        // Gegenlesung AR (M1): nur für Inlandskunden (oder ohne Plattform-Daten). Kunden im Ausland, ohne Land oder Wiederverkäufer behalten den heutigen Weg (Euro-Betrag des Shops, Klärung):
+        // der OSS-Weg (oss_ezb) hat keinen Aufrufer, ein Fremdwährungstext ohne fremd hätte keinen Weg mehr.
+        const fallV5 = belegData.plattform_daten && belegData.plattform_daten.fall;
+        const pres = (fallV5 === undefined || fallV5 === null || fallV5 === 'inland') ? shopifyPresentment(payload, null) : null;
         if (pres && await fremdwaehrungOptionen({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) {
           const shopBetrag = belegData.betrag;
           belegData.betrag = pres.betrag;
           fremdwaehrungAnwenden(belegData, pres.waehrung, firestoreValue(configFields.mwst_setting));
           belegData.betrag = shopBetrag; // das Altfeld bleibt bis zum Kursnachtrag der Euro-Betrag des Shops (zählt wegen ust_unklar nirgends)
           kategorie = belegData.kategorie || null;
-          fremdPlattformVormerken(belegData, 'shopify', { payload }, { managed_markets: istManagedMarkets(payload), channel_liable: payload.channel_liable === true });
+          fremdPlattformVormerken(belegData, 'shopify', { payload }, shopExtra());
         }
       }
       // Stufe 2a (f): Passt das Netto der Plattform nicht zum Satz des Belegs (gewählter Satz, Auslandskunde, Fremdwährung), wird es weggelassen: kein falscher Wert.
