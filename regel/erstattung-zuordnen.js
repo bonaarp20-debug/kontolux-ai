@@ -78,10 +78,11 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     const cent = Steuerkern.euroZuCent(typeof e.betrag === 'number' ? e.betrag : Number(e.betrag));
     if (!tag || !Number.isSafeInteger(cent) || cent <= 0) return abgelehnt('daten_unvollstaendig');
     if (Steuerkern.statusAm(profil, tag).status !== 'regel') return abgelehnt('status_nicht_regel');
-    // Sechste Korrekturrunde N-F: Hatte die bisherige, steuerwirksame Einstufung ein anderes datum als die Rückzahlung (tag), wirkt die Zuordnung auch auf den Zeitraum dieser alten Einstufung
-    // (sie fällt dort weg). Ist er festgeschrieben, nicht still ändern: 409 GESPERRT (Lesefehler: 503). UNBEKANNT hat keine Wirkung und braucht keine Prüfung.
+    // Sechste Korrekturrunde N-F, siebte N-K: Die Zuordnung ersetzt die bisherige, steuerwirksame Einstufung; sie fällt in deren Wirkzeiträumen weg (welche das sind, bestimmt der Steuerteil über
+    // Rechnungsdatum, Leistung und Zahlungen, nicht das Feld datum; auch bei datum = Rückzahltag kann sie z. B. in einem früheren Quartal wirken). Ist einer festgeschrieben, nicht still ändern:
+    // 409 GESPERRT (Lesefehler: 503). UNBEKANNT hat keine Wirkung und braucht keine Prüfung. Überschneidet sich ein Wirkzeitraum mit dem der Rückzahlung, sperrt korrekturBauen ohnehin (kein falsches 409).
     const altFall = istObjekt(e.steuer) && typeof e.steuer.steuerfall === 'string' ? e.steuer.steuerfall : null;
-    if (e.schema_version === 2 && altFall && altFall !== 'UNBEKANNT' && istTag(e.datum) && e.datum !== tag) {
+    if (e.schema_version === 2 && altFall && altFall !== 'UNBEKANNT') {
       try {
         const liste = await listeAlle(fs, `users/${uid}/festschreibung`);
         const fest = liste.dokumente.filter((d) => ['festgeschrieben', 'sperre_laeuft'].includes(d.daten && d.daten.status)).map((d) => String(d.pfad).split('/').pop());

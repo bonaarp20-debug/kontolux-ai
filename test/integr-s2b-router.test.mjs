@@ -283,7 +283,7 @@ test('AF Q3: bleibt die Offenmarke o_ stehen (Bestätigen scheitert), bekommt ei
   assert.equal(abfluss(), 40);
 });
 
-test('AF N-I: nie wiederholte Reservierung ohne Beleg bleibt stehen (dokumentierte Grenze): das Sammelereignis bucht dann weniger (80), nie mehr als die Gesamtsumme', async () => {
+test('AF N-I: nie wiederholte Reservierung ohne Beleg bleibt stehen (dokumentierte Grenze): das Sammelereignis bucht dann weniger (80), nie mehr als die Gesamtsumme (bei Erstattungen; für Aufhebungen siehe AG R9)', async () => {
   zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
   await abbruchNachReservierung(E1);
   assert.equal(abfluss(), 0);
@@ -329,5 +329,82 @@ test('AF N-F: UNBEKANNT mit abweichendem datum in festgeschriebenem Zeitraum ble
   bereit(); setze(P('o1'), ORIG); setze(P('e1'), { ...ERST, datum: '2026-02-10', schema_version: 2, steuer: { richtung: 'eingang', beleg_art: 'rechnung', steuerfall: 'UNBEKANNT', migration: { flags: [], hinweise: [] } } });
   setze(`users/${USER}/festschreibung/ust-2026-Q1`, { status: 'festgeschrieben' });
   setze(`users/${USER}/festschreibung/euer-2026-02`, { status: 'festgeschrieben' });
+  assert.equal((await migration(aufruf())).status, 200);
+});
+
+// ── Siebte Korrekturrunde (AG M-C, N-K, N-M) ───────────────────────────────────────────────────────────────────────────────────────────────
+const zufluss = () => Math.round(belege('ablefy_webhook').filter((b) => w(b, 'typ') === 'rechnung_ausgehend').reduce((a, b) => a + (w(b, 'betrag') || 0), 0) * 100) / 100;
+const mitUhr = async (ms, f) => { const echt = Date.now; const t0 = echt(); Date.now = () => t0 + ms; try { return await f(); } finally { Date.now = echt; } };
+const VERKAUF = { event: 'payment.successful', id: 'p1', success_date: '2026-06-25T10:00Z' };
+const RUECK = { event: 'chargeback.successful', id: 'cb1', success_date: '2026-07-01T10:00Z' };
+const AUFHEB = { event: 'chargeback.canceled', id: 'cx1', success_date: '2026-07-10T10:00Z' };
+const belegFehler = async (api, p) => { api.fsFehler = (url, m) => (m === 'PATCH' && url.includes('/dokumente/beleg_webhook_') ? new Response('{}', { status: 503 }) : null); try { return await sende(p); } finally { api.fsFehler = null; } };
+
+test('AG R9: Rückbuchung ohne Beleg (nie wiederholt), dann Aufhebung: keine Gegenbuchung ohne gebuchte Rückbuchung (erst 503 solange offen, nach 2 Minuten verworfen), Einnahmen bleiben 40 statt 80', async () => {
+  zuruecksetzen(); const { api } = await import('./integr-s1-helfer.mjs'); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  assert.equal((await sende(VERKAUF)).status, 200);
+  assert.equal((await belegFehler(api, RUECK)).status, 500);
+  assert.equal(abfluss(), 0, 'kein Beleg zur Rückbuchung');
+  assert.equal((await sende(AUFHEB)).status, 503, 'Rückbuchung noch offen: Wiederholung anfordern');
+  assert.equal(zufluss(), 40);
+  const r = await mitUhr(121000, () => sende(AUFHEB));
+  assert.equal(r.status, 200); assert.equal(JSON.parse(r.text).ignored, 'rueckbuchung_nicht_gebucht');
+  assert.equal(zufluss(), 40, 'keine Gegenbuchung');
+  assert.equal(abfluss(), 0);
+});
+
+test('AG R9b: Rückbuchung wird wiederholt, Aufhebung scheitert nach der Reservierung und wird wiederholt: netto richtig (Einnahmen 80 = 40 + Gegenbuchung 40, Abfluss 40)', async () => {
+  zuruecksetzen(); const { api } = await import('./integr-s1-helfer.mjs'); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(VERKAUF); await belegFehler(api, RUECK); assert.equal((await sende(RUECK)).status, 200);
+  await belegFehler(api, AUFHEB); assert.equal((await sende(AUFHEB)).status, 200);
+  assert.equal(zufluss(), 80); assert.equal(abfluss(), 40);
+});
+
+test('AG R9c: Beleg der Rückbuchung steht, nur das Bestätigen scheiterte (o_ bleibt): die Aufhebung bucht nach 2 Minuten die Gegenbuchung (kein Übereifer)', async () => {
+  zuruecksetzen(); const { api } = await import('./integr-s1-helfer.mjs'); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(VERKAUF);
+  api.fsCommitFehler = (wr) => (wr.some((x) => String(x.update?.name).includes('ablefy_summe_') && !x.updateTransforms && (x.updateMask?.fieldPaths || []).some((f) => f.startsWith('o_'))) ? new Response('{}', { status: 500 }) : null);
+  assert.equal((await sende(RUECK)).status, 200); api.fsCommitFehler = null;
+  assert.equal(abfluss(), 40);
+  assert.ok(Object.keys(summeFelder()).some((k) => k.startsWith('o_')), 'Offenmarke steht noch');
+  const r = await mitUhr(121000, () => sende(AUFHEB));
+  assert.equal(r.status, 200); assert.equal(zufluss(), 80, 'Gegenbuchung gebucht');
+});
+
+test('AG R9d: Lesefehler bei der Belegprüfung der Aufhebung: 503, nichts gebucht', async () => {
+  zuruecksetzen(); const { api } = await import('./integr-s1-helfer.mjs'); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(VERKAUF); await belegFehler(api, RUECK);
+  api.fsFehler = (url, m) => (m === 'GET' && url.includes('/dokumente/beleg_webhook_') ? new Response('{}', { status: 500 }) : null);
+  let r; try { r = await mitUhr(121000, () => sende(AUFHEB)); } finally { api.fsFehler = null; }
+  assert.equal(r.status, 503); assert.equal(zufluss(), 40);
+});
+
+test('AG R10: Sammelereignis (60) ohne Beleg und nie wiederholt: ein späteres Einzelereignis (40) wird verworfen (503 solange offen, dann 200 verworfen), Abfluss 0; dokumentierte Grenze', async () => {
+  zuruecksetzen(); const { api } = await import('./integr-s1-helfer.mjs'); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await belegFehler(api, { ...SAMMEL120, revenue: '60.00' });
+  const B = { event: 'refund.successful', id: 'b', success_date: '2026-07-02T10:00Z' };
+  assert.equal((await sende(B)).status, 503);
+  const r = await mitUhr(121000, () => sende(B));
+  assert.equal(r.status, 200); assert.equal(abfluss(), 0);
+});
+
+test('AG N-M: Reservierung ohne bestätigten Beleg steht im Protokoll (Warnung ohne Personenbezug), der Fehler wird weitergegeben', async () => {
+  zuruecksetzen(); const { api } = await import('./integr-s1-helfer.mjs'); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  const warn = console.warn; const zeilen = []; console.warn = (...a) => { zeilen.push(a.join(' ')); };
+  let r; try { r = await belegFehler(api, E1); } finally { console.warn = warn; }
+  assert.equal(r.status, 500);
+  assert.ok(zeilen.some((z) => /Ablefy-Reservierung ohne bestätigten Beleg/.test(z)), JSON.stringify(zeilen));
+  assert.ok(!zeilen.some((z) => z.includes(USER)), 'keine ungekürzte UID im Protokoll');
+});
+
+test('AG F1: datum = Rückzahltag, die alte Einstufung wirkt aber im Februar (Rechnung und Zahlung 10.02.): ist ust-2026-Q1 festgeschrieben, sperrt die Zuordnung (409 GESPERRT, nichts geändert)', async () => {
+  bereit(); setze(P('o1'), ORIG); const alt = { ...(await alterFall('2026-02-10')), datum: '2026-05-12' }; setze(P('e1'), alt);
+  setze(`users/${USER}/festschreibung/ust-2026-Q1`, { status: 'festgeschrieben' });
+  const vorher = JSON.stringify(docs.get(P('e1')));
+  const r = await migration(aufruf());
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.fehler[0].code, 'GESPERRT');
+  assert.equal(JSON.stringify(docs.get(P('e1'))), vorher, 'nichts geschrieben');
+  docs.delete(`users/${USER}/festschreibung/ust-2026-Q1`);
   assert.equal((await migration(aufruf())).status, 200);
 });
