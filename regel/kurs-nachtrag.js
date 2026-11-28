@@ -322,9 +322,12 @@ export async function kursOffenMerken(kv, uid, jetzt) {
   try {
     if (!kv || !UID_MUSTER.test(String(uid || ''))) return;
     const k = `${KURSOFFEN_PRAEFIX}${uid}`;
+    const zeit = jetzt || new Date().toISOString();
     const alt = await kv.get(k);
-    if (alt) return;
-    await kv.put(k, JSON.stringify({ seit: jetzt || new Date().toISOString(), geprueft_monat: null }));
+    // AR N5: bei bestehendem Merker zählt n mit; der Tageslauf löscht den Merker nicht, wenn n während seines Laufs gestiegen ist (ein Beleg kam dazu)
+    let m = {};
+    try { m = alt ? (JSON.parse(alt) || {}) : {}; } catch { m = {}; }
+    await kv.put(k, JSON.stringify({ seit: m.seit || zeit, geprueft_monat: m.geprueft_monat ?? null, ...(m.cursor ? { cursor: m.cursor } : {}), ...(m.zyklus_offen === true ? { zyklus_offen: true } : {}), n: (Number.isSafeInteger(m.n) ? m.n : 0) + 1 }));
   } catch { /* der Tageslauf holt sonst nichts nach: Hinweis im Protokoll */ console.warn('kursoffen_merker_fehler'); }
 }
 
@@ -363,6 +366,8 @@ export async function kursNachtragLauf(deps) {
     const start = ((runde * MAX_KONTEN_JE_LAUF) % n + n) % n;
     const anzahl = Math.min(n, MAX_KONTEN_JE_LAUF);
     const sichern = async (fn) => { try { await fn(); } catch { try { console.warn('kursoffen_merker_fehler'); } catch { /* nichts */ } } }; // ein KV-Fehler darf den Lauf und die Rotation nie stören
+    // Merker schreiben/löschen, ohne einen Beleg zu verlieren, der während des Laufs dazukam (Zähler n höher als zu Beginn): dann bleibt der Merker mit dem neuen Zähler bestehen
+    const merkerZaehlerNeu = async (name, n0) => { try { const m2 = JSON.parse((await kv.get(name)) || '{}') || {}; return Number.isSafeInteger(m2.n) && m2.n > n0 ? m2.n : null; } catch { return null; } };
     for (let i = 0; i < anzahl; i += 1) {
       if (ergebnis.konten > 0 && ergebnis.verbraucht >= gesamt - BUDGET_JE_KONTO) break; // Gesamtobergrenze: keine neuen Konten mehr (der Rest kommt über die Rotation)
       const name = namen[(start + i) % n];
@@ -372,6 +377,7 @@ export async function kursNachtragLauf(deps) {
       try { marker = JSON.parse((await kv.get(name)) || '{}') || {}; } catch { marker = {}; }
       const mitEndgueltig = marker.geprueft_monat !== monat;
       const startNach = typeof marker.cursor === 'string' && marker.cursor ? marker.cursor : null;
+      const n0 = Number.isSafeInteger(marker.n) ? marker.n : 0;
       const r = await kontoFn({ uid, deps, mitEndgueltig, startNach });
       ergebnis.konten++;
       ergebnis.geschrieben += r.geschrieben || 0;
@@ -383,6 +389,7 @@ export async function kursNachtragLauf(deps) {
       if (r.weiter) { // Konto noch nicht bis zum Ende der Liste gelesen: Cursor merken, Merker bleibt
         marker.cursor = r.weiter;
         if (mitEndgueltig) marker.geprueft_monat = monat;
+        { const nn = await merkerZaehlerNeu(name, n0); if (nn) marker.n = nn; }
         await sichern(() => kv.put(name, JSON.stringify(marker)));
         continue;
       }
@@ -391,7 +398,9 @@ export async function kursNachtragLauf(deps) {
       marker.zyklus_offen = false;
       if (mitEndgueltig) marker.geprueft_monat = monat;
       // nichts mehr offen (über alle Seiten des Durchlaufs) und diesen Monat geprüft: Merker entfernen (der nächste Beleg in Fremdwährung legt ihn wieder an)
-      if (alleErledigt && marker.geprueft_monat === monat) { await sichern(() => kv.delete(name)); ergebnis.geloescht++; } else await sichern(() => kv.put(name, JSON.stringify(marker)));
+      const nn = await merkerZaehlerNeu(name, n0);
+      if (nn) marker.n = nn;
+      if (alleErledigt && marker.geprueft_monat === monat && !nn) { await sichern(() => kv.delete(name)); ergebnis.geloescht++; } else await sichern(() => kv.put(name, JSON.stringify(marker)));
     }
   } catch (e) {
     try { console.warn('kurs_nachtrag_lauf_fehler ' + JSON.stringify({ art: String(e && e.name || 'Error').slice(0, 40) })); } catch { /* nichts */ }

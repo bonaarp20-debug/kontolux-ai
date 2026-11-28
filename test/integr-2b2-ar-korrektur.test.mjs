@@ -287,3 +287,16 @@ test('M3/M5 Entsperrt: ist der Zeitraum nicht mehr festgeschrieben, wird der zur
   assert.equal(dokStatus('e01'), 'endgueltig');
   assert.ok(!docs.has(KLAERLISTE(USER, 'e01')), 'Eintrag erledigt');
 });
+
+// ── N5: ein Beleg, der während des Tageslaufs dazukommt, verliert seinen Merker nicht ───────────────────────
+import { kursOffenMerken } from '../regel/kurs-nachtrag.js';
+test('N5 Merker: kommt während des Laufs ein neuer Beleg in Fremdwährung (Merker existiert schon), löscht der Lauf den Merker nicht', async () => {
+  zuruecksetzen();
+  const name = `${KURSOFFEN_PRAEFIX}${USER}`;
+  kvMap.set(name, JSON.stringify({ seit: '2026-10-01T00:00:00.000Z', geprueft_monat: null }));
+  await kursNachtragLauf(deps({ kontoFn: async ({ uid }) => { await kursOffenMerken(env.PROFIL_KV, uid); return { geschrieben: 0, klaerliste: 0, offen: 0, warten: 0, verbraucht: 3 }; } }));
+  assert.ok(kvMap.has(name), 'Merker bleibt, der neue Beleg wird beim nächsten Lauf geprüft');
+  // ohne Zwischenfall wird er weiter entfernt
+  await kursNachtragLauf(deps({ heute: '2026-11-04', kontoFn: async () => ({ geschrieben: 0, klaerliste: 0, offen: 0, warten: 0, verbraucht: 3 }) }));
+  assert.ok(!kvMap.has(name), 'nichts offen und nichts Neues: Merker entfernt');
+});
