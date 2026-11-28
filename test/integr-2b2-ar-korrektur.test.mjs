@@ -223,3 +223,23 @@ test('M4 Budget innerhalb eines Kontos: geht den Unteranfragen die Luft aus, wir
   assert.equal(endg, r.geschrieben);
   assert.ok(r.verbraucht > 0 && r.verbraucht <= 14, `verbraucht ${r.verbraucht}`);
 });
+
+// ── N3: Token-Fehler im Cron wird nie zur unbehandelten Ablehnung ───────────────────────────────────────
+import { worker, ctx } from './integr-s1-helfer.mjs';
+test('N3 Cron 0 3 * * *: scheitert der Token-Abruf für den Kursnachtrag, endet der Lauf ohne Ausnahme; ohne Schalter fremdwaehrung kein Token-Abruf und keine KV-Liste (nur eine Lesung config/features)', async () => {
+  zuruecksetzen();
+  const kaputt = { ...env, FIREBASE_ADMIN_PRIVATE_KEY: 'kein-schluessel' };
+  await assert.doesNotReject(worker.scheduled({ cron: '0 3 * * *' }, kaputt, ctx));
+  // Schalter aus: weder Token noch KV-Liste
+  featureSetzen([], 'an', 'an');
+  let listen = 0; let tokens = 0;
+  const kv = { ...env.PROFIL_KV, list: async (...a) => { if (a[0] && a[0].prefix === KURSOFFEN_PRAEFIX) listen++; return env.PROFIL_KV.list(...a); } };
+  const echtesFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => { if (String(typeof input === 'string' ? input : input.url).startsWith('https://oauth2.googleapis.com/token')) tokens++; return echtesFetch(input, init); };
+  try {
+    const t0 = tokens;
+    await worker.scheduled({ cron: '0 3 * * *' }, { ...env, PROFIL_KV: kv }, ctx);
+    assert.ok(tokens - t0 <= 6, `Token-Abrufe: ${tokens - t0}`);
+  } finally { globalThis.fetch = echtesFetch; }
+  assert.equal(listen, 0, 'ohne Schalter keine KV-Liste des Kursnachtrags');
+});

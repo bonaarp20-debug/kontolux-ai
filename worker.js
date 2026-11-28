@@ -43,7 +43,7 @@ import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteu
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
 import { kodiereWert as kodiereFirestoreWert, kodiereFelder as kodiereFirestoreFelder, erzeugeSchicht as featuresSchicht, schreibe, zeitstempel } from './regel/firestore.js';
 import { fremdInfoVormerken, fremdPlattformVormerken, fremdAbflussVormerken, abflussAngaben, fremdFeldBauen, stripeBalanceTransaktionLaden, shopifyPresentment, istManagedMarkets, shopifyFremdFreigegeben, shopifyChannelLiable, shopifyGatewayUnbekannt } from './regel/fremd-feld.js'; // Stufe 2b-II W2: Feld fremd an Einnahmen in Fremdwährung
-import { kursNachtragFuerKonto, kursNachtragLauf, kursOffenMerken, fremdwaehrungOptionen } from './regel/kurs-nachtrag.js'; // Stufe 2b-II W3: Kursnachtrag
+import { kursNachtragFuerKonto, kursNachtragLauf, kursNachtragCron, kursOffenMerken, fremdwaehrungOptionen } from './regel/kurs-nachtrag.js'; // Stufe 2b-II W3: Kursnachtrag
 import { SIGFEHLER_HEADER, konfigAusEnv as integrationKonfigAusEnv, zaehleSignaturfehler, zaehleBeleg, leseBelegZaehler, werteAusFields as ueberwachungWerteAusFields, ueberwachungZustand } from './regel/integr-fundament.js'; // Integrationen Stufe 2a
 import { REGEL_SAMMLUNGEN, REGEL_UNTERSAMMLUNGEN, untersammlungenLoeschen, untersammlungenExport, untersammlungLesen, profilRestLoeschen } from './regel/archiv.js';
 // KX-N7: Speicherdauer-Löschläufe (regel/loeschlaeufe*.js), alle hinter Schaltern LOESCHLAUF_* (Standard aus)
@@ -882,7 +882,8 @@ export default {
       // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse, fehlt = aus: nichts passiert); Fehler brechen den Cron nie ab
       await ustKurseTagesLauf({ ...regelAbhaengigkeiten(env), kv: env.PROFIL_KV, alarm: (code, details) => ustKurseAlarm(env, code, details) }).catch(e => console.error('Kurstabelle:', e.message));
       // Stufe 2b-II W3: Kursnachtrag für vorgemerkte Konten (Schalter fremdwaehrung je Konto, fehlt = nichts)
-      await kursNachtragLauf({ ...kursNachtragDeps(env, await getGoogleAccessToken(env, FIRESTORE_SCOPE)), heute: berlinDatumAlsString() }).catch(e => console.error('Kursnachtrag:', e.message));
+      // Gegenlesung AR N3: Token-Abruf und Lauf in einem .catch; ohne den Schalter fremdwaehrung nur eine Lesung config/features
+      await kursNachtragCron({ tokenHolen: () => getGoogleAccessToken(env, FIRESTORE_SCOPE), baueDeps: (t) => kursNachtragDeps(env, t), heute: berlinDatumAlsString() }).catch(e => console.error('Kursnachtrag:', e.message));
       return;
     }
     await sendMonthlyReminders(env);

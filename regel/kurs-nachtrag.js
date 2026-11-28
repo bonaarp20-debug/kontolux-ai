@@ -398,3 +398,13 @@ export async function kursNachtragLauf(deps) {
   }
   return ergebnis;
 }
+
+// Einstieg des Tageslaufs im Cron (AR N3): erst Token, dann EINE Lesung config/features; ist die Funktion global aus, passiert nichts weiter (keine KV-Liste, kein Konto-Zugriff).
+// Der Aufrufer fängt jede Ausnahme (auch den Token-Fehler) mit .catch ab. tokenHolen: () => Promise<Token>, baueDeps: (token) => deps für kursNachtragLauf.
+export async function kursNachtragCron({ tokenHolen, baueDeps, heute, fetchFn }) {
+  const token = await tokenHolen();
+  const fs = erzeugeSchicht({ token, fetchFn: fetchFn || ((...a) => globalThis.fetch(...a)), budget: 2 });
+  const d = await fs.get(CONFIG_PFAD);
+  if (!featureAktiv(configBereinigen(d ? d.daten : null), FEATURE_FREMDWAEHRUNG)) return { aus: true };
+  return kursNachtragLauf({ ...baueDeps(token), heute });
+}
