@@ -39,6 +39,7 @@ import { klaerungFreigegeben } from './migration.js';
 import { altFestMonate, altMonateSperren } from './klaerung-altmonat.js';
 import { belegeFuerKern } from './festschreibung-kern.js';
 import { plattformDatenDesBelegs, CODE_UNGEPRUEFT } from './plattform-signatur.js';
+import { klaerungSperren } from './erstattung-korrektur.js'; // Stufe 2b-I S0/S3
 
 // APP-B2 (BP-21a-A, 15.11.2026): Plattformbelege mit Kunde im Ausland (plattform_daten.fall 'auslandskunde', BP-21a-W). Deutsche Steuer nur mit
 // antwort.grundlage 'eu_b2c_unter_grenze' UND der Sammelbestätigung des Nutzers am Steuerprofil für das Belegjahr (eu_b2c_grenze[jahr].unter_grenze
@@ -317,7 +318,8 @@ export async function regelKlaerungBeleg(body, env, cors = {}, deps = {}) {
     const profil = docs.get(aktuellPfad(uid))?.daten;
     if (!profilBereit(profil)) return fehlerAntwort(409, 'PROFIL_NICHT_BESTAETIGT', cors);
     const pdUngeprueft = await plattformDatenUngeprueft(env, uid, ids, docs);
-    const kontext = { pdUngeprueft, profil, steuerwahl, grundlage: body.antwort.grundlage, ...(ossAntwort ? { oss: { leistungsart: body.antwort.leistungsart } } : {}), ...(landAusAntwort(body.antwort) ? { land: landAusAntwort(body.antwort) } : {}), zeit, stichtag: zeit.slice(0, 10), anfrage_id: body.anfrage_id, festPerioden: [], kernOptionen: await kernOptionenFuerKontoLaden(uid, configBereinigen(docs.get(CONFIG_PFAD)?.daten), { fs }) }; // E-B (A1): Kern-Optionen für die Sperrprüfung; FIX-EB (F4): Zustimmung je Konto wie die Festschreibung
+    const sperren = klaerungSperren(configBereinigen(docs.get(CONFIG_PFAD)?.daten), uid); // Stufe 2b-I: Fremdwährung und markierte Erstattungen nicht klären (null = beide Schalter aus, alles wie heute)
+    const kontext = { ...(sperren ? { sperren } : {}), pdUngeprueft, profil, steuerwahl, grundlage: body.antwort.grundlage, ...(ossAntwort ? { oss: { leistungsart: body.antwort.leistungsart } } : {}), ...(landAusAntwort(body.antwort) ? { land: landAusAntwort(body.antwort) } : {}), zeit, stichtag: zeit.slice(0, 10), anfrage_id: body.anfrage_id, festPerioden: [], kernOptionen: await kernOptionenFuerKontoLaden(uid, configBereinigen(docs.get(CONFIG_PFAD)?.daten), { fs }) }; // E-B (A1): Kern-Optionen für die Sperrprüfung; FIX-EB (F4): Zustimmung je Konto wie die Festschreibung
     // KERN-C3 (G-OSS F1): bei der OSS-Klärung bestätigte Belege nach dem Überschreiten bestimmen (Kontext selbst gelesen, siehe umstellbareIds)
     if (ossAntwort) {
       const angefragt = ids.map((id) => ({ id, daten: docs.get(dokPfad(uid, id))?.daten })).filter((z) => istObjekt(z.daten));

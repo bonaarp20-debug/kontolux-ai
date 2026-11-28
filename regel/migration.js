@@ -51,6 +51,7 @@ import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
 import { aktuellPfad } from './steuerprofil.js';
 import { legacyHash } from './drift.js';
 import { klaerungEinheit, KLAERUNG_MAX, KLAERUNG_WAHLEN } from './klaerung.js';
+import { klaerungSperren } from './erstattung-korrektur.js'; // Stufe 2b-I S0/S3
 
 export { KLAERUNG_MAX, KLAERUNG_WAHLEN, klaerungEinheit, klaerungEingabe, KLAERBARE_GRUENDE } from './klaerung.js';
 
@@ -693,7 +694,8 @@ async function klaerungAusfuehren(fs, uid, body, zeit, cors) {
   const profil = docs.get(aktuellPfad(uid))?.daten;
   if (!profilBereit(profil)) return fehlerAntwort(409, 'PROFIL_NICHT_BESTAETIGT', cors);
   const steuerwahl = body.antwort.steuerwahl;
-  const kontext = { profil, steuerwahl, zeit, stichtag: zeit.slice(0, 10), anfrage_id: body.anfrage_id, festPerioden: [], kernOptionen: await kernOptionenFuerKontoLaden(uid, configBereinigen(docs.get(CONFIG_PFAD)?.daten), { fs }) }; // E-B (A1); FIX-EB (F4): Zustimmung je Konto wie die Festschreibung
+  const sperren = klaerungSperren(configBereinigen(docs.get(CONFIG_PFAD)?.daten), uid); // Stufe 2b-I (S0/S3); null = beide Schalter aus, alles wie heute
+  const kontext = { ...(sperren ? { sperren } : {}), profil, steuerwahl, zeit, stichtag: zeit.slice(0, 10), anfrage_id: body.anfrage_id, festPerioden: [], kernOptionen: await kernOptionenFuerKontoLaden(uid, configBereinigen(docs.get(CONFIG_PFAD)?.daten), { fs }) }; // E-B (A1); FIX-EB (F4): Zustimmung je Konto wie die Festschreibung
   let einheiten = ids.map((id) => klaerungEinheit(uid, id, docs.get(dokPfad(uid, id)), kontext));
   // Festgeschriebene und gerade gesperrte Zeiträume nur lesen, wenn überhaupt etwas geschrieben würde (eine Unteranfrage)
   if (einheiten.some((e) => e.write)) {

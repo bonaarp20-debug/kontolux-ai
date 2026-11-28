@@ -35,6 +35,7 @@ import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLese
 // NP-05/BP-13: Schreibweg v2 im Kern-Modus 'an' (steuer im selben PATCH wie die Legacy-Felder)
 import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren } from './regel/schreibweg-v2.js';
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
+import { erstattungKorrekturFelder, fremdwaehrungSperreAn, fremdwaehrungSperren } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
 import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
 import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
@@ -7855,6 +7856,9 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
   const docId = dedupHash ? `beleg_webhook_${dedupHash}` : `beleg_webhook_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
   const firestoreUrl = `https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/users/${userId}/dokumente/${docId}${dedupHash ? '?currentDocument.exists=false' : ''}`;
 
+  // Stufe 2b-I S0 (Schalter fremdwaehrung_sperre, fehlt = aus): Einnahme in Fremdwährung gilt als offen (ust_unklar), auch beim Kleinunternehmer (Fund F1)
+  if (belegData.typ === 'rechnung_ausgehend' && istFremdwaehrungsText(belegData.buchungstext) && await fremdwaehrungSperreAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) fremdwaehrungSperren(belegData);
+
   const name = belegData.name || (belegData.absender ? `Beleg von ${belegData.absender}` : 'Beleg');
   const metadata = {
     fields: {
@@ -7873,6 +7877,7 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
       ...(belegData.sachkonto ? { sachkonto: { stringValue: belegData.sachkonto } } : {}),
       ...(belegData.buchungstext ? { buchungstext: { stringValue: belegData.buchungstext } } : {}),
       ...(belegData.storage_url ? { storage_url: { stringValue: belegData.storage_url } } : {}),
+      ...(belegData.ust_unklar === true ? { ust_unklar: { booleanValue: true } } : {}), // Stufe 2b-I S0
       ...(plattformRefGueltig(belegData.plattformRef) ? { plattform_ref: { stringValue: belegData.plattformRef } } : {}), // Stufe 2b-I S1: Plattform + ID der Zahlung, für die spätere Zuordnung einer Erstattung (kein Schalter, ohne Wirkung)
       betrag_netto: { doubleValue: belegData.betrag_netto != null ? belegData.betrag_netto : nettoAusBrutto(belegData.betrag, belegData.mwst_satz) }
     }

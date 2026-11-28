@@ -56,7 +56,7 @@ export const FEATURE_NAME_MUSTER = /^[a-z][a-z0-9_]{0,39}$/;
 export const FEATURES_MAX = 40;
 // Diese Funktionen hängen am Kern und gehen bei kern_max 'aus' mit aus
 // KASSE-P1b: auch das Kassenbuch (Tagesabschluss-Belege sind reine Kern-Belege v2, ohne Kern gäbe es keine Wirkung)
-const KERN_ABHAENGIG = ['migration', 'festschreibung', 'kasse'];
+const KERN_ABHAENGIG = ['migration', 'festschreibung', 'kasse', 'erstattung_korrektur']; // Stufe 2b-I: der Korrekturbeleg ist ein Kern-Beleg v2, kern_max 'aus' schaltet ihn mit ab
 // Standard ohne lesbare Konfiguration: Schreibwege auf Belege und Perioden bleiben aus (tot geschaltet bis zur Freigabe,
 // migration-rollout.md 6.1 Schritt 3). Das Steuerprofil ist eine Nutzerangabe ohne Belegwirkung und bleibt an.
 const FEATURE_STANDARD = { steuerprofil: true, migration: false, festschreibung: false };
@@ -206,6 +206,18 @@ export const FEATURES_KASSE = Object.freeze(['kasse', 'kasse_ki', FEATURE_KASSE_
 // der Integration. Keine Kontenliste (nicht in FEATURES_KASSE): nur globaler Schalter. Die Liste schaltet nichts; sie dient Drehbuch und Paritätstest.
 export const FEATURE_INTEGRATIONEN_VERWALTEN = 'integrationen_verwalten';
 export const FEATURES_INTEGRATIONEN = Object.freeze([FEATURE_INTEGRATIONEN_VERWALTEN]);
+// Integrationen Stufe 2b-I (Erstattungen der Plattformen als Korrekturbeleg, Sofortsperre Fremdwährung). Beide Namen: fehlt oder nicht lesbar = aus (featureAktiv,
+// nicht in FEATURE_STANDARD); in der App (Lader) gilt ein fehlender Name als an, das Drehbuch setzt sie vor dem App-Deploy ausdrücklich auf 'aus'.
+//   erstattung_korrektur: schreibt Erstattungen/Rückbuchungen mit gefundenem Original als Korrekturbeleg v2 (Zahlenwirkung UStVA/EÜR) und stellt den DATEV-Export
+//     von geratenem Satz auf den Satz aus dem Beleg um. MIT AGB-Bindung (FEATURES_AGB_ERSTATTUNG, Fassung wie Release B): wie plattform ändert die Funktion
+//     Steuerzahlen und Buchungen des Kontos. Hängt am Kern (KERN_ABHAENGIG). Bewusst nicht in FEATURES_AGB_RELEASE_B (diese Liste ist mit dem Lader der App
+//     paritätsgetestet; die App trägt den Namen bei S5 selbst ein).
+//   fremdwaehrung_sperre: Einnahmen in Fremdwährung gelten als offen (ust_unklar), auch beim Kleinunternehmer; die Sammelklärung nimmt sie nicht an. OHNE
+//     AGB-Bindung: die Sperre nimmt nur Beträge aus den Summen (Zwischenwert), sie bucht nichts.
+export const FEATURE_ERSTATTUNG_KORREKTUR = 'erstattung_korrektur';
+export const FEATURE_FREMDWAEHRUNG_SPERRE = 'fremdwaehrung_sperre';
+export const FEATURES_INTEGRATIONEN_2B = Object.freeze([FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG_SPERRE]);
+export const FEATURES_AGB_ERSTATTUNG = Object.freeze([FEATURE_ERSTATTUNG_KORREKTUR]);
 // KASSE-P1b (M15): Mindestfassung der Nutzungsbedingungen für das Kassenbuch (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS). P6-Fassungs-Commit
 // (23.11.2026): echte Fassung mit den Kassenbuch-Texten (Nutzungsbedingungen 2b/2c, Stand 25. November 2026), gleich App AGB_VERSION und Lader
 // AGB_MINDESTFASSUNG_KASSE (scripts/rollout-vorpruefung.mjs). Das Datum darf nicht nach dem Deploy-Tag liegen (agbZustimmungPruefen in worker.js lehnt

@@ -29,6 +29,7 @@ import { istObjekt } from './gemeinsam.js';
 import { schreibe } from './firestore.js';
 import { legacyHash, steuerGueltig } from './drift.js';
 import { wirkPerioden } from './schreibweg-v2.js';
+import { klaerungSperrCode } from './erstattung-korrektur.js'; // Stufe 2b-I (S0/S3): Fremdwährung und markierte Erstattungen klärt die Sammelklärung nicht
 
 export const KLAERUNG_MAX = 100;
 export const KLAERUNG_WAHLEN = Object.freeze({
@@ -97,6 +98,9 @@ export function klaerungEinheit(uid, id, dok, kontext) {
   const d = istObjekt(dok.daten) ? dok.daten : {};
   const gespeichert = istObjekt(d.steuer) ? d.steuer : null;
   if (d.gesperrt === true || (gespeichert && gespeichert.gesperrt === true)) return { id, write: null, code: 'gesperrt' };
+  // Stufe 2b-I: nur mit kontext.sperren (aus den Schaltern fremdwaehrung_sperre/erstattung_korrektur), sonst unverändert
+  const sperrCode = klaerungSperrCode(d, kontext.sperren);
+  if (sperrCode) return { id, write: null, code: sperrCode };
   const pf = istObjekt(kontext.plattform) ? kontext.plattform : null;
   if (istPlattformAuslandsbeleg(d) && !pf) return { id, write: null, code: 'plattform_grenze_fehlt' };
   const zusatzGruende = pf && Array.isArray(pf.gruende) ? pf.gruende : [];
