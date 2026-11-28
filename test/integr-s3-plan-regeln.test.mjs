@@ -234,7 +234,7 @@ test('Erstattung ohne objekt_ref: OBJEKT_REF_FEHLT (nie als offen gebucht); Deck
   assert.equal(codes[b.z], 'BETRAG_WEICHT_AB');
   assert.equal(codes[c.z], 'DECKUNG_FEHLT');
   assert.equal(p.belege.length, 0);
-  assert.deepEqual(p.deckung, { gedeckt: 0, moeglicherweise_gedeckt: 1, fehlt_im_webhook: 0, betrag_weicht_ab: 1 });
+  assert.deepEqual(p.deckung, { gedeckt: 0, moeglicherweise_gedeckt: 2, fehlt_im_webhook: 0, betrag_weicht_ab: 1 }, 'OBJEKT_REF_FEHLT zählt als möglicherweise gedeckt (Vertrag 9.1)');
 });
 
 test('Ergebnis von korrekturBauen (Grund) macht die Zeile zu KORREKTUR_<GRUND> unter Prüfen', async () => {

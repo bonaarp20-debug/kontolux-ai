@@ -162,7 +162,7 @@ test('Beleg-IDs sind unabhängig von Import-ID, Aufrufteil, Datei und Profilvers
   const a = zeile({ ref: 'txn_TEST_I1', brutto: 5950, gebuehr: -114 });
   const k = { deckung: { [a.z]: GEDECKT() } };
   const e1 = eingabe([a], { kontext: k, bestaetigungen: BEST_RC(114) });
-  const e2 = eingabe([a], { kontext: k, bestaetigungen: BEST_RC(114) });
+  const e2 = eingabe([{ ...a, profil_version: 2 }], { kontext: k, bestaetigungen: BEST_RC(114) });
   e2.datei_sha256 = 'f'.repeat(64); e2.teil = 3; e2.teile = 5; e2.profil_version = 2;
   const p1 = await planBilden(e1); const p2 = await planBilden(e2);
   assert.notEqual(p1.import_id, p2.import_id);
