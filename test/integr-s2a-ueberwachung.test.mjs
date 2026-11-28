@@ -201,3 +201,28 @@ test('U-M3: Nach save mit Zugangsdaten und nach url_erneuern meldet get kein "st
   u = (await settings({ action: 'get', plattform: 'sumup' })).body.ueberwachung;
   assert.equal(u.zustand, 'wartet');
 });
+
+// ── Dritte Korrekturrunde: U-N5 (Tagesfelder aufräumen), U-N6 (Bremse) ─────────────────────────────────────
+test('U-N5: Beim Zählen werden Tagesfelder älter als 7 Tage gelöscht, die letzten 7 Tage bleiben', async () => {
+  zuruecksetzen(); config('stripe', { stripe_signing_secret: S(SS) }, '19');
+  const d = docs.get(pfad('stripe'));
+  d[sigfehlerFeld(tageZurueck(tagBerlin(), 2))] = { integerValue: '3' };
+  d[sigfehlerFeld(tageZurueck(tagBerlin(), 10))] = { integerValue: '4' };
+  d[sigfehlerFeld(tageZurueck(tagBerlin(), 12))] = { integerValue: '2' };
+  await stripeSchlecht();
+  const nach = docs.get(pfad('stripe'));
+  assert.equal(nach[sigfehlerFeld(tagBerlin())].integerValue, '1');
+  assert.equal(nach[sigfehlerFeld(tageZurueck(tagBerlin(), 2))].integerValue, '3');
+  assert.equal(nach[sigfehlerFeld(tageZurueck(tagBerlin(), 10))], undefined);
+  assert.equal(nach[sigfehlerFeld(tageZurueck(tagBerlin(), 12))], undefined);
+});
+
+test('U-N6: Je Integration werden höchstens 30 abgelehnte Signaturen je Minute gezählt (Schutz vor Schreibflut mit bekannter URL); die Antwort bleibt 400', async () => {
+  zuruecksetzen(); config('stripe', { stripe_signing_secret: S('whsec_integrationstest_123456') }, '19');
+  api.commits.length = 0;
+  let status400 = 0;
+  for (let i = 0; i < 80; i++) { const r = await stripeSchlecht(); if (r.status === 400) status400++; }
+  assert.equal(status400, 80);
+  const gezaehlt = Number(docs.get(pfad('stripe'))[sigfehlerFeld(tagBerlin())].integerValue);
+  assert.ok(gezaehlt <= 30 && gezaehlt >= 5, `gezählt: ${gezaehlt}`);
+});

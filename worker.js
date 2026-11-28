@@ -8030,7 +8030,9 @@ async function mitEmpfangsnachweis(antwortPromise, url, env) {
   // Stufe 2a: abgelehnte Signatur (nur die Handler setzen den internen Header, nachdem URL-Geheimnis und Konfiguration gestimmt haben): nur zählen, nie Inhalt speichern
   if (res.headers.get(SIGFEHLER_HEADER)) {
     const [, plattformS, userIdS] = url.pathname.split('/').filter(Boolean);
-    if (userIdS && WEBHOOK_SECRET_FELDER[plattformS]) {
+    // Dritte Korrekturrunde (U-N6): höchstens 30 Zählungen je Minute und Integration (Speicher je Isolate wie die anderen Bremsen): wer die geheime URL kennt, löst sonst je
+    // abgelehnter Anfrage einen Firestore-Schreibvorgang aus. Die Antwort (400) bleibt gleich; "gehäuft" (ab 5) ist lange vorher erreicht.
+    if (userIdS && WEBHOOK_SECRET_FELDER[plattformS] && checkRateLimit(`sigfehler|${userIdS}|${plattformS}`, 30, 60000)) {
       try {
         const adminToken = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
         await zaehleSignaturfehler(featuresSchicht({ token: adminToken, fetchFn: (...a) => fetch(...a), budget: 2 }), userIdS, plattformS, berlinDatumAlsString(), new Date().toISOString());
@@ -11501,7 +11503,8 @@ async function handleShopifyWebhook(request, url, env, cors) {
       let kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(configFields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
       if (fremdwaehrungAnwenden(belegData, waehrungShopify, firestoreValue(configFields.mwst_setting))) kategorie = belegData.kategorie || null;
       // Stufe 2a (f): Passt das Netto der Plattform nicht zum Satz des Belegs (gewählter Satz, Auslandskunde, Fremdwährung), wird es weggelassen: kein falscher Wert.
-      if (belegData.betrag_netto != null && Math.abs(belegData.betrag_netto - nettoAusBrutto(belegData.betrag, belegData.mwst_satz)) > 0.02) delete belegData.betrag_netto;
+      // Dritte Korrekturrunde (U-N9): nur bei einem aus der Integration gewählten Satz (19, 7); stammt der Satz nicht aus der Integration (offen, Auslandskunde), bleibt das richtige Plattform-Netto erhalten.
+      if (belegData.betrag_netto != null && (belegData.mwst_satz === '19' || belegData.mwst_satz === '7' || firestoreValue(configFields.mwst_setting) === 'keine') && Math.abs(belegData.betrag_netto - nettoAusBrutto(belegData.betrag, belegData.mwst_satz)) > 0.02) delete belegData.betrag_netto;
       try {
         const profilDoc = await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken);
         const skr = firestoreValue(profilDoc?.fields?.datev_skr) || 'SKR03';

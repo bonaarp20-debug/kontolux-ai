@@ -89,6 +89,7 @@ globalThis.fetch = async (input, init = {}) => {
       const neu = { ...(docs.get(pfad) || {}) };
       const maske = x.updateMask?.fieldPaths;
       for (const [k, v] of Object.entries(x.update.fields || {})) if (!maske || maske.includes(k)) neu[k] = v;
+      for (const k of maske || []) if (!(k in (x.update.fields || {})) && !(x.updateTransforms || []).some((t) => t.fieldPath === k)) delete neu[k]; // Maskenfeld ohne Wert löscht das Feld (wie Firestore)
       for (const t of x.updateTransforms || []) if (t.increment) neu[t.fieldPath] = { integerValue: String((Number(neu[t.fieldPath]?.integerValue || 0)) + Number(t.increment.integerValue ?? t.increment.doubleValue)) };
       docs.set(pfad, neu);
     }

@@ -56,7 +56,9 @@ export const sigfehlerFeld = (tag) => `sigfehler_${String(tag).replace(/-/g, '')
  */
 export async function zaehleSignaturfehler(fs, uid, plattform, tag, jetztIso) {
   const pfad = `users/${uid}/webhook_secrets/${plattform}`;
-  await fs.commit([schreibe.erhoehen(pfad, { sigfehler_letzter: zeitstempel(jetztIso) }, ['sigfehler_letzter'], { [sigfehlerFeld(tag)]: 1 }, { exists: true })]);
+  // Dritte Korrekturrunde (U-N5): Tagesfelder älter als 7 Tage (die Überwachung liest nur die letzten 7) werden beim Zählen mit gelöscht (Maskenfeld ohne Wert)
+  const alte = []; for (let i = 8; i <= 21; i++) alte.push(sigfehlerFeld(tageZurueck(tag, i)));
+  await fs.commit([schreibe.erhoehen(pfad, { sigfehler_letzter: zeitstempel(jetztIso) }, ['sigfehler_letzter', ...alte], { [sigfehlerFeld(tag)]: 1 }, { exists: true })]);
 }
 
 // ── 3. Belegzähler je Konto und Monat ───────────────────────────────────────────────────────────────────────────

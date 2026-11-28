@@ -156,6 +156,14 @@ test('(f) Shopify über den Webhook: gemischte Sätze lassen das Plattform-Netto
   assert.equal(netto(107), 89.92, 'einheitlich 7 % bei gewähltem Satz 19 %: passt nicht zum Satz, weggelassen');
 });
 
+test('U-N9: Stammt der Satz nicht aus der Integration (Satz offen, kein Satz gewählt), bleibt das gelieferte Plattform-Netto erhalten; bei gewähltem Satz und abweichendem Netto weiter weggelassen', async () => {
+  zuruecksetzen(); config('shopify', { webhook_secret: S(SHOP) }, 'offen');
+  await shopify(bestellung({ id: 21, total_price: '119.00', total_tax: '19.00', tax_lines: [{ price: '19.00', rate: 0.19 }] }), 'w21');
+  const b = belege('shopify_webhook').find((x) => w(x, 'betrag') === 119);
+  assert.equal(w(b, 'mwst_satz'), 'keine');
+  assert.equal(w(b, 'betrag_netto'), 100, 'Plattform-Netto bleibt, Satz offen');
+});
+
 // ── (h) Digistore24: Sortierung ohne Beachtung der Groß-/Kleinschreibung ────────────────────────────────────
 function digi(felder, sortierung, passphrase = PASS) {
   const keys = Object.keys(felder).filter((k) => felder[k] !== '' && felder[k] !== '0');
