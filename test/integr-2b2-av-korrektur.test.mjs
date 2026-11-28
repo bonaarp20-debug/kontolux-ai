@@ -7,7 +7,7 @@ import { kursNachtragLauf, kursNachtragFuerKonto, KURSOFFEN_PRAEFIX, KLAERLISTE 
 import { regelErstattungZuordnen } from '../regel/erstattung-zuordnen.js';
 import { driftStatus } from '../regel/drift.js';
 import { fakeFirestore } from './regel-fake-firestore.mjs';
-import { zuruecksetzen, USER, featureSetzen, kvMap, env, docs, api } from './integr-s1-helfer.mjs';
+import { zuruecksetzen, USER, featureSetzen, kvMap, env, docs, api, config, post, S, stripeSigniert } from './integr-s1-helfer.mjs';
 
 const setze = (pfad, obj) => docs.set(pfad, kodiereFelder(obj));
 const lies = (pfad) => (docs.has(pfad) ? dekodiereFelder(docs.get(pfad)) : null);
@@ -182,4 +182,52 @@ test('AV-M3 Neuzuordnung nach Drift über bezahlt_am bei festgeschriebenem Q2: G
     assert.equal(r.json.periode_id, 'ust-2026-Q2');
   }
   assert.equal(fs.lies(P('e1')).steuer.rueckzahlung.datum, '2026-05-12', 'die gemeldete Minderung bleibt in Q2');
+});
+
+test('AV-M2 Plattformen, deren Referenz die Zahlung bezeichnet (Digistore24): Duplikat nur bei gleicher Referenz, Art, Betrag und Zahltag; zwei Teilerstattungen mit anderem Betrag derselben Zahlung bleiben möglich', async () => {
+  const q = 'digistore24_webhook';
+  const o = ORIG({ quelle: q, plattform_ref: 'digistore24:ord_1' });
+  const alt = (extra = {}) => ALTFALL({ quelle: q, plattform_ref: 'digistore24:tx_1', buchungstext: 'Digistore24-Rückerstattung (Verkäuferanteil): Kurs', ...extra });
+  const a = umgebung({ o1: o, a1: alt(), a2: alt(), a3: alt({ betrag: 10 }) });
+  assert.equal((await a.rufe('a1', 'o1', { altfall_bestaetigt: true })).status, 200);
+  assert.equal(fehlerCode(await a.rufe('a2', 'o1', { altfall_bestaetigt: true })), 'DUPLIKAT_ERSTATTUNG', 'gleiche Referenz, Betrag und Tag');
+  assert.equal((await a.rufe('a3', 'o1', { altfall_bestaetigt: true })).status, 200, 'anderer Betrag: eine eigene Teilerstattung');
+});
+
+// Webhook-Weg (kein Duplikat-Schutz über andere Originale, aber über frühere Erstattungen desselben Originals): eine Erstattung, deren Referenz schon einem Beleg dieses Originals zugeordnet ist, wird nicht noch einmal gemindert
+test('AV-M2 Webhook: eine Stripe-Erstattung mit einer Referenz, die schon einem Beleg desselben Originals zugeordnet ist (alter Altfall), wird als Duplikat markiert (ohne_bezug, duplikat_erstattung), nicht noch einmal gemindert', async () => {
+  const SS = 'whsec_integrationstest_123456';
+  const unix = (j, m, t, h = 11) => Math.floor(Date.UTC(j, m - 1, t, h) / 1000);
+  const stripe = (obj, typ, id) => { const body = JSON.stringify({ id, type: typ, livemode: true, data: { object: obj } }); return post('stripe', body, stripeSigniert(body, SS)); };
+  zuruecksetzen();
+  config('stripe', { stripe_signing_secret: S(SS) }, '19');
+  featureSetzen(['erstattung_korrektur'], 'an', 'an');
+  setze(`users/${USER}/agb_zustimmung/z1`, { version: '2026-11-15-1' });
+  setze(`users/${USER}/steuerprofil/aktuell`, { status_verlauf: [{ gueltig_ab: '2020-01-01', status: 'regel' }], bestaetigt_am: '2026-01-01' });
+  await stripe({ id: 'pi_1', amount_received: 11900, currency: 'eur', created: unix(2026, 3, 10), description: 'Coaching', status: 'succeeded' }, 'payment_intent.succeeded', 'evt_pi_1');
+  const orig = [...docs.entries()].find(([p, f]) => p.startsWith(`users/${USER}/dokumente/`) && f.typ?.stringValue === 'rechnung_ausgehend');
+  assert.ok(orig, 'Original angelegt');
+  const origId = orig[0].split('/').pop();
+  setze(`users/${USER}/dokumente/altdup`, { typ: 'rechnung_eingehend', quelle: 'stripe_webhook', plattform_ref: 'stripe:re_1', korrektur_art: 'erstattung', erstattung: true, erstattung_status: 'zugeordnet', ursprung_id: origId, betrag: 59.5, bezahlt: true, bezahlt_am: '2026-05-12', mwst_satz: 'keine' });
+  await stripe({ id: 're_1', object: 'refund', amount: 5950, currency: 'eur', status: 'succeeded', payment_intent: 'pi_1', charge: 'ch_1', created: unix(2026, 5, 12) }, 'refund.created', 'evt_re_1');
+  const neu = [...docs.entries()].filter(([p, f]) => p.startsWith(`users/${USER}/dokumente/`) && !p.endsWith('/altdup') && f.typ?.stringValue === 'rechnung_eingehend').map(([, f]) => dekodiereFelder(f));
+  assert.equal(neu.length, 1, 'die neue Erstattung wurde geschrieben');
+  assert.equal(neu[0].erstattung_status, 'ohne_bezug');
+  assert.equal(neu[0].erstattung_grund, 'duplikat_erstattung');
+  assert.equal(neu[0].steuer, undefined, 'keine zweite Minderung');
+});
+
+test('AV-N5 Konto ohne AGB-Zustimmung (echte Funktion): aus mit dem echten, kleinen Verbrauch (nicht das Kontobudget)', async () => {
+  zuruecksetzen();
+  featureSetzen(['fremdwaehrung'], 'an', 'an');
+  const r = await kursNachtragFuerKonto({ uid: USER, deps: deps() });
+  assert.equal(r.aus, true);
+  assert.equal(r.grund, 'agb');
+  assert.ok(r.verbraucht >= 1 && r.verbraucht <= 6, `verbraucht ${r.verbraucht}`);
+});
+
+test('AV-M2 Stripe: die Referenz re_... bezeichnet die einzelne Erstattung, das Duplikat wird auch bei abweichendem Zahltag oder Betrag erkannt', async () => {
+  const { rufe } = umgebung({ o1: ORIG(), a1: ALTFALL(), a2: ALTFALL({ bezahlt_am: '2026-05-13', betrag: 30 }) });
+  assert.equal((await rufe('a1', 'o1', { altfall_bestaetigt: true })).status, 200);
+  assert.equal(fehlerCode(await rufe('a2', 'o1', { altfall_bestaetigt: true })), 'DUPLIKAT_ERSTATTUNG');
 });

@@ -17,7 +17,7 @@ import { schreibe, kodiereFelder, FirestoreFehler, BudgetFehler } from './firest
 import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
 import { aktuellPfad } from './steuerprofil.js';
 import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
-import { korrekturBauen, istFremdwaehrungstext, PLATTFORM_QUELLEN, fremdErstattungAus, ersteFestePeriode } from './erstattung-korrektur.js';
+import { korrekturBauen, istFremdwaehrungstext, PLATTFORM_QUELLEN, fremdErstattungAus, ersteFestePeriode, doppelteErstattungMitRef, GRUND_DUPLIKAT } from './erstattung-korrektur.js';
 
 export const ZUORDNEN_AKTION = 'erstattung_zuordnen';
 const DOK_ID_MUSTER = /^[A-Za-z0-9_.-]{1,200}$/;
@@ -125,11 +125,15 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     }
     const art = e.korrektur_art === 'rueckbuchung' ? 'rueckbuchung' : 'erstattung';
     const basis = { erstattung: true, korrektur_art: art, ...(typeof e.plattform_ref === 'string' && e.plattform_ref ? { plattform_ref: e.plattform_ref } : {}), datum: tag };
+    // AV-M2: dieselbe Erstattung (gleiche plattform_ref) ist schon einem Verkauf zugeordnet (auch einem anderen): nicht doppelt mindern. Gleiches Original: korrekturBauen (Grund duplikat_erstattung).
+    const duplikat = () => fehlerAntwort(409, 'DUPLIKAT_ERSTATTUNG', cors, { grund: GRUND_DUPLIKAT });
+    try { if (!fremdErst && await doppelteErstattungMitRef(fs, uid, { ref: e.plattform_ref, quelle: e.quelle, art, betragCent: cent, tag }, body.erstattung_id)) return duplikat(); } catch (err) { if (err instanceof BudgetFehler) throw err; return fehlerAntwort(503, 'LESEFEHLER', cors); }
     const r = await korrekturBauen({
       fs, uid, profil, docId: body.erstattung_id, tag, cent, art, bezugRef: typeof o.plattform_ref === 'string' ? o.plattform_ref : null,
       orig: { id: body.ursprung_id, daten: o }, erst: { betrag: e.betrag, quelle: e.quelle, createdAt: e.createdAt, buchungstext: e.buchungstext, name: e.name, absender: e.absender },
       felder: kodiereFelder(e), zeit, basis, optionen, fremdErst,
     });
+    if (r.grund === GRUND_DUPLIKAT) return duplikat();
     if (r.grund) return r.grund === 'lesefehler' ? fehlerAntwort(503, 'LESEFEHLER', cors) : abgelehnt(r.grund, r.periode_id || null);
     const felder = { ...r.zusatz, steuer: r.steuer, schema_version: 2, ...(r.overrides ? { betrag: r.overrides.betrag, betrag_netto: r.overrides.betrag_netto, buchungstext: r.overrides.buchungstext } : {}) };
     const maske = [...Object.keys(felder), 'erstattung_grund', ...r.entfernen]; // erstattung_grund (und bei Fremdwährung ust_unklar) ohne Wert: Feld wird gelöscht

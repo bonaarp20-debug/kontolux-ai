@@ -39,7 +39,7 @@ export const PLATTFORM_QUELLEN = Object.freeze(['stripe_webhook', 'mollie_webhoo
 export const ersteFestePeriode = (liste) => { const l = [...liste].filter((x) => typeof x === 'string').sort(); return l.find((x) => x.startsWith('ust-')) || l[0] || null; };
 // Gründe der Markierung 'ohne_bezug' (Wert erstattung_grund)
 export const ERSTATTUNG_GRUENDE = Object.freeze(['daten_unvollstaendig', 'fremdwaehrung', 'kein_bezug', 'profil_fehlt', 'status_nicht_regel', 'nicht_gefunden', 'mehrdeutig',
-  'original_nicht_bezahlt', 'original_nach_erstattung', 'original_satz_unklar', 'ueber_ursprungsentgelt', 'kern_summe', 'zeitraum_festgeschrieben', 'kern_lehnt_ab', 'drift', 'lesefehler']);
+  'original_nicht_bezahlt', 'original_nach_erstattung', 'original_satz_unklar', 'ueber_ursprungsentgelt', 'kern_summe', 'zeitraum_festgeschrieben', 'kern_lehnt_ab', 'drift', 'lesefehler', 'duplikat_erstattung']);
 
 const TAG = /^\d{4}-\d{2}-\d{2}$/;
 const istTag = (x) => typeof x === 'string' && TAG.test(x) && Steuerkern.istDatum(x);
@@ -165,6 +165,25 @@ async function fruehereErstattungen(fs, uid, origId, selbstId) {
     .map((t) => ({ id: String(t.pfad).split('/').pop(), daten: t.daten }));
 }
 
+// AV-M2: dieselbe Erstattung (gleiche plattform_ref) darf nicht zweimal die Umsatzsteuer mindern. Hat ein anderer Beleg mit derselben Referenz und derselben Art schon einen Bezug zu einem Original (ursprung_id
+// oder Korrekturbeleg), ist die neue Zuordnung ein Duplikat (Altfälle stammen aus der Zeit vor der Dedup-Korrektur). Nur bei Stripe und Mollie ist die Referenz die ID der einzelnen Erstattung (re_...);
+// bei den anderen Plattformen kann sie die Zahlung bezeichnen (Digistore24 und CopeCart: transaction_id für Erstattung und Rückbuchung), dort gilt zusätzlich gleicher Betrag und gleicher Zahltag.
+// Ohne plattform_ref gibt es keine sichere Erkennung (gleicher Betrag am selben Tag kann zwei echte Teilerstattungen sein).
+export const GRUND_DUPLIKAT = 'duplikat_erstattung';
+const REF_JE_ERSTATTUNG = Object.freeze(['stripe_webhook', 'mollie_webhook']);
+export function istDuplikatErstattung(ref, quelle, andere, { art, betragCent, tag }) {
+  if (typeof ref !== 'string' || !ref) return false;
+  const streng = !REF_JE_ERSTATTUNG.includes(quelle);
+  return andere.some((d) => istObjekt(d) && d.plattform_ref === ref && (d.korrektur_art || 'erstattung') === art && (!streng || (eur(d.betrag) === betragCent && d.bezahlt_am === tag)));
+}
+export async function doppelteErstattungMitRef(fs, uid, { ref, quelle, art, betragCent, tag }, selbstId) {
+  if (typeof ref !== 'string' || !ref) return false;
+  const l = await fs.runQuery(`users/${uid}`, abfrage('plattform_ref', ref, 20));
+  const andere = l.filter((t) => String(t.pfad).startsWith(`users/${uid}/dokumente/`) && String(t.pfad).split('/').pop() !== selbstId && istObjekt(t.daten) && t.daten.typ === 'rechnung_eingehend' && nichtGeloescht(t.daten)
+    && (typeof t.daten.ursprung_id === 'string' || (istObjekt(t.daten.steuer) && t.daten.steuer.beleg_art === 'gutschrift_erteilt'))).map((t) => t.daten);
+  return istDuplikatErstattung(ref, quelle, andere, { art, betragCent, tag });
+}
+
 // Rückbuchung: Ausgang des Streits offen (Korrekturrunde, E3). Text im Buchungstext, bis der Kern einen Hinweis kennt (2b-II).
 export const HINWEIS_RUECKBUCHUNG = 'Streit offen: bitte nach Abschluss prüfen.';
 
@@ -283,6 +302,8 @@ export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, b
   const origCent = eur(od.betrag);
   if (origCent === null || origCent <= 0) return { grund: 'original_satz_unklar' };
   const fruehere = await fruehereErstattungen(fs, uid, orig.id, docId);
+  const eigeneRef = istObjekt(basis) && typeof basis.plattform_ref === 'string' && basis.plattform_ref ? basis.plattform_ref : null;
+  if (!fremdErst && istDuplikatErstattung(eigeneRef, erst.quelle, fruehere.map((f) => f.daten), { art, betragCent: cent, tag })) return { grund: GRUND_DUPLIKAT }; // AV-M2: dieselbe Erstattung nicht zweimal zuordnen
   let betragCent = cent;
   let abflussGemeldet = false;
   let abflussCent = null;
