@@ -20,7 +20,8 @@ import { istCent } from './geld.js';
 import { istDatum, jahrVon, addiereMonate, monatsanfang, periodenStart, periodenEnde, istPeriode, periodenArt, formatDatum } from './daten.js';
 import { normalisiereAlt, normalisiereEingabe, legacyFelder, euroZuCent, tagVonZeit, validiereBeleg } from './beleg.js';
 import { STATUS_GRUENDE } from './tabellen.js';
-import { alleWirkungen } from './wirkung.js';
+import { statusAm } from './steuerprofil.js';
+import { alleWirkungen, regelAn } from './wirkung.js';
 import { ustvaPerioden, ustvaFuer } from './ustva.js';
 import { auswertungFuerJahr, pruefeKonsistenz } from './auswertung.js';
 
@@ -175,11 +176,14 @@ function ursprung(docs, a, selbstIndex) {
   return t.length === 1 ? t[0] : null;
 }
 
-function erstattungsBeleg(a, orig, profil, grundUnbekannt) {
+function erstattungsBeleg(a, orig, profil, plattformErstattung) {
   const mwst = String(orig.mwst_satz).trim();
-  const wahl = mwst === '19' ? 'inland_19' : (mwst === '7' ? 'inland_7' : null);
+  let wahl = mwst === '19' ? 'inland_19' : (mwst === '7' ? 'inland_7' : null);
   const cent = euroZuCent(a.betrag);
   const tag = istDatum(a.datum) ? a.datum : tagVonZeit(a.createdAt);
+  // Stufe 2b-II (K10, Fund F4, nur mit Kern-Option plattform_erstattung): Original ohne Satz (mwst_satz 'keine') und Status Kleinunternehmer am Tag der Rückzahlung: die Erstattung wird
+  // eine A_KU-Korrektur (wirkung.js kuPlattformErstattungWirkungen) statt erstattung_ohne_bezug. Ohne die Option bleibt es bei der bisherigen Zuordnung (nur 19 % und 7 %).
+  if (wahl === null && plattformErstattung === true && mwst === 'keine' && tag && statusAm(profil, tag).status === 'ku') wahl = 'ohne_ust_ausgewiesen';
   if (!wahl || cent === null || cent <= 0 || !tag || !nichtLeer(orig.id)) return null;
   const r = normalisiereEingabe({
     weg: 'migration', id: nichtLeer(a.id) ? a.id : null, richtung: 'ausgang', beleg_art: 'gutschrift_erteilt', korrektur_grund: 'rueckabwicklung',
@@ -188,6 +192,9 @@ function erstattungsBeleg(a, orig, profil, grundUnbekannt) {
   }, { profil });
   if (r.pflichtfeld_fehler.length) return null;
   const b = r.entwurf;
+  // K10: normalisiereEingabe kennt den Status am Tag einer Korrektur nicht (kein Leistungstag) und liefert ohne Satz UNBEKANNT; der Kleinunternehmer-Status am Rückzahlungstag
+  // (oben geprüft) macht daraus die A_KU-Korrektur (positionen ohne Steuer, Netto negativ, wie die Kassen-Retoure)
+  if (wahl === 'ohne_ust_ausgewiesen') { b.steuer.steuerfall = 'A_KU'; b.steuer.unbekannt_grund = null; delete b.steuer.unbekannt_detail; }
   b.steuer.steuerfall_herkunft = 'migration';
   b.steuer.herkunft = { weg: 'migration', erfasst_am: tagVonZeit(a.createdAt), erfasst_von: 'import', kern_version: null };
   b.steuer.legacy_typ = 'rechnung_eingehend';
@@ -287,7 +294,7 @@ export function migrationsPlan(docsV1, profil, optionen) {
       let erstUnklar = false;
       if (istErstattung(doc)) {
         const o = ursprung(docs, doc, i);
-        erst = o ? erstattungsBeleg(doc, o, effProfil) : null;
+        erst = o ? erstattungsBeleg(doc, o, effProfil, regelAn(opt, 'plattform_erstattung')) : null;
         erstUnklar = !erst;
       }
       if (erst) { beleg = erst; bericht.webhook.erstattungen_zugeordnet++; }
@@ -373,7 +380,9 @@ export function migrationsPlan(docsV1, profil, optionen) {
   const tage = belege.map((b) => (istObjekt(b) && istObjekt(b.steuer) && istDatum(b.steuer.rechnungsdatum) ? b.steuer.rechnungsdatum : null)).filter(Boolean).sort();
   const stichtag = istDatum(opt.stichtag) ? opt.stichtag : (tage.length ? tage[tage.length - 1] : null);
   let wirkungen = [];
-  try { wirkungen = alleWirkungen(belege, effProfil, {}); } catch (e) { wirkungen = []; }
+  // Stufe 2b-II (K10): mit Kern-Option plattform_erstattung rechnet die Vergleichsrechnung die Plattform-Erstattungen wie der Kern danach (sonst unverändert)
+  const wOpt = regelAn(opt, 'plattform_erstattung') ? { regeln: { plattform_erstattung: true } } : {};
+  try { wirkungen = alleWirkungen(belege, effProfil, wOpt); } catch (e) { wirkungen = []; }
   const jahre = [...new Set(tage.map((d) => jahrVon(d)))].sort((a, b) => a - b).slice(-10);
   try {
     const au = jahre.map((j) => auswertungFuerJahr(belege, effProfil, j, { wirkungen, mitAusgeschlossenen: true }));

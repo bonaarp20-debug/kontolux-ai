@@ -40,6 +40,8 @@ function umsatzPosten(wirkungen, jahr) {
     // KERN-26 (SB-3): Einlösung eines Mehrzweck-Gutscheins beim Kleinunternehmer: steuerbarer Umsatz ohne Einnahme (Vermerk aus wirkung.js kuWirkungen)
     // R1.5 (08 2.13): Retoure eines Kleinunternehmers auf einen Kassen-Tagesabschluss mindert den Gesamtumsatz im Jahr der Rückzahlung (Vermerk ku_umsatz_minderung, negativ)
     if (w.welt === 'euer' && w.periode === J && w.status === 'information' && (w.rolle === 'ku_umsatz_mehrzweck' || w.rolle === 'ku_umsatz_minderung') && istDatum(w.datum_wirk) && istCent(w.betrag_cent)) { posten.push({ datum: w.datum_wirk, netto_cent: w.betrag_cent, beleg_id: w.beleg_id }); continue; }
+    // Stufe 2b-II (K7, X1 Nr. 6): Kursdifferenz aus der Umrechnung einer Fremdwährungs-Einnahme ist kein Entgelt für eine Leistung und zählt nie zum Gesamtumsatz
+    if (w.rolle === 'kursdifferenz') continue;
     if (w.welt !== 'euer' || w.periode !== J || w.spalte !== 'einnahme') continue;
     const datum = istDatum(w.datum_wirk) ? w.datum_wirk : null;
     if (w.status === 'berechnet' && UMSATZ_KZ.includes(w.kz) && UMSATZ_STEUERFAELLE.includes(w.steuerfall)) {
@@ -114,6 +116,15 @@ export function grenzenFuerJahr(wirkungen, profil, jahr, euer, optionen) {
   add(ges.hinweise);
   if (vj.quelle === 'belege') add(['GESAMTUMSATZ_NAEHERUNG']);
   if (lauf.offen.length) add(['GESAMTUMSATZ_UNVOLLSTAENDIG']);
+  // Stufe 2b-II (K10, V2, X1 Nr. 2; nur mit Kern-Option plattform_erstattung): Erstattungen von Vorjahresverkäufen mindern den Gesamtumsatz des laufenden Jahres nicht (vorsichtig
+  // wie die Kassen-Retoure, O14 M1). Der Überhang kann die angezeigte Summe zu hoch machen: nahe der Grenze (ab 80 % von 25.000 EUR oder 100.000 EUR) eine Warnung mit dem Betrag.
+  let ueberhangCent = null;
+  if (regelAn(o, 'plattform_erstattung')) {
+    ueberhangCent = 0;
+    for (const w of Array.isArray(wirkungen) ? wirkungen : []) if (istObjekt(w) && w.welt === 'euer' && w.periode === String(jahr) && w.rolle === 'ku_umsatz_ueberhang' && istCent(w.betrag_cent)) ueberhangCent += w.betrag_cent;
+    const nah = Math.min(GRENZEN.KU_VORJAHR.wert_cent, GRENZEN.KU_LAUFEND.wert_cent) * 8 / 10;
+    if (ueberhangCent > 0 && istCent(ges.gesamtumsatz_cent) && ges.gesamtumsatz_cent >= nah) add(['W_KU_UEBERHANG_NAHE_GRENZE']);
+  }
   const sortiert = eindeutig(hinweise);
   return {
     jahr,
@@ -136,6 +147,7 @@ export function grenzenFuerJahr(wirkungen, profil, jahr, euer, optionen) {
     erechnung,
     hinweise: sortiert,
     warnungen: sortiert.filter((h) => h.startsWith('W_')),
+    ...(ueberhangCent !== null && ueberhangCent > 0 ? { ku_ueberhang_cent: ueberhangCent } : {}), // nur mit Überhang, sonst bleibt die Ausgabe wie vor Kern -27
     regel_ids: eindeutig(gp.befunde.map((b) => b.regel_id).concat(['R-PR-06', 'R-KU-02', 'R-FR-08'])),
   };
 }

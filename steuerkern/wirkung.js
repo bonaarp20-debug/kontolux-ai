@@ -22,7 +22,7 @@ import { istCent, ustAusBrutto, ustAusNetto, teile, mulDivRund } from './geld.js
 import { istDatum, jahrVon, addiereMonate, monatsende, periodenEnde, periodenArt, quartalVon, frist10Tag, zehnTageRegelVorjahr, ustPeriodeFuer } from './daten.js';
 import { voranmeldungsperiodeFuer, voranmeldungAm, versteuerungAm, statusAm, statusFuerAusgangsumsatz, gwgWahlFuer } from './steuerprofil.js';
 import { regelNachId, afaKennzahl, KATEGORIEN, GRENZEN, USTVA_ZEILEN, EUER_ZEILEN, STEUERSAETZE, BELEG_ARTEN, KORREKTUR_GRUENDE, basisKzFuerSatz, anbieterLage, SATZ_REGEL_BP, SATZ_ERMAESSIGT_BP, KASSEN_BELEG_PRAEFIX, KASSEN_KATEGORIEN_LISTE } from './tabellen.js';
-import { KORREKTUR_ARTEN, tagVonZeit, normalisiereAlt } from './beleg.js';
+import { KORREKTUR_ARTEN, tagVonZeit, normalisiereAlt, fremdGueltig, fremdUmrechnen, fremdKursMonat } from './beleg.js';
 import { ossBelegeVorbereiten, ossSatzPruefung, ossNettoEuro, ossSchwellenSpanne, OSS_FAELLE } from './oss.js';
 
 const istObjekt = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -36,7 +36,11 @@ const istObjekt = (x) => x !== null && typeof x === 'object' && !Array.isArray(x
 //                                                     kz39 (Standard aus) statt voranmeldung, das für alle Release-A-Konten an ist und sonst Zahlen ändern würde
 //   rc_eingang                   (Feature ausland)    § 13b UStG Eingang: Kz 46/47, 84/85, 67 (BP-05a)
 //   oss                          (Feature oss)        KERN-C: Verkäufe an Privatkunden im EU-Ausland (Schwelle, Kz 45, OSS-Liste) (BP-26/BP-27)
-export const KERN_REGELN = Object.freeze(['uneinbringlichkeit', 'anlagegut_vorsteuer_sofort', 'kz39_verzicht', 'rc_eingang', 'oss']);
+//   fremdwaehrung                (Feature fremdwaehrung)  Stufe 2b-II (Kern -27): Einnahmen in Fremdwährung zum BMF-Monatskurs prüfen, Kursdifferenz in der EÜR,
+//                                                     Erstattung in Fremdwährung (EÜR mit dem tatsächlichen Abfluss) (K5 bis K8)
+//   plattform_erstattung         (Feature erstattung_korrektur)  Stufe 2b-II (Kern -27): Teilerstattungen bis zur vollen Summe auf den Cent (Restbetragsregel), Kleinunternehmer-
+//                                                     Erstattung der Plattform, Rückbuchungs-Hinweis (K9 bis K11); wirkt nur an Korrekturbelegen mit migration.flags plattform_erstattung
+export const KERN_REGELN = Object.freeze(['uneinbringlichkeit', 'anlagegut_vorsteuer_sofort', 'kz39_verzicht', 'rc_eingang', 'oss', 'fremdwaehrung', 'plattform_erstattung']);
 export function regelAn(optionen, name) {
   return istObjekt(optionen) && istObjekt(optionen.regeln) && optionen.regeln[name] === true;
 }
@@ -54,6 +58,8 @@ export const KERN_OPTION_FEATURES = Object.freeze({
   anlagegut_vorsteuer_sofort: 'anlagegut',
   kz39_verzicht: 'kz39', // KERN-C (G-EB F2): eigenes Feature, voranmeldung schaltet keine Kern-Option
   oss: 'oss',
+  fremdwaehrung: 'fremdwaehrung', // Stufe 2b-II (K12)
+  plattform_erstattung: 'erstattung_korrektur', // Stufe 2b-II (K12): derselbe Schalter wie der Schreibweg der Erstattungs-Korrekturbelege im Worker
 });
 export function optionenAusFeatures(features) {
   let f = istObjekt(features) ? features : {};
@@ -76,7 +82,8 @@ export function optionenAusFeatures(features) {
 // Release B schaltet oss NICHT frei: oss bleibt aus, bis L-C/E-C die Fassung C und ihren Nachweis liefern. Nur Namen und eine reine Hilfe; Lader (App)
 // und Worker verdrahten sie mit L-C (bis dahin gelten dort ihre eigenen Listen).
 export const KERN_FEATURES_AGB = Object.freeze({
-  B: Object.freeze(['zahlung', 'korrektur', 'anlagegut', 'ausland', 'plattform', 'auszahlung', 'rechnung', 'erechnung', 'datev_import', 'kz39']),
+  // Stufe 2b-II (K12): fremdwaehrung und erstattung_korrektur vorläufig in B (gleiche Bindung wie FEATURES_AGB_ERSTATTUNG im Worker); die endgültige Zuordnung folgt der AGB-Prüfung (O8, J1)
+  B: Object.freeze(['zahlung', 'korrektur', 'anlagegut', 'ausland', 'plattform', 'auszahlung', 'rechnung', 'erechnung', 'datev_import', 'kz39', 'fremdwaehrung', 'erstattung_korrektur']),
   C: Object.freeze(['oss']),
 });
 // Optionen (optionenAusFeatures) für ein Konto: Regeln, deren Feature in KERN_FEATURES_AGB[F] steht, nur mit zustimmung[F] === true, sonst aus.
@@ -1066,8 +1073,14 @@ export function belegWirkungen(beleg, profil, optionen) {
     if (per0) weitereHinweisWirkungen(s, profil, ctx, o0, per0, { status: 'ausgeschlossen', regel_id: 'R-ZP-01', hinweis_detail: nu.grund });
     return o0;
   }
+  // Stufe 2b-II (K5, nur mit Kern-Option fremdwaehrung): Einnahme in Fremdwährung (beleg.fremd, BMF-Monatskurs). Prüft, ob die Altfelder (Euro-Betrag, den der Kursnachtrag
+  // des Workers geschrieben hat) noch zu Kurs, Monat und Fremdbetrag passen; sonst zählt der Beleg nicht mit (nie geraten).
+  const fz = regelAn(opt, 'fremdwaehrung') && istObjekt(beleg.fremd) && !KORREKTUR_ARTEN.includes(s.beleg_art) ? fremdPruefung(beleg.fremd, s, profil) : null; // Erstattungen (Korrekturbelege) rechnet korrekturWirkungen (K8)
+  if (fz && fz.hinweis && !hinweise.includes(fz.hinweis)) hinweise.push(fz.hinweis);
   try {
-    if (OSS_FAELLE.includes(sf) && regelAn(opt, 'oss')) {
+    if (fz && fz.aus) {
+      schliesseAus(s, profil, ctx, out, fz.aus, fz.code ? [fz.code] : []);
+    } else if (OSS_FAELLE.includes(sf) && regelAn(opt, 'oss')) {
       ossWirkungen(s, profil, ctx, out);
     } else if (sf === 'SPERRE_STUFE4' || (typeof s.sperrgrund === 'string' && s.sperrgrund !== '' && sf !== 'FA_ZAHLUNG')) {
       // TR-ausland-014: ein gesetzter Sperrgrund sperrt den Beleg auch an einem sonst gerechneten Steuerfall (W_SPERRGRUND_BEI_STEUERFALL)
@@ -1150,6 +1163,8 @@ export function belegWirkungen(beleg, profil, optionen) {
       hinweise.push('HN_STEUERFALL_UNBEKANNT');
       out.push(mk(ctx, { welt: 'ust', rolle: 'hinweis', status: 'unbekannt', regel_id: 'R-ZP-11' }));
     }
+    // Stufe 2b-II (K5, K6): geprüfte Einnahme in Fremdwährung: Hinweise, Kursdifferenz, Kennzeichen
+    if (fz && fz.ok && ctx.beleg_status === 'ok') fremdEinnahmeAbschluss(s, profil, ctx, out, beleg.fremd, fz);
     // KERN-D: Anlagegut mit Wahl und Sperre, EÜR-Teil nicht sauber rechenbar: Zwischenwert nur in der EÜR (Voranmeldung bleibt gerechnet)
     if (ctx.beleg_status === 'ok') {
       const agWeg = anlagegutWeg(s, opt, profil);
@@ -1182,6 +1197,77 @@ export function belegWirkungen(beleg, profil, optionen) {
   for (const w of out) for (const h of ctx.hinweise) if (!w.hinweise.includes(h)) w.hinweise.push(h);
   if (!out.length && hinweise.length) out.push(mk(ctx, { welt: 'ust', rolle: 'hinweis', status: 'vorlaeufig', regel_id: 'R-ZP-01' }));
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Stufe 2b-II (Kern -27): Einnahmen in Fremdwährung (Bauplan Y K5 und K6, Prüfung X1 Nr. 3 und 4). Nur mit Kern-Option fremdwaehrung.
+// Der Euro-Betrag steht schon in den Altfeldern (Kursnachtrag des Workers, Y 2.2); der Kern rechnet ihn aus fremd (Fremdbetrag, Kurs, Monat) nach und
+// schließt den Beleg aus, wenn beides nicht zusammenpasst. Umrechnung: BMF-Monatskurs (§ 16 Abs. 6 S. 1 und 2 UStG), nie ein Tageskurs (V4); der
+// OSS-Weg (fremd.kurs_quelle 'ezb_periodenende_oss', EZB-Kurs am Quartalsende, § 16 Abs. 6 S. 4) bleibt unberührt. EÜR (V3, BFH VI R 4/08): derselbe
+// Euro-Betrag wie in der Voranmeldung, aber im Zeitraum des Zuflusses (Monat und Jahr der Zahlung); die Differenz zur Gutschrift der Plattform ist
+// Ausgabe (Kz 183) bzw. Einnahme ohne Umsatzsteuer (Regel: Kz 103, Kleinunternehmer: Kz 111 mit Vermerk Kz 119), nie im Gesamtumsatz (auswertung.js).
+// ---------------------------------------------------------------------------------------------
+const FREMD_SATZ = Object.freeze({ A_INLAND_19: SATZ_REGEL_BP, A_INLAND_7: SATZ_ERMAESSIGT_BP, A_INLAND_0_PV: 0, A_KU: 0 });
+function fremdPruefung(f, s, profil) {
+  if (!fremdGueltig(f) || f.kurs_quelle !== 'bmf_monat') return null; // ohne gültiges Feld, OSS-Kurs oder unbekannte Quelle: nichts anfassen
+  const sf = s.steuerfall;
+  if (f.status !== 'endgueltig') {
+    // Beleg ohne endgültigen Kurs ist über die Altfelder (Sofortsperre ust_unklar) ohnehin UNBEKANNT: nur der Hinweis. Rechnet er trotzdem, passt etwas nicht: ausschließen.
+    // Der Hinweis "Kurs liegt noch nicht vor" gilt nur bei vorlaeufig_kurs_fehlt (AL M3); bei mischsatz, klaerung_managed_markets, nicht_unterstuetzt kommt nie ein Kurs
+    const vorlaeufig = f.status === 'vorlaeufig_kurs_fehlt';
+    if (sf === 'UNBEKANNT') return vorlaeufig ? { hinweis: 'W_KURS_VORLAEUFIG' } : null;
+    if (!Object.hasOwn(FREMD_SATZ, sf)) return null;
+    return vorlaeufig ? { aus: 'kurs_vorlaeufig', code: 'W_KURS_VORLAEUFIG' } : { aus: 'fremd_status_nicht_endgueltig', code: null };
+  }
+  if (!Object.hasOwn(FREMD_SATZ, sf)) return null;
+  const km = fremdKursMonat(s, profil);
+  if (km === null || km.monat !== f.kurs_monat) return { aus: 'kurs_monat_abweichend', code: 'W_KURS_MONAT_ABWEICHEND' };
+  const u = fremdUmrechnen(f, FREMD_SATZ[sf]);
+  const su = istObjekt(s.summe) ? s.summe : null;
+  // Satz am Beleg (Altfeld mwst_satz) muss der Satz der Einnahme in fremd sein (Kleinunternehmer: kein Satz); Betrag, Netto und Steuer müssen zur Umrechnung passen
+  const satzAbweichend = sf !== 'A_KU' && Number.isSafeInteger(f.satz_bp) && f.satz_bp !== FREMD_SATZ[sf];
+  if (u === null || su === null || satzAbweichend || u.euro_cent !== su.brutto_cent || (sf !== 'A_KU' && (u.netto_cent !== su.netto_cent || u.ust_cent !== su.ust_cent))) return { aus: 'fremd_betrag_abweichend', code: 'W_FREMD_BETRAG_ABWEICHEND' };
+  return { ok: true, km, u };
+}
+// Euro-Brutto der Plattform-Gutschrift VOR einer gesondert ausgewiesenen Gebühr (Y 2.1): euro_brutto_cent, oder euro_netto_cent plus gebuehr_euro_cent. Nur Netto ohne
+// Gebührenangabe reicht nicht: sonst stünde eine Gebühr als Kursdifferenz (X1 Nr. 3).
+function plattformBrutto(pl) {
+  if (!istObjekt(pl)) return null;
+  if (istCent(pl.euro_brutto_cent) && pl.euro_brutto_cent >= 0) return pl.euro_brutto_cent;
+  if (istCent(pl.euro_netto_cent) && pl.euro_netto_cent >= 0 && istCent(pl.gebuehr_euro_cent) && pl.gebuehr_euro_cent >= 0) return pl.euro_netto_cent + pl.gebuehr_euro_cent;
+  return null;
+}
+function fremdEinnahmeAbschluss(s, profil, ctx, out, f, fz) {
+  const werte = { waehrung: f.waehrung, monat: f.kurs_monat, kurs: f.kurs, euro_cent: fz.u.euro_cent };
+  for (const h of ['W_WAEHRUNG_KURS_EINNAHME', 'HN_KURS_GESTATTUNG']) if (!ctx.hinweise.includes(h)) ctx.hinweise.push(h);
+  const zs = aktiveZahlungen(s);
+  // Soll: die Umsatzsteuer gehört in den Monat des Kurses (Leistung), die Einnahme in der EÜR in den Monat der Zahlung (V3)
+  if (fz.km.bezug === 'leistung' && zs.length && zs[0].datum.slice(0, 7) !== fz.km.monat && !ctx.hinweise.includes('HN_FREMD_SOLL_EUER')) ctx.hinweise.push('HN_FREMD_SOLL_EUER');
+  kursdifferenzWirkung(s, profil, ctx, out, f, fz.u, zs, werte);
+  for (const w of out) if (w.beleg_id === ctx.id) { w.fremdwaehrung = true; w.hinweis_werte = { ...werte }; }
+}
+function kursdifferenzWirkung(s, profil, ctx, out, f, u, zs, werte) {
+  if (zs.length === 0) return; // noch nichts vereinnahmt (offener Posten): keine Differenz
+  const offen = () => { if (!ctx.hinweise.includes('W_EUR_ABGLEICH_OFFEN')) ctx.hinweise.push('W_EUR_ABGLEICH_OFFEN'); };
+  const p = plattformBrutto(f.plattform);
+  if (p === null || zs.length !== 1) { offen(); return; }
+  const diff = p - u.euro_cent; // negativ: die Plattform hat weniger gutgeschrieben als der BMF-Kurs ergibt
+  if (diff === 0) return;
+  const z = zs[0];
+  const jahr = String(jahrVon(z.datum)); // Zuflussjahr (V3), nie das Jahr des Kursmonats
+  const betrag = diff < 0 ? 0 - diff : diff;
+  werte.gutschrift_cent = p;
+  werte.differenz_cent = betrag;
+  if (betrag * 100 > u.euro_cent * 5 && !ctx.hinweise.includes('W_KURSDIFFERENZ_GROSS')) ctx.hinweise.push('W_KURSDIFFERENZ_GROSS'); // über 5 %: Währung oder Datum prüfen, gebucht wird trotzdem
+  if (!ctx.hinweise.includes('HN_KURSDIFFERENZ')) ctx.hinweise.push('HN_KURSDIFFERENZ');
+  if (diff < 0) {
+    out.push(mk(ctx, { welt: 'euer', periode: jahr, datum_wirk: z.datum, kz: 183, netto_cent: betrag, betrag_cent: betrag, rolle: 'kursdifferenz', spalte: 'ausgabe', regel_id: 'R-RD-08', ereignis_id: z.id }));
+    return;
+  }
+  // Kursgewinn: Einnahme ohne Umsatzsteuer. Regelbesteuerte Kz 103 (Zeile 16, nicht umsatzsteuerbar), Kleinunternehmer (Status am Zahlungstag) Kz 111 plus Vermerk Kz 119 (X1 Nr. 6)
+  const ku = statusAm(profil, z.datum).status === 'ku';
+  out.push(mk(ctx, { welt: 'euer', periode: jahr, datum_wirk: z.datum, kz: (ku ? 111 : 103), netto_cent: betrag, betrag_cent: betrag, rolle: 'kursdifferenz', spalte: 'einnahme', regel_id: 'R-RD-08', ereignis_id: z.id }));
+  if (ku) out.push(mk(ctx, { welt: 'euer', periode: jahr, datum_wirk: z.datum, kz: 119, netto_cent: betrag, betrag_cent: betrag, rolle: 'vermerk', spalte: null, regel_id: 'R-RD-08', ereignis_id: z.id }));
 }
 
 // Netz für Wirkungslisten (F1, F9, N2, N3): trennt brauchbare Wirkungen von kaputten. Kaputte berechnete Wirkungen
@@ -2078,6 +2164,26 @@ function versGemischterBeleg(os) {
   return mitUst.some((p) => versicherungPosition(os, p)) && mitUst.some((p) => !versicherungPosition(os, p));
 }
 
+// Stufe 2b-II (K8, Y 2.3, J3 Frage 10 (b)): Anteil einer Erstattung in Fremdwährung in Euro. Die Erstattung wird mit dem Kurs des ursprünglichen Verkaufs umgerechnet
+// (Rechtsauffassung, J3 Frage 10 b: keine Quelle gefunden; gestützt auf § 17 Abs. 1 S. 1 UStG und UStAE 16.4 Abs. 1 S. 2; kein neuer Kurs), also anteilig am Euro-Betrag des Originals: round(origEuro * teil / origFremd), kaufmännisch auf den Cent. Eine volle Erstattung ergibt
+// genau den Ursprungs-Euro-Betrag. Mit fruehere { fruehere_fremd_cent, fruehere_euro_cent } (Summe der Teile davor) nimmt der Teil, der den Fremdbetrag aufbraucht, den Rest
+// (Euro des Originals minus frühere Teile): die Summe der Teile ist dann genau das Original (Zusatz zum Bauplan, damit die Restbetragsregel K9 nicht an 1 ct scheitert).
+// Ergebnis ganze Cent oder null bei ungültigen Eingaben (Teil über dem Original, Betrag 0, kein Cent-Wert).
+export function fremdAnteilEuroCent(origFremdCent, origEuroCent, teilFremdCent, fruehere) {
+  if (!istCent(origFremdCent) || origFremdCent <= 0 || !istCent(origEuroCent) || origEuroCent < 0 || !istCent(teilFremdCent) || teilFremdCent < 0 || teilFremdCent > origFremdCent) return null;
+  if (istObjekt(fruehere) && istCent(fruehere.fruehere_fremd_cent) && istCent(fruehere.fruehere_euro_cent) && fruehere.fruehere_fremd_cent >= 0 && fruehere.fruehere_euro_cent >= 0
+    && fruehere.fruehere_fremd_cent + teilFremdCent === origFremdCent && fruehere.fruehere_euro_cent <= origEuroCent) return origEuroCent - fruehere.fruehere_euro_cent;
+  return mulDivRund(origEuroCent, teilFremdCent, origFremdCent);
+}
+// Tatsächlich abgeflossener Euro-Betrag laut Plattform (steuer.rueckzahlung.abfluss_cent): nur ein positiver ganzer Cent-Betrag gilt
+const abflussVon = (rz) => (istObjekt(rz) && istCent(rz.abfluss_cent) && rz.abfluss_cent > 0 ? rz.abfluss_cent : null);
+// Korrekturbeleg einer Plattform-Erstattung (Kern-Plan migration.js erstattungsBeleg, Worker erstattung_zuordnen): migration.flags plattform_erstattung
+const istPlattformErstattung = (s) => istObjekt(s) && istObjekt(s.migration) && Array.isArray(s.migration.flags) && s.migration.flags.includes('plattform_erstattung');
+
+function fremdErstattungWerte(orig, rz, abfluss) {
+  const m = istObjekt(orig) && istObjekt(orig.fremd) && typeof orig.fremd.kurs_monat === 'string' ? orig.fremd.kurs_monat : null;
+  return { ...(m === null ? {} : { monat: m }), minderung_cent: rz.betrag_cent, abfluss_cent: abfluss };
+}
 function rueckzahlungVon(s) {
   const rzRoh = istObjekt(s.rueckzahlung) ? s.rueckzahlung : null;
   return rzRoh !== null && istDatum(rzRoh.datum) && istCent(rzRoh.betrag_cent) && rzRoh.betrag_cent > 0 ? rzRoh : null;
@@ -2221,10 +2327,18 @@ function korrekturPlan(s, orig, vorherInfo, ohneVersAnteil) {
   plan.gruppen.forEach((g, i) => {
     const o = st.gruppen.find((x) => satzKey(x) === satzKey(g));
     if (!o) return;
-    const prev = vorherInfo.gruppen.get(satzKey(g)) || { netto: 0, ust: 0 };
+    const prev = vorherInfo.gruppen.get(satzKey(g)) || { netto: 0, ust: 0, brutto: 0 };
     const kN = Math.abs(g.netto_cent);
     const kU = Math.abs(eingang ? g.abziehbar_cent : g.ust_cent);
     const oU = eingang ? o.abziehbar_cent : o.ust_cent;
+    // Stufe 2b-II (K9, H1, nur Plattform-Erstattung mit Kern-Option plattform_erstattung): Erreicht das Brutto aller Korrekturen genau das Brutto der Gruppe, nimmt die abschließende
+    // Korrektur Netto UND Steuer als Rest (Original minus die früheren Korrekturen), statt der Bedingung "das Netto geht exakt auf". Gilt nur, wenn sie voll zurückgezahlt ist.
+    if (vorherInfo.rest === true && !eingang && prev.brutto + kN + Math.abs(g.ust_cent) === o.netto_cent + o.ust_cent
+      && plan.unbezahlt_brutto === 0 && plan.bezahlt_brutto > 0 && plan.gebucht_bezahlt_brutto === plan.bezahlt_brutto) {
+      const restN = o.netto_cent - prev.netto;
+      const restU = o.ust_cent - prev.ust;
+      if (restN >= 0 && restU >= 0) { plan.je[i] = { unbezahlt: { netto: 0, ust: 0 }, bezahlt: { netto: 0 - restN, ust: 0 - restU } }; return; }
+    }
     if (prev.netto + kN !== o.netto_cent || prev.ust + kU <= oU) return;
     let ueber = prev.ust + kU - oU;
     const je = plan.je[i];
@@ -2343,11 +2457,74 @@ function kuKassenRetoureWirkungen(s, profil, ctx, out, orig) {
   } else if (!ctx.hinweise.includes('HN_KU_RETOURE_VORJAHR')) ctx.hinweise.push('HN_KU_RETOURE_VORJAHR');
 }
 
+// Stufe 2b-II (K10, Y 3, V2, Fund F4): enger Kleinunternehmer-Zweig für die Erstattung einer Plattform (nur mit Kern-Option plattform_erstattung), nach dem Muster der Kassen-Retoure
+// (kuKassenRetoureWirkungen). Der Kleinunternehmer hat keine Umsatzsteuer berechnet (§ 19 Abs. 1 UStG), es gibt nichts nach § 17 UStG zu berichtigen: Die Rückzahlung ist eine
+// Betriebsausgabe im Jahr der Rückzahlung (Kz 183, § 11 Abs. 2 EStG) und mindert den Gesamtumsatz (§ 19 Abs. 2 UStG, vereinnahmte Entgelte) im Jahr der Rückzahlung nur bei einem
+// Verkauf im selben Kalenderjahr (Vermerk ku_umsatz_minderung). Ein Vorjahresverkauf mindert ihn nicht (vorsichtig, Rechtslage offen): Information ku_umsatz_ueberhang mit dem
+// Betrag, Hinweis HN_KU_ERSTATTUNG_VORJAHR und nahe der Grenze W_KU_UEBERHANG_NAHE_GRENZE (auswertung.js). Greift nur, wenn ALLES zutrifft: Flag plattform_erstattung, beleg_art
+// gutschrift_erteilt, Grund rueckabwicklung, Ausgang, Steuerfall A_KU, Bezug auf ein gefundenes Original mit A_KU (ohne Storno-Bezug) und eine Rückzahlung in Höhe der Korrektur
+// am Wirkdatum. Jede andere A_KU-Korrektur bleibt unverändert ausgeschlossen.
+function kuPlattformErstattungOriginal(s, opt, beleg) {
+  if (!regelAn(opt, 'plattform_erstattung') || !istPlattformErstattung(s)) return null;
+  if (s.steuerfall !== 'A_KU' || s.beleg_art !== 'gutschrift_erteilt' || s.richtung !== 'ausgang' || s.korrektur_grund !== 'rueckabwicklung' || !istObjekt(s.bezug)) return null;
+  const id = s.bezug.korrigiert_beleg_id;
+  if (typeof id !== 'string' || id === '' || (typeof s.bezug.storniert_beleg_id === 'string' && s.bezug.storniert_beleg_id !== '') || !rueckzahlungVon(s)) return null;
+  const orig = opt.korrekturOriginal instanceof Map && opt.korrekturOriginal.has(beleg)
+    ? opt.korrekturOriginal.get(beleg)
+    : (istObjekt(opt.originale) && typeof opt.originale.get === 'function' ? opt.originale.get(id) : null);
+  if (!istObjekt(orig) || orig.id !== id || !istObjekt(orig.steuer)) return null;
+  return orig.steuer.steuerfall === 'A_KU' && orig.steuer.richtung === 'ausgang' && !KORREKTUR_ARTEN.includes(orig.steuer.beleg_art) ? orig : null;
+}
+function kuPlattformErstattungWirkungen(s, profil, ctx, opt, out, orig) {
+  const rz = rueckzahlungVon(s);
+  const pos = Array.isArray(s.positionen) ? s.positionen : [];
+  let brutto = 0;
+  let form = pos.length > 0;
+  for (const p of pos) {
+    if (!istObjekt(p) || !istCent(p.netto_cent) || !istCent(p.ust_cent) || p.ust_cent !== 0 || p.netto_cent > 0) { form = false; break; }
+    brutto += 0 - p.netto_cent;
+  }
+  if (!form || brutto <= 0 || rz.datum !== s.wirkdatum || rz.betrag_cent !== brutto) {
+    // Form passt nicht: ausgeschlossen wie jede andere A_KU-Korrektur, nie still halb gerechnet
+    ctx.beleg_status = 'ausgeschlossen';
+    if (!ctx.hinweise.includes('HN_NOCH_NICHT_UNTERSTUETZT')) ctx.hinweise.push('HN_NOCH_NICHT_UNTERSTUETZT');
+    out.push(mk(ctx, { welt: 'ust', periode: istDatum(s.wirkdatum) ? ustPeriode(profil, s.wirkdatum, ctx.hinweise) : null, datum_wirk: istDatum(s.wirkdatum) ? s.wirkdatum : null, rolle: 'hinweis', status: 'ausgeschlossen', regel_id: 'R-KOR-01', hinweis_detail: 'plattform_erstattung_ku_ungueltig' }));
+    return;
+  }
+  const jahr = String(jahrVon(rz.datum));
+  const abfluss = regelAn(opt, 'fremdwaehrung') ? abflussVon(rz) : null;
+  const euer = abfluss === null ? brutto : abfluss;
+  out.push(mk(ctx, { welt: 'euer', periode: jahr, datum_wirk: rz.datum, kz: 183, netto_cent: euer, betrag_cent: euer, rolle: 'ausgabe', spalte: 'ausgabe', regel_id: 'R-ZP-25', hinweise: ['HN_EUER_RUECKZAHLUNG_K20'] }));
+  const tagOrig = istObjekt(orig.steuer.leistung) && istDatum(orig.steuer.leistung.bis) ? orig.steuer.leistung.bis : null;
+  const werte = {};
+  // N6 (AL, bewusst so gelassen): Maßgeblich für den Gesamtumsatz ist die Vereinnahmung (§ 19 Abs. 2 UStG), hier steht aber der Leistungstag des Originals. Bei Plattformbelegen ist beides
+  // derselbe Tag; bei einer Anzahlung im Vorjahr wäre die Vereinnahmung früher. Mehrere Zahlungen und Teilleistungen machen die Zuordnung nicht eindeutig (X1 Nr. 2, V2: vorsichtige Lösung).
+  const selbesJahr = tagOrig !== null && jahrVon(tagOrig) === jahrVon(rz.datum); // eigene Zeile: der Mutanten-Anker KR06 (test-steuerkern-r15.mjs) muss in wirkung.js genau einmal vorkommen
+  if (selbesJahr) {
+    out.push(mk(ctx, { welt: 'euer', periode: jahr, datum_wirk: rz.datum, kz: null, netto_cent: 0 - brutto, betrag_cent: 0 - brutto, rolle: 'ku_umsatz_minderung', status: 'information', regel_id: 'R-KU-02' }));
+  } else {
+    out.push(mk(ctx, { welt: 'euer', periode: jahr, datum_wirk: rz.datum, kz: null, netto_cent: brutto, betrag_cent: brutto, rolle: 'ku_umsatz_ueberhang', status: 'information', regel_id: 'R-KU-02' }));
+    if (!ctx.hinweise.includes('HN_KU_ERSTATTUNG_VORJAHR')) ctx.hinweise.push('HN_KU_ERSTATTUNG_VORJAHR');
+    werte.ueberhang_cent = brutto;
+    werte.jahr = jahr;
+    if (tagOrig !== null) werte.vorjahr = String(jahrVon(tagOrig));
+  }
+  if (abfluss !== null) {
+    if (!ctx.hinweise.includes('HN_ERSTATTUNG_FREMDWAEHRUNG')) ctx.hinweise.push('HN_ERSTATTUNG_FREMDWAEHRUNG');
+    Object.assign(werte, fremdErstattungWerte(orig, rz, abfluss));
+  }
+  if (Object.keys(werte).length) for (const w of out) if (w.beleg_id === ctx.id) w.hinweis_werte = { ...werte };
+}
+
 function korrekturWirkungen(s, profil, ctx, opt, out, beleg) {
+  // Stufe 2b-II (K11, V1, nur mit Kern-Option plattform_erstattung): Rückbuchung (Chargeback) mindert wie eine Rückzahlung, ohne Zeile 51 (Kz 50): nur der Hinweis nennt die offene Rechtslage
+  if (regelAn(opt, 'plattform_erstattung') && Array.isArray(s.kennzeichen) && s.kennzeichen.includes('rueckbuchung') && !ctx.hinweise.includes('W_RUECKBUCHUNG')) ctx.hinweise.push('W_RUECKBUCHUNG');
   const kassenOrig = kassenStornoOriginal(s, opt, beleg);
   if (kassenOrig) { kassenStornoWirkungen(s, profil, ctx, opt, out, kassenOrig); return; }
   const kuRetoureOrig = kuKassenRetoureOriginal(s, opt, beleg);
   if (kuRetoureOrig) { kuKassenRetoureWirkungen(s, profil, ctx, out, kuRetoureOrig); return; }
+  const kuPlattformOrig = kuPlattformErstattungOriginal(s, opt, beleg);
+  if (kuPlattformOrig) { kuPlattformErstattungWirkungen(s, profil, ctx, opt, out, kuPlattformOrig); return; }
   if (s.korrektur_grund === 'tippfehler_berichtigung') { ctx.hinweise.push('HN_BERICHTIGUNG_OHNE_UST_WIRKUNG'); return; }
   if (s.steuerfall !== 'A_INLAND_19' && s.steuerfall !== 'A_INLAND_7' && s.steuerfall !== 'A_INLAND_0_PV' && s.steuerfall !== 'E_INLAND_VORSTEUER') {
     ctx.beleg_status = 'ausgeschlossen';
@@ -2416,7 +2593,12 @@ function korrekturWirkungen(s, profil, ctx, opt, out, beleg) {
   }
   if (!rz && istOrig && !eingang) ctx.hinweise.push('HN_IST_KORREKTUR_OHNE_RUECKZAHLUNG');
   if (rz && !eingang) {
-    out.push(mk(ctx, { welt: 'euer', periode: String(jahrVon(rz.datum)), datum_wirk: rz.datum, kz: 183, netto_cent: rz.betrag_cent, betrag_cent: rz.betrag_cent, rolle: 'ausgabe', spalte: 'ausgabe', regel_id: 'R-ZP-25', hinweise: ['HN_EUER_RUECKZAHLUNG_K20'] }));
+    // Stufe 2b-II (K8, nur mit Kern-Option fremdwaehrung): Erstattung in Fremdwährung: die Umsatzsteuer mindert der Betrag der Rückzahlung (Ursprungskurs, oben), die EÜR bucht
+    // aber den tatsächlich abgeflossenen Euro-Betrag (Kz 183). Kein HN_KORREKTUR_TEILRUECKZAHLUNG, nur weil der Abfluss kleiner ist (bleibt an betrag_cent gebunden).
+    const abfluss = regelAn(opt, 'fremdwaehrung') ? abflussVon(rz) : null;
+    if (abfluss !== null) ctx.hinweise.push('HN_ERSTATTUNG_FREMDWAEHRUNG');
+    out.push(mk(ctx, { welt: 'euer', periode: String(jahrVon(rz.datum)), datum_wirk: rz.datum, kz: 183, netto_cent: abfluss === null ? rz.betrag_cent : abfluss, betrag_cent: abfluss === null ? rz.betrag_cent : abfluss, rolle: 'ausgabe', spalte: 'ausgabe', regel_id: 'R-ZP-25', hinweise: ['HN_EUER_RUECKZAHLUNG_K20'] }));
+    if (abfluss !== null) for (const w of out) if (w.beleg_id === ctx.id) w.hinweis_werte = fremdErstattungWerte(orig, rz, abfluss);
   } else if (rz && eingang) {
     // F4: Die Erstattung des Lieferanten fehlt in der EÜR (Kz 183 bliebe voll stehen): EÜR-Wirkung ausgeschlossen, damit EÜR und Dashboard
     // ein Banner zeigen. Der Hinweis wird an alle Wirkungen des Belegs gehängt (siehe Ende von belegWirkungen).
@@ -2678,6 +2860,7 @@ function originalNichtGerechnet(orig, profil, opt) {
 // ungültigem oder nicht unterstütztem Grund zählen nicht mit (sie werden ohnehin nicht gerechnet).
 // Rückgabe: Map Beleg -> { grund, hinweis }.
 function korrekturPruefung(korrekturen, originale, profil, opt, doppelteIds) {
+  const restRegelAn = regelAn(opt, 'plattform_erstattung');
   const aus = new Map();
   const origVon = new Map(); // Korrekturbeleg -> gefundenes Original (Beleg-ID oder eindeutige Rechnungsnummer)
   const nachRechnungsnr = new Map();
@@ -2726,7 +2909,7 @@ function korrekturPruefung(korrekturen, originale, profil, opt, doppelteIds) {
     // TR3-kern-002 (§ 17 Abs. 1 S. 1 UStG, Plausibilität M4 je Steuersatz): Die Grenze gilt je Satzgruppe des Originals, nicht nur für die Gesamtsumme.
     const og = new Map();
     if (Array.isArray(orig.steuer.positionen) && orig.steuer.positionen.length && orig.steuer.positionen.every((p) => istObjekt(p) && istCent(p.netto_cent) && istCent(p.ust_cent))) {
-      for (const g of gruppiere(orig.steuer, false)) og.set(satzKey(g), { n: Math.abs(g.netto_cent), u: Math.abs(g.ust_cent), cumN: 0, cumU: 0, anzahl: 0 });
+      for (const g of gruppiere(orig.steuer, false)) og.set(satzKey(g), { n: Math.abs(g.netto_cent), u: Math.abs(g.ust_cent), cumN: 0, cumU: 0, cumB: 0, anzahl: 0 });
     }
     const oN = os.netto_cent < 0 ? 0 - os.netto_cent : os.netto_cent;
     const oU = os.ust_cent < 0 ? 0 - os.ust_cent : os.ust_cent;
@@ -2737,6 +2920,7 @@ function korrekturPruefung(korrekturen, originale, profil, opt, doppelteIds) {
     });
     let cumN = 0;
     let cumU = 0;
+    let cumB = 0; // Stufe 2b-II (K9): Brutto aller bisher angenommenen Korrekturen (nur für die Restbetragsregel)
     let anzahl = 0;
     for (const b of liste) {
       const ks = b.steuer.summe;
@@ -2746,7 +2930,12 @@ function korrekturPruefung(korrekturen, originale, profil, opt, doppelteIds) {
       if (kN > oN || kU > oU) { aus.set(b, { grund: 'korrektur_ueber_original', hinweis: 'W_KORREKTUR_UEBER_ORIGINAL' }); continue; }
       // TR-korrektur-003: Jede Korrektur weist ihre eigene gerundete Steuer aus (§ 14 Abs. 4 Nr. 8 UStG); die Summe der Teilsteuern darf das Original
       // um die Rundung (höchstens 1 ct je weitere Korrektur) übersteigen, das Netto bleibt exakt begrenzt.
-      if (cumN + kN > oN || cumU + kU > oU + anzahl) { aus.set(b, { grund: 'korrektur_summe_ueber_original', hinweis: 'W_KORREKTUR_UEBER_ORIGINAL' }); continue; }
+      // Stufe 2b-II (K9, H1 der Gegenlesung, nur mit Kern-Option plattform_erstattung und nur an Plattform-Erstattungen): Solange das BRUTTO aller Korrekturen das Brutto des Originals
+      // (gesamt und je Satzgruppe) nicht übersteigt, gilt für das Netto dieselbe Rundungstoleranz wie für die Steuer. Bei 50,00 + 50,00 auf 100,00 EUR stünde sonst die zweite Erstattung
+      // 1 ct über dem Netto (8.404 gegen 8.403) und würde ausgeschlossen, obwohl die Summe genau dem Original entspricht. Über dem Brutto bleibt es beim Ausschluss.
+      const restRegel = restRegelAn && istPlattformErstattung(b.steuer) && b.steuer.richtung === 'ausgang';
+      const nTol = restRegel && cumB + kN + kU <= oN + oU ? anzahl : 0;
+      if (cumN + kN > oN + nTol || cumU + kU > oU + anzahl) { aus.set(b, { grund: 'korrektur_summe_ueber_original', hinweis: 'W_KORREKTUR_UEBER_ORIGINAL' }); continue; }
       // je Steuersatz: nur prüfen, wenn die Korrektur lesbare Positionen hat; ein Satz, den das Original nicht hat, kann nichts mindern
       let satzUeber = false;
       const teilSumme = [];
@@ -2756,14 +2945,16 @@ function korrekturPruefung(korrekturen, originale, profil, opt, doppelteIds) {
           const gn = Math.abs(g.netto_cent);
           const gu = Math.abs(g.ust_cent);
           if (!o) { if (gn !== 0 || gu !== 0) satzUeber = true; continue; }
-          if (o.cumN + gn > o.n || o.cumU + gu > o.u + o.anzahl) satzUeber = true;
+          const gTol = restRegel && o.cumB + gn + gu <= o.n + o.u ? o.anzahl : 0; // K9: Netto-Toleranz je Satzgruppe nur bis zum Brutto der Gruppe
+          if (o.cumN + gn > o.n + gTol || o.cumU + gu > o.u + o.anzahl) satzUeber = true;
           teilSumme.push([o, gn, gu]);
         }
       }
       if (satzUeber) { aus.set(b, { grund: 'korrektur_satz_ueber_original', hinweis: 'W_KORREKTUR_UEBER_ORIGINAL' }); continue; }
-      for (const [o, gn, gu] of teilSumme) { o.cumN += gn; o.cumU += gu; o.anzahl += 1; }
+      for (const [o, gn, gu] of teilSumme) { o.cumN += gn; o.cumU += gu; o.cumB += gn + gu; o.anzahl += 1; }
       cumN += kN;
       cumU += kU;
+      cumB += kN + kU;
       anzahl += 1;
     }
   }
@@ -2782,6 +2973,7 @@ function korrekturRechnet(s, opt, profil) {
 // unbezahlter Teil vom Leistungsposten des Originals abgezogen wird. Rückgabe: { vorher: Map Korrektur -> Cent, vorLeistungAbzug: Map Original-ID ->
 // { voll, gruppen: Map Satz -> { netto_cent, ust_cent } }, vorLeistungKorrekturen: Set Korrektur }.
 function korrekturKontext(akzeptiert, origVon, profil, opt) {
+  const restRegelAn = regelAn(opt, 'plattform_erstattung'); // Stufe 2b-II (K9)
   const vorher = new Map();
   const vorLeistungAbzug = new Map();
   const vorLeistungKorrekturen = new Set();
@@ -2806,7 +2998,7 @@ function korrekturKontext(akzeptiert, origVon, profil, opt) {
     const gcum = new Map(); // je Satz: Summe Netto und Steuer (abziehbar bei Eingang) der früheren Korrekturen
     for (const b of liste) {
       const s = b.steuer;
-      const info = { brutto: cum, anzahl, gruppen: new Map([...gcum].map(([k, v]) => [k, { ...v }])) };
+      const info = { brutto: cum, anzahl, gruppen: new Map([...gcum].map(([k, v]) => [k, { ...v }])), ...(restRegelAn && istPlattformErstattung(s) && s.richtung === 'ausgang' ? { rest: true } : {}) };
       vorher.set(b, info);
       const eingang = s.richtung === 'eingang';
       const plan = korrekturPlan(s, o, info);
@@ -2826,8 +3018,8 @@ function korrekturKontext(akzeptiert, origVon, profil, opt) {
       for (const g of plan.gruppen) bk += Math.abs(g.netto_cent + g.ust_cent);
       for (const g of plan.gruppen) {
         const k = satzKey(g);
-        const alt = gcum.get(k) || { netto: 0, ust: 0 };
-        gcum.set(k, { netto: alt.netto + Math.abs(g.netto_cent), ust: alt.ust + Math.abs(eingang ? g.abziehbar_cent : g.ust_cent) });
+        const alt = gcum.get(k) || { netto: 0, ust: 0, brutto: 0 };
+        gcum.set(k, { netto: alt.netto + Math.abs(g.netto_cent), ust: alt.ust + Math.abs(eingang ? g.abziehbar_cent : g.ust_cent), brutto: alt.brutto + Math.abs(g.netto_cent) + Math.abs(g.ust_cent) });
       }
       cum += bk;
       anzahl += 1;

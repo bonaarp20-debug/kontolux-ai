@@ -1232,7 +1232,7 @@ export const REGELN_KORREKTUREN = frieren([
   {
     regel_id: 'R-RD-08',
     felder: {
-      regel: 'Fremdwährung: v1 rechnet der Kern nicht um. Ein Beleg mit Währung ungleich EUR wird ausgeschlossen (Sperre nicht_eur, am Beleg v2 fremdwaehrung, HN_NOCH_NICHT_UNTERSTUETZT), nicht als UNBEKANNT; eine Eingabe des EUR-Werts mit Kurs (BMF-Monatsdurchschnitt des Leistungsmonats bei Soll, des Vereinnahmungsmonats bei Ist, § 16 Abs. 6 UStG) gibt es nicht.',
+      regel: 'Fremdwährung: Ohne Kern-Option fremdwaehrung rechnet der Kern Belege in Fremdwährung nicht um: ein Beleg mit Währung ungleich EUR wird ausgeschlossen (Sperre nicht_eur, am Beleg v2 fremdwaehrung, HN_NOCH_NICHT_UNTERSTUETZT), nicht als UNBEKANNT; nur beim Reverse-Charge-Eingang (§ 13b) gibt es die Eingabe des Kurses. Mit Kern-Option fremdwaehrung (Stufe 2b-II, Kern -27) prüft der Kern Einnahmen in Fremdwährung gegen den BMF-Umrechnungskurs des Monats (Vereinnahmungsmonat bei Ist, Leistungsmonat bei Soll, Anzahlung: Zahlungsmonat; § 16 Abs. 6 S. 1 UStG; fremdUmrechnen, fremdKursMonat), bucht die Kursdifferenz zur Gutschrift der Plattform in der EÜR (Kz 183 bzw. Kz 103, Kleinunternehmer Kz 111 mit Kz 119) und rechnet Erstattungen in Fremdwährung mit dem Ursprungskurs (EÜR mit dem tatsächlichen Abfluss). Der Euro-Betrag steht in den Altfeldern (Kursnachtrag des Workers); OSS-Umsätze behalten den EZB-Kurs am Quartalsende.',
     },
     begruendung: 'Gesamtprüfung 10 (N12): Der Code schließt aus (Sperre), der Text sagte UNBEKANNT und eine EUR-Eingabe.',
   },
@@ -1500,7 +1500,7 @@ export const REGEL_UMSETZUNG = Object.freeze({
   'R-ZP-03': U('umgesetzt', 'Teilleistungen je Position (Soll), sonst ausgeschlossen', 'wirkung.js:istTeilleistung'), 'R-ZP-07': U('umgesetzt', 'Zahlungsdatum je Zahlung', 'wirkung.js:aktiveZahlungen'),
   'R-ZP-16': U('teilweise', 'Zahlung vor Leistung ist Anzahlung (R-ZP-04); der Hinweis "Rechnung vor Leistung" fehlt.'), 'R-ZP-24': U('umgesetzt', 'Aufteilung nach Bruttoanteilen', 'wirkung.js:zahlungsAnteile'),
   'R-ZP-26': U('umgesetzt', 'Kleinunternehmer brutto Kz 111', 'wirkung.js:kuWirkungen'),
-  'R-RD-07': U('umgesetzt', 'Minderungen als negative Beträge', 'ustva.js:UMSATZ_ROLLEN'), 'R-RD-08': U('teilweise', 'Fremdwährung wird als Sperre nicht_eur ausgeschlossen, kein EUR-Wert mit Kurs.'),
+  'R-RD-07': U('umgesetzt', 'Minderungen als negative Beträge', 'ustva.js:UMSATZ_ROLLEN'), 'R-RD-08': U('umgesetzt', 'Fremdwährung: Option fremdwaehrung (Kern -27): beleg.js fremdUmrechnen/fremdKursMonat, wirkung.js fremdPruefung/kursdifferenzWirkung, Erstattung mit Ursprungskurs; ohne die Option Sperre nicht_eur.'),
   'R-RD-09': U('umgesetzt', 'Bewirtung 70 %', 'wirkung.js:BEWIRTUNG_ABZIEHBAR_BP'),
   'R-KU-01': U('umgesetzt', 'kuGrenzpruefung über grenzpruefung in auswertungFuerJahr (grenzen.ku_vorjahr, grenzen.ku_laufend)', 'auswertung.js:grenzpruefung('),
   'R-KU-02': U('umgesetzt', 'gesamtumsatz19Abs2 in auswertungFuerJahr (Näherung aus den Zahlungen, ohne nicht steuerbare, befreite und Anlagevermögen-Umsätze)', 'auswertung.js:gesamtumsatz19Abs2('),

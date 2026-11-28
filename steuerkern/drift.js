@@ -17,7 +17,7 @@
 // K-F (TR5-kern-004, 15.11.2026): zusatzfelderPassen prüft symmetrisch (gesetzt, geändert, gelöscht) und im Zweifel 'veraltet'. Seit D2 schreiben
 // Worker und App-Kopien v2 (Kern-Exporte); v1-Hashes stehen nur noch an Dokumenten, die vor D2 geschrieben wurden.
 
-import { normalisiereAlt, tagVonZeit } from './beleg.js';
+import { normalisiereAlt, tagVonZeit, mitFremd } from './beleg.js';
 import { istDatum } from './daten.js';
 import { istCent } from './geld.js';
 
@@ -272,13 +272,13 @@ export function belegFuerKern(dok, profil, optionen) {
       const st = driftStatus(dok);
       const np = st === 'neu_pruefen';
       if (st === 'ok' || st === 'ohne' || (np && zusatzfelderPassen(dok, profil, optionen))) {
-        const r = { beleg: { schema_version: 2, id: dok.id, steuer: dok.steuer }, quelle: 'v2', veraltet: false };
+        const r = { beleg: mitFremd({ schema_version: 2, id: dok.id, steuer: dok.steuer }, dok), quelle: 'v2', veraltet: false }; // Stufe 2b-II K4: fremd nur als Daten
         if (np) r.neu_pruefen = true;
         return r;
       }
       if (st === 'veraltet' && nurStatusGeaendert(dok)) {
         const b = statusUebernehmen(dok);
-        if (b) return { beleg: b, quelle: 'v2_zahlung', veraltet: false };
+        if (b) return { beleg: mitFremd(b, dok), quelle: 'v2_zahlung', veraltet: false };
       }
       const b = normalisiereAlt(dok, profil, optionen);
       b.steuer.migration.hinweise.push('STEUER_VERALTET');

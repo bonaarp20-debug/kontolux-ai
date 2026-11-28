@@ -1,7 +1,7 @@
 {
  "format": 1,
  "art": "pruefberichte",
- "kern_version": "2026.11.16-26",
+ "kern_version": "2026.11.28-28",
  "quelle": "docs/regelbesteuerung/07-*.md und 08-gegenpruefung-phase1.md: Schlüsselzahlen von Hand, Rest Kern-Ausgabe",
  "vektoren": [
   {
@@ -1825,7 +1825,9 @@
     "optionen": {
      "regeln": {
       "anlagegut_vorsteuer_sofort": false,
+      "fremdwaehrung": false,
       "kz39_verzicht": false,
+      "plattform_erstattung": false,
       "rc_eingang": true,
       "uneinbringlichkeit": false
      }
@@ -1979,7 +1981,9 @@
     "optionen": {
      "regeln": {
       "anlagegut_vorsteuer_sofort": false,
+      "fremdwaehrung": false,
       "kz39_verzicht": false,
+      "plattform_erstattung": false,
       "rc_eingang": true,
       "uneinbringlichkeit": false
      }
@@ -2191,7 +2195,9 @@
     "optionen": {
      "regeln": {
       "anlagegut_vorsteuer_sofort": false,
+      "fremdwaehrung": false,
       "kz39_verzicht": false,
+      "plattform_erstattung": false,
       "rc_eingang": true,
       "uneinbringlichkeit": false
      }
@@ -2356,7 +2362,9 @@
     "optionen": {
      "regeln": {
       "anlagegut_vorsteuer_sofort": true,
+      "fremdwaehrung": false,
       "kz39_verzicht": true,
+      "plattform_erstattung": false,
       "rc_eingang": true,
       "uneinbringlichkeit": true
      }
@@ -2567,8 +2575,10 @@
     "optionen": {
      "regeln": {
       "anlagegut_vorsteuer_sofort": false,
+      "fremdwaehrung": false,
       "kz39_verzicht": false,
       "oss": true,
+      "plattform_erstattung": false,
       "rc_eingang": false,
       "uneinbringlichkeit": false
      }
@@ -2922,8 +2932,10 @@
     "optionen": {
      "regeln": {
       "anlagegut_vorsteuer_sofort": false,
+      "fremdwaehrung": false,
       "kz39_verzicht": false,
       "oss": true,
+      "plattform_erstattung": false,
       "rc_eingang": false,
       "uneinbringlichkeit": false
      }
@@ -3267,8 +3279,10 @@
     "optionen": {
      "regeln": {
       "anlagegut_vorsteuer_sofort": false,
+      "fremdwaehrung": false,
       "kz39_verzicht": false,
       "oss": false,
+      "plattform_erstattung": false,
       "rc_eingang": false,
       "uneinbringlichkeit": false
      }

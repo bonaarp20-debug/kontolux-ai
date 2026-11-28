@@ -10,7 +10,7 @@
 
 import { istCent, ustAusNetto, ustAusBrutto, teile, mulDivRund } from './geld.js';
 import { istDatum, monatsende, monatsanfang, datumAusTagen, tageSeitEpoche, formatDatum, tageImMonat, wochentagNr, istPeriode } from './daten.js';
-import { statusAm, statusFuerAusgangsumsatz, vorsteuerAbziehbar } from './steuerprofil.js';
+import { statusAm, statusFuerAusgangsumsatz, vorsteuerAbziehbar, versteuerungAm } from './steuerprofil.js';
 import {
   STEUERFAELLE, SPERRGRUENDE, BELEG_ARTEN, KORREKTUR_GRUENDE, FA_ARTEN, KATEGORIEN, STEUERSAETZE, GRENZEN, SATZ_REGEL_BP, SATZ_ERMAESSIGT_BP, SATZ_NULL_BP,
   FA_ALT_KATEGORIEN, FA_KATEGORIE_ZU_ART, anbieterLage, istEuLand, EU_LAENDER,
@@ -228,14 +228,102 @@ function zahlungsDaten(zahlungen) {
 // Euro-Beträge (EÜR). Ohne gültigen Kurs: Sperre fremdwaehrung_ohne_kurs (nicht gerechnet, nie mit Tageskurs geraten). Andere Steuerfälle mit fremd:
 // Sperre nicht_eur wie bisher bei waehrung.
 const RC_WAHLEN = Object.freeze(['reverse_charge_eu', 'reverse_charge_drittland']);
+const KURS_TEXT = /^(\d{1,6})(?:\.(\d{1,6}))?$/;
 export function fremdInEuroCent(betragCent, kurs) {
-  if (!istCent(betragCent) || betragCent < 0 || typeof kurs !== 'number' || !Number.isFinite(kurs) || kurs <= 0 || kurs > 1e6) return null;
-  // Kurs als Dezimaltext mit höchstens 6 Nachkommastellen (BMF: 4), ohne Gleitkomma-Rundung (K-2): "1.1558" -> 1155800 Millionstel
-  const m = /^(\d+)(?:\.(\d{1,6}))?$/.exec(String(kurs));
+  if (!istCent(betragCent) || betragCent < 0) return null;
+  // Stufe 2b-II (K1, Kern -27): Der Kurs darf auch als Dezimaltext kommen, so wie der BMF ihn veröffentlicht (Punkt statt Komma, nie gerundet):
+  // /^\d{1,6}(\.\d{1,6})?$/. Ein Text ist nie eine Zahl mit Gleitkomma-Fehlern. Der Zahl-Weg bleibt wie vorher (alle § 13b-Vektoren unverändert, Rückfalltest R4).
+  let m;
+  if (typeof kurs === 'string') m = KURS_TEXT.exec(kurs);
+  else {
+    if (typeof kurs !== 'number' || !Number.isFinite(kurs) || kurs <= 0 || kurs > 1e6) return null;
+    // Kurs als Dezimaltext mit höchstens 6 Nachkommastellen (BMF: 4), ohne Gleitkomma-Rundung (K-2): "1.1558" -> 1155800 Millionstel
+    m = /^(\d+)(?:\.(\d{1,6}))?$/.exec(String(kurs));
+  }
   if (!m) return null;
   const k = Number(m[1] + (m[2] || '').padEnd(6, '0'));
   if (!Number.isSafeInteger(k) || k <= 0) return null;
   return mulDivRund(betragCent, 1000000, k);
+}
+// ---------------------------------------------------------------------------------------------
+// Stufe 2b-II (Kern -27, Bauplan Y K2 und K3): Fremdwährung bei Einnahmen (Plattformzahlungen in USD, GBP usw.). Der Kern prüft nur das Format des Kurses;
+// Kurstabelle, Abruf und Nachtrag liegen im Worker. Das Feld fremd steht auf oberster Ebene des Dokuments (nicht in steuer):
+//   { version 1, waehrung 'USD' (nie EUR), betrag_cent (Kundenbetrag, 1/100 der Währungseinheit), art 'brutto'|'netto', satz_bp (optional), positionen [{ betrag_cent, satz_bp? }]
+//     (optional, Summe = betrag_cent), kurs (Dezimaltext des BMF oder null), kurs_quelle 'bmf_monat'|'ezb_periodenende_oss', kurs_monat 'JJJJ-MM', kurs_bezug, status, euro_cent, plattform {...} }
+// ---------------------------------------------------------------------------------------------
+// Formprüfung (ohne Kurs: vorläufig, bleibt formal gültig; ob umgerechnet werden kann, sagt fremdUmrechnen)
+// Der Kurs gilt NUR als Dezimaltext; ein Kurs als Zahl macht das ganze Feld ungültig und fällt still weg (AL N3, bewusst: Datenvertrag Y 2.1, der Worker schreibt Text).
+export function fremdGueltig(f) {
+  if (!istObjekt(f) || f.version !== 1) return false;
+  if (typeof f.waehrung !== 'string' || !/^[A-Z]{3}$/.test(f.waehrung) || f.waehrung === 'EUR') return false;
+  if (!istCent(f.betrag_cent) || f.betrag_cent < 0) return false;
+  if (f.art !== 'brutto' && f.art !== 'netto') return false;
+  if (f.kurs !== undefined && f.kurs !== null && !(typeof f.kurs === 'string' && KURS_TEXT.test(f.kurs))) return false;
+  if (f.satz_bp !== undefined && f.satz_bp !== null && !satzGueltig(f.satz_bp)) return false;
+  if (f.positionen !== undefined && f.positionen !== null) {
+    if (!Array.isArray(f.positionen) || !f.positionen.length) return false;
+    let summe = 0;
+    for (const p of f.positionen) {
+      if (!istObjekt(p) || !istCent(p.betrag_cent) || p.betrag_cent < 0) return false;
+      if (p.satz_bp !== undefined && p.satz_bp !== null && !satzGueltig(p.satz_bp)) return false;
+      summe += p.betrag_cent;
+    }
+    if (summe !== f.betrag_cent) return false;
+  }
+  return true;
+}
+
+// Umrechnung zum Monatskurs, je Position kaufmännisch auf den Cent (J3 11 b): Summe = Summe der Positionen, nie eine Rundung aus der Gesamtsumme.
+// 'brutto': Euro-Brutto je Position, USt = ustAusBrutto, Netto = Brutto minus USt. 'netto': Euro-Netto je Position, USt = ustAusNetto (wie normalisiereEingabe).
+// satzBp (Satz des Belegs, Kleinunternehmer 0) geht vor fremd.satz_bp; ein Satz an der Position geht vor beiden. Ergebnis { euro_cent (Brutto), netto_cent,
+// ust_cent, positionen_euro [{ netto_cent, ust_cent }] } oder null (ungültig, ohne Kurs, ohne Satz).
+export function fremdUmrechnen(f, satzBp) {
+  if (!fremdGueltig(f)) return null;
+  const satz = satzGueltig(satzBp) ? satzBp : (satzGueltig(f.satz_bp) ? f.satz_bp : null);
+  if (satz === null) return null;
+  const pos = Array.isArray(f.positionen) && f.positionen.length ? f.positionen : [{ betrag_cent: f.betrag_cent }];
+  let netto = 0;
+  let ust = 0;
+  const je = [];
+  for (const p of pos) {
+    const sp = satzGueltig(p.satz_bp) ? p.satz_bp : satz;
+    const euro = fremdInEuroCent(p.betrag_cent, f.kurs);
+    if (euro === null) return null;
+    let n;
+    let u;
+    if (f.art === 'brutto') { u = ustAusBrutto(euro, sp); n = euro - u; } else { n = euro; u = ustAusNetto(euro, sp); }
+    je.push({ netto_cent: n, ust_cent: u });
+    netto += n;
+    ust += u;
+  }
+  return { euro_cent: netto + ust, netto_cent: netto, ust_cent: ust, positionen_euro: je };
+}
+
+// Monat des BMF-Umrechnungskurses für einen Beleg (§ 16 Abs. 6 S. 1 UStG): Ist-Versteuerung = Monat der Vereinnahmung (erster aktiver Zahlungstag), Soll = Monat der
+// Leistung, eine Zahlung vor der Leistung (Anzahlung) = Monat dieser Zahlung. Maßgeblich ist die Versteuerung am Beleg (versteuerung_beleg), sonst am Leistungstag.
+// Ergebnis { monat 'JJJJ-MM', bezug 'vereinnahmung'|'leistung'|'anzahlung' } oder null (ohne Profil, Leistung, Zahlung bei Ist, unbekannte Art). Rein, ohne Uhr.
+export function fremdKursMonat(steuer, profil) {
+  if (!istObjekt(steuer) || !istObjekt(profil)) return null;
+  const l = istObjekt(steuer.leistung) && istDatum(steuer.leistung.bis) ? steuer.leistung.bis : null;
+  if (l === null) return null;
+  const art = steuer.versteuerung_beleg === 'soll' || steuer.versteuerung_beleg === 'ist' ? steuer.versteuerung_beleg : versteuerungAm(profil, l).art;
+  const tage = (Array.isArray(steuer.zahlungen) ? steuer.zahlungen : [])
+    .filter((z) => istObjekt(z) && z.status !== 'rueckgaengig' && istDatum(z.datum) && istCent(z.betrag_cent))
+    .map((z) => z.datum)
+    .sort();
+  const erste = tage.length ? tage[0] : null;
+  if (art === 'ist') return erste === null ? null : { monat: erste.slice(0, 7), bezug: 'vereinnahmung' };
+  if (art === 'soll') return erste !== null && erste < l ? { monat: erste.slice(0, 7), bezug: 'anzahlung' } : { monat: l.slice(0, 7), bezug: 'leistung' };
+  return null;
+}
+// K4: ein gültiges fremd wird als eingefrorene Kopie an den Kern-Beleg gehängt (nur Daten, keine Zahlenänderung); ohne gültiges Feld bleibt der Beleg wie er ist
+export function mitFremd(beleg, dok) {
+  if (!istObjekt(beleg) || !istObjekt(dok) || !fremdGueltig(dok.fremd)) return beleg;
+  const kopie = JSON.parse(JSON.stringify(dok.fremd));
+  if (istObjekt(kopie.plattform)) Object.freeze(kopie.plattform);
+  if (Array.isArray(kopie.positionen)) { for (const p of kopie.positionen) Object.freeze(p); Object.freeze(kopie.positionen); }
+  beleg.fremd = Object.freeze(kopie);
+  return beleg;
 }
 // KERN-B2 (F-2 der Gegenprüfung G-KERN-B): Anzahlung vor der Leistung (§ 13b Abs. 4 S. 2 UStG) in fremder Währung. § 16 Abs. 6 S. 1 UStG: umzurechnen
 // nach dem Kurs des Monats, in dem "ein Teil des Entgelts vor Ausführung der Leistung ... vereinnahmt wird" (docs/quellen/ustg-16.md Z. 28, Konfidenz A).
@@ -1273,5 +1361,5 @@ export function normalisiereAlt(alt, profil, optionen) {
   }
   if (belegArt === 'storno' && steuer.wirkungslos !== true) beleg.typ = 'storno';
   if (kategorie) beleg.kategorie = kategorie;
-  return beleg;
+  return mitFremd(beleg, a);
 }
