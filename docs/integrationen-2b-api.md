@@ -41,9 +41,8 @@ Nur bei `erstattung_status 'zugeordnet'` zusätzlich:
 | `ursprung_id` | Beleg-ID des Originals (Einnahme, `rechnung_ausgehend`) |
 | `schema_version` | `2` |
 | `steuer` | Korrekturbeleg des Kerns: `beleg_art 'gutschrift_erteilt'`, `korrektur_grund 'rueckabwicklung'`, `bezug { korrigiert_beleg_id: <ursprung_id>, plattform_ref: <Verweis der Zahlung> }`, `rueckzahlung { datum, betrag_cent }`, `wirkdatum` (= `datum`), `steuerfall 'A_INLAND_19'` oder `'A_INLAND_7'`, `positionen` und `summe` mit negativen Cent (Kern-Konvention), `kennzeichen` (bei Rückbuchung mit `'rueckbuchung'`), `herkunft.weg` = Quelle (z. B. `stripe_webhook`), `migration.flags ['plattform_erstattung']`, `migration.hinweise ['PLATTFORM_ERSTATTUNG_ZUGEORDNET']`, `migration.legacy_hash` |
-| `nach_festschreibung` | nur wenn die Rückzahlung in einen festgeschriebenen Zeitraum wirkt: `{ perioden: ['ust-2026-Q2', …], erkannt_am }` (wie bei neuen Belegen) |
 
-Ohne Bezug (`ohne_bezug`) fehlen `steuer`, `schema_version` und `ursprung_id`. Der Beleg bleibt für den Kern ein Altbeleg (UNBEKANNT, `erstattung_ohne_bezug`); die App führt den Nutzer zur Zuordnung (S5, noch zu bauen).
+Ohne Bezug (`ohne_bezug`) fehlen `steuer`, `schema_version` und `ursprung_id`. Der Beleg bleibt für den Kern ein Altbeleg (UNBEKANNT, `erstattung_ohne_bezug`); die App führt den Nutzer zur Zuordnung (S5, App-Teil noch zu bauen; Worker-Aktion siehe Abschnitt 6).
 
 Gründe (`erstattung_grund`), Text je Code in der App:
 
@@ -61,6 +60,8 @@ Gründe (`erstattung_grund`), Text je Code in der App:
 | `original_satz_unklar` | Das Original hat nicht Satz 19 oder 7 (offen, Fremdwährung, steuerfrei) |
 | `ueber_ursprungsentgelt` | Die Summe der Erstattungen würde das Ursprungsentgelt übersteigen |
 | `kern_lehnt_ab` | Der Kern konnte keinen Korrekturbeleg bilden |
+| `kern_summe` | Der Kern würde diesen Teil (oder einen früheren) ausschließen, weil Netto und USt der Teilerstattungen zusammen das Original übersteigen (Rundung bei Teilerstattungen bis zur vollen Summe). Wird nicht als Korrekturbeleg geschrieben; Klärung mit dem Nutzer, saubere Regel im Kern folgt mit 2b-II |
+| `zeitraum_festgeschrieben` | Der Zeitraum der Rückzahlung ist festgeschrieben; nichts wird geändert. Nach Entsperren über `erstattung_zuordnen` |
 | `drift` | Das gespeicherte `steuer` passte nicht zu den Altfeldern (Sicherheitsprobe) |
 | `lesefehler` | Fehler beim Lesen (Firestore); die Erstattung ist wie bisher gebucht |
 
@@ -96,7 +97,40 @@ Nur mit `erstattung_korrektur` (und AGB, Kern an), sonst wie bisher:
 
 1. Lader und Drehbuch wie in Abschnitt 1.
 2. Sammelklärung: Belege mit `erstattung === true` (Einzelfall) und mit Fremdwährungshinweis (Einzelfall) nicht gruppieren; Codes aus Abschnitt 3 anzeigen.
-3. Dialog "Erstattung zuordnen" für `erstattung_status 'ohne_bezug'` (Kandidaten wie in 2.2, Vorschau der Zahlenänderung, Bestätigung (j/n), Hinweis "Die Erstattung mindert deine Umsatzsteuer im Monat der Rückzahlung, nicht im Monat des Verkaufs."). Die Worker-Aktion dazu (`erstattung_zuordnen`) gibt es noch nicht; sie baut `steuer` mit `Steuerkern.migrationsPlan` und schreibt nur `steuer`, `schema_version`, `ursprung_id` (Muster `klaerung_beleg`).
+3. Dialog "Erstattung zuordnen" für `erstattung_status 'ohne_bezug'` (Kandidaten wie in 2.2, Vorschau der Zahlenänderung, Bestätigung (j/n), Hinweis "Die Erstattung mindert deine Umsatzsteuer im Monat der Rückzahlung, nicht im Monat des Verkaufs."). Die Worker-Aktion dazu (`erstattung_zuordnen`) ist fertig (Abschnitt 6); sie baut `steuer` mit `Steuerkern.migrationsPlan` und schreibt nur `steuer`, `schema_version`, `ursprung_id` (Muster `klaerung_beleg`).
 4. Belegarchiv: Änderungen der Steuerfelder (Betrag, Satz, Kategorie, Datum) an Belegen mit `steuer.migration.flags` ∋ `plattform_erstattung` sperren oder über den Beleg-Dialog führen. Ändert der Altpfad ein Altfeld, passt `legacy_hash` nicht mehr und der Kern bildet den Beleg neu (wieder UNBEKANNT).
 5. Anzeige: `erstattung_status`, `erstattung_grund`, am Korrekturbeleg "Rückzahlung vom [Datum], mindert die Umsatzsteuer im Zeitraum der Rückzahlung" und Verweis auf das Original (`ursprung_id`).
 6. Alte USt-Schätzung (`berechneUstSchaetzwert`) zieht Erstattungen schon ab: sie darf nicht mit der Kern-Minderung addiert werden.
+
+## 6. Worker-Aktion `erstattung_zuordnen` (Zuordnungsdialog der App)
+
+`POST /migration` (Firebase-ID-Token im Header, E-Mail bestätigt, Ratenlimit der Route: 120 je 10 Minuten). Nur mit Schalter `erstattung_korrektur` (AGB und Kern an), sonst 503 `VORUEBERGEHEND_ABGESCHALTET` / `FEATURE_AUS`.
+
+Body: `{ "aktion": "erstattung_zuordnen", "anfrage_id": "<8 bis 64 Zeichen [A-Za-z0-9_-]>", "erstattung_id": "<Beleg-ID der Erstattung ohne Bezug>", "ursprung_id": "<Beleg-ID der gewählten Einnahme>" }`. Die Nutzer-ID kommt aus dem Token. Beide Belege müssen im eigenen Konto liegen (ein fremder oder nicht vorhandener Beleg ergibt 404).
+
+Wirkung: baut den Korrekturbeleg wie bei einer Webhook-Erstattung (Abschnitt 2.2) und schreibt nur `steuer`, `schema_version 2`, `ursprung_id`, `erstattung_status 'zugeordnet'` (und die Markierungsfelder `erstattung`, `korrektur_art`, `plattform_ref`, `datum`); `erstattung_grund` wird gelöscht. Die Altfelder bleiben. Im selben commit ein Audit-Eintrag (Aktion `erstattung_zuordnen`, nur IDs). Voraussetzungen, die der Worker selbst prüft: Erstattung vom Plattform-Weg mit `erstattung: true`, gleiche Quelle (Plattform) wie das Original, keine Fremdwährung an Erstattung oder Original, Original bezahlt, nicht gelöscht, Satz 19 oder 7, Status Regelbesteuerung, Summe der Erstattungen höchstens Ursprungsentgelt (brutto und über den Kern), Zeitraum der Rückzahlung nicht festgeschrieben.
+
+| Status | Body | Bedeutung |
+|---|---|---|
+| 200 | `{ "ok": true, "code": "zugeordnet", "erstattung_id", "ursprung_id" }` | Korrekturbeleg geschrieben |
+| 200 | `{ "ok": true, "code": "bereits_zugeordnet", … }` | Wiederholung derselben Zuordnung, nichts geschrieben |
+| 400 | `{ "ok": false, "fehler": [{ "code": "AKTION_UNBEKANNT" \| "SCHLUESSEL_UNBEKANNT" \| "ANFRAGE_ID_UNGUELTIG" \| "BELEG_ID_UNGUELTIG" \| "BELEG_IDS_GLEICH" \| "BODY_UNGUELTIG" }] }` | Eingabe |
+| 401 | `NICHT_ANGEMELDET` | kein Token |
+| 404 | `ERSTATTUNG_FEHLT` oder `URSPRUNG_FEHLT` | Beleg nicht im eigenen Konto |
+| 409 | `KEINE_ERSTATTUNG` | Beleg ist keine markierte Plattform-Erstattung |
+| 409 | `BEREITS_ZUGEORDNET` | die Erstattung gehört schon zu einem anderen Original |
+| 409 | `PROFIL_NICHT_BESTAETIGT` | Steuerprofil nicht bestätigt |
+| 409 | `ZUORDNUNG_ABGELEHNT`, Feld `grund` auf oberster Ebene | `original_ungueltig` (andere Plattform, gelöscht, keine Einnahme), `fremdwaehrung`, `daten_unvollstaendig`, `status_nicht_regel`, `original_nicht_bezahlt`, `original_nach_erstattung`, `original_satz_unklar`, `ueber_ursprungsentgelt`, `kern_summe`, `kern_lehnt_ab`, `drift` |
+| 409 | `GESPERRT`, `grund 'zeitraum_festgeschrieben'` | Zeitraum der Rückzahlung festgeschrieben, nichts geschrieben (erst entsperren) |
+| 409 | `PARALLELER_AUFRUF` / `KONFLIKT` | gleichzeitige Änderung, erneut lesen und wiederholen |
+| 503 | `VORUEBERGEHEND_ABGESCHALTET` (`FEATURE_AUS`), `BUDGET_ERSCHOEPFT`, `LESEFEHLER` | Schalter aus oder Lesefehler |
+
+App-Hinweise: Kandidatenliste wie in 2.2. Nach 200 den Beleg neu lesen. Bei `ZUORDNUNG_ABGELEHNT` den Grund als Text zeigen (Liste in 2.2 und hier). Beim Grund `kern_summe` sagen: "Mit den schon zugeordneten Teilen übersteigt diese Erstattung rechnerisch das ursprüngliche Entgelt (Rundung). Bitte beim Steuerberater klären."
+
+## 7. Nachträge nach der Gegenlesung
+
+- **Fremdwährung (Sperre) bei Erstattungen:** Mit `fremdwaehrung_sperre` tragen auch Plattform-Erstattungen mit Fremdwährungshinweis `ust_unklar: true` (der Kern rechnet sie nicht als Euro-Abfluss).
+- **Hinweistext am Beleg (M3):** Der Worker hängt an den Buchungstext "Einnahme in <Währung>: nicht in Euro umgerechnet. Der Beleg zählt vorerst nicht in Gewinn und Umsatz, bis die Umrechnung verfügbar ist." bzw. "Erstattung in <Währung>: nicht in Euro umgerechnet. Sie zählt vorerst nicht in Gewinn und Umsatz, bis die Umrechnung verfügbar ist." Das ist die ehrliche Erklärung zu "Steuerfall nicht gewählt". Gewünschter App-Text im Belegarchiv und in der Sammelklärung (statt "Steuerfall nicht gewählt", erkannt am Buchungstext, ohne DATEV zu nennen): "Dieser Beleg ist in <Währung>. Kontolux rechnet ihn in Euro um, sobald der amtliche Monatskurs vorliegt. Bis dahin zählt er nicht in Gewinn, Umsatz und Umsatzsteuer; deine Auswertung ist deshalb ein Zwischenwert." Bei Kleinunternehmern zusätzlich: "Die Grenzbeobachtung ist bis dahin unvollständig."
+- **Rückbuchungen:** Der Buchungstext trägt zusätzlich "Streit offen: bitte nach Abschluss prüfen." (nur mit Schalter). Die App kann `korrektur_art 'rueckbuchung'` für einen eigenen Hinweis nutzen.
+- **Festgeschriebener Zeitraum:** Markierung `ohne_bezug` mit Grund `zeitraum_festgeschrieben` statt Buchung (kein Feld `nach_festschreibung` mehr).
+- **DATEV (Notaus):** Vom Webhook-Weg geschriebene Korrekturbelege werden auch bei ausgeschaltetem Schalter über B-1 gebucht (kein geratener Satz). Alle anderen Belege verhalten sich bei Schalter aus wie bisher.
