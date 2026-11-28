@@ -636,3 +636,29 @@ test('Unteranfragen (Budget U, Vertrag 11): die tatsächlichen Anfragen eines Au
   assert.ok(fs.log.anfragen < 400);
   assert.ok(JSON.stringify(v.j).length < 100 * 1024, 'Antwort höchstens 100 KB, beispiele höchstens 20 je Code');
 });
+
+test('Deckung Weg 3 (Altbestand ohne plattform_ref): gleicher Betrag am selben Tag oder pi_ im Buchungstext ist nur "möglicherweise gedeckt" (Prüfen, nie gebucht); eigene Bericht-Belege und gelöschte zählen nicht', async () => {
+  const z = verkauf({ gebuehr: -114 });
+  for (const alt of [{ typ: 'rechnung_ausgehend', betrag: 119, bezahlt_am: TAG, quelle: 'manuell' }, { typ: 'rechnung_ausgehend', betrag: 7, bezahlt_am: TAG, buchungstext: 'Zahlung pi_TEST_0001 Kurs' }]) {
+    const fs = welt(); fs.setze(P.beleg('altbeleg1'), alt);
+    const r = await post(fs, anfrage('vorschau', [z]));
+    assert.equal(r.j.deckung.moeglicherweise_gedeckt, 1, JSON.stringify(alt));
+    assert.equal(r.j.deckung.fehlt_im_webhook, 0);
+    assert.deepEqual(r.j.pruefen.map((p) => p.code), ['MOEGLICHERWEISE_GEDECKT']);
+  }
+  for (const alt of [{ typ: 'rechnung_ausgehend', betrag: 119, bezahlt_am: TAG, quelle: 'plattformbericht_stripe' }, { typ: 'rechnung_ausgehend', betrag: 119, bezahlt_am: TAG, deleted: true }, { typ: 'rechnung_ausgehend', betrag: 12, bezahlt_am: '2026-10-15' }]) {
+    const fs = welt(); fs.setze(P.beleg('altbeleg2'), alt);
+    const r = await post(fs, anfrage('vorschau', [z]));
+    assert.equal(r.j.deckung.fehlt_im_webhook, 1, JSON.stringify(alt));
+  }
+});
+
+test('Deckung Weg 2: ein Eintrag im Tagesindex, dessen Paket herkunft webhook trägt, deckt die Zeile (gedeckt); der Index wird dabei nicht verändert, nur ergänzt', async () => {
+  const fs = welt();
+  const z = verkauf({ gebuehr: -114 });
+  fs.setze(P.index('stripe'), { plattform: 'stripe', konto_ref: 'standard', tag: TAG, pakete: [{ id: 'pp_stripe_20261014_w_1_1', herkunft: 'webhook', quelle_ref: 'lauf1' }], zeilen: { [z.z.slice(0, 16)]: '0:p' } });
+  const r = await post(fs, anfrage('vorschau', [z]));
+  assert.equal(r.status, 200, JSON.stringify(r.j));
+  assert.equal(r.j.deckung.gedeckt, 1);
+  assert.equal(r.j.deckung.fehlt_im_webhook, 0);
+});
