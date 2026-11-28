@@ -106,8 +106,12 @@ export function klaerungSperren(config, uid) {
 // Code der Sperre für einen Beleg (Altfelder), sonst null. fremdwaehrung: jeder Plattformbeleg mit dem Hinweis (Einnahme wie Erstattung: der Fremdbetrag
 // würde als Euro in Umsatzsteuer oder Vorsteuer laufen). erstattung: von diesem Weg markierte Erstattung ohne Korrekturbeleg (nur über den Zuordnungsdialog, S5).
 export function klaerungSperrCode(d, sperren) {
-  if (!istObjekt(sperren) || !istObjekt(d)) return null;
-  if (sperren.fremdwaehrung && PLATTFORM_QUELLEN.includes(d.quelle) && (istFremdwaehrungstext(d.buchungstext) || (istObjekt(d.fremd) && typeof d.fremd.status === 'string' && d.fremd.status !== 'endgueltig'))) return 'fremdwaehrung'; // Stufe 2b-II: auch über fremd.status
+  if (!istObjekt(d)) return null;
+  // Gegenlesung AR N4: ein Beleg mit nicht endgültigem fremd (vorläufig, Mischsatz, Klärung, nicht unterstützt) trägt den Fremdbetrag in den Altfeldern und wird NIE als Euro geklärt, auch nicht
+  // nach einem Notaus (beide Schalter aus, sperren null). Ohne Feld fremd (Schalter nie an gewesen) ändert das nichts. Der Hinweistext allein sperrt weiter nur mit dem Schalter.
+  if (PLATTFORM_QUELLEN.includes(d.quelle) && istObjekt(d.fremd) && typeof d.fremd.status === 'string' && d.fremd.status !== 'endgueltig') return 'fremdwaehrung';
+  if (!istObjekt(sperren)) return null;
+  if (sperren.fremdwaehrung && PLATTFORM_QUELLEN.includes(d.quelle) && istFremdwaehrungstext(d.buchungstext)) return 'fremdwaehrung';
   if (sperren.erstattung && d.erstattung === true && !istObjekt(d.steuer)) return 'erstattung';
   return null;
 }

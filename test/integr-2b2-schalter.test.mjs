@@ -96,8 +96,13 @@ test('W6 Sammelklärung: mit Schalter fremdwaehrung klärt sie auch Belege nicht
   assert.equal(klaerungSperrCode(d('endgueltig'), s), null);
   assert.equal(klaerungSperrCode({ ...d('endgueltig'), buchungstext: 'Fremdwährung: 1,00 USD, nicht in Euro umgerechnet' }, s), 'fremdwaehrung', 'Hinweistext zählt weiter');
   assert.equal(klaerungSperren(cfg({}), 'u1'), null, 'beide Schalter aus: alles wie heute');
-  assert.equal(klaerungSperrCode(d('vorlaeufig_kurs_fehlt'), null), null);
-  assert.equal(klaerungSperrCode(d('vorlaeufig_kurs_fehlt'), { fremdwaehrung: false, erstattung: true }), null, 'ohne die Fremdwährungs-Sperre kein Code');
+  // Gegenlesung AR N4: ein vorläufiger Beleg wird auch beim Notaus (beide Schalter aus, kein Sperr-Objekt) nie für die Sammelklärung freigegeben; nur der Hinweistext hängt weiter am Schalter
+  assert.equal(klaerungSperrCode(d('vorlaeufig_kurs_fehlt'), null), 'fremdwaehrung');
+  assert.equal(klaerungSperrCode(d('vorlaeufig_kurs_fehlt'), undefined), 'fremdwaehrung');
+  assert.equal(klaerungSperrCode(d('vorlaeufig_kurs_fehlt'), { fremdwaehrung: false, erstattung: true }), 'fremdwaehrung');
+  assert.equal(klaerungSperrCode(d('endgueltig'), null), null, 'endgültige Belege sind frei');
+  assert.equal(klaerungSperrCode({ ...d('endgueltig'), buchungstext: 'Fremdwährung: 1,00 USD, nicht in Euro umgerechnet' }, null), null, 'der Hinweistext allein sperrt ohne Schalter nicht (heutiges Verhalten bei aus)');
+  assert.equal(klaerungSperrCode({ quelle: 'manuell', fremd: { status: 'vorlaeufig_kurs_fehlt' } }, null), null, 'nur Plattformbelege');
 });
 
 test('W6 Festschreibung: vorläufige Belege (Kurs fehlt) zählen als unvollständig und werden mit ihrer Zahl genannt (Antwort und Protokoll); sie sperren die Festschreibung nicht, wenn der Nutzer bestätigt', async () => {
