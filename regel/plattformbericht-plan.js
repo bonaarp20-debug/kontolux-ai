@@ -1,7 +1,7 @@
 // regel/plattformbericht-plan.js: Stufe 3, B6 (Schritt S8): Plan-Modul für den Bericht-Import (Stripe, PayPal). REINE FUNKTION: kein Netz, kein Firestore, keine Uhr.
-// Wahrheit ist der Datenvertrag Version 4 (docs/plattformbericht-vertrag.md). Nachzug auf Version 4: steuer_einbehalt_cent, ZUSATZBETRAG aus zusatz, hinweise GEBUEHR_BEI_PRUEFEN, sieben Parser-Codes, Dubletten mit saldo_wirkung und kleinstem kanonischem JSON, RC_EINGANG_AUS, gegenpartei.land, kein Rückgabe-Schalter, Storno-Rechnungsnummer PBS-. Korrektur nach Gegenlesung AW: Gebühr je Steuerart, fail-closed bei fehlendem Kontext, eindeutige Rechnungsnummer, Regel-Erstattungen im Budget, reihenfolgeunabhängige Saldenkette. Der Endpunkt (B9) liest vorher, was der Plan braucht (Deckung,
-// Altbestand, Tagesindex, Einstellungen, Festschreibung) und übergibt es als Parameter; der Plan liest nie selbst. Das Modul ist noch nicht verdrahtet:
-// kein Endpunkt, kein Eingriff in worker.js, kein Schalter. Mit allen Schaltern aus bleibt das Verhalten byte-gleich.
+// Wahrheit ist der Datenvertrag Version 5 (docs/plattformbericht-vertrag.md; Version 5 ändert den Plan nicht, B9 verdrahtet ihn). Nachzug auf Version 4: steuer_einbehalt_cent, ZUSATZBETRAG aus zusatz, hinweise GEBUEHR_BEI_PRUEFEN, sieben Parser-Codes, Dubletten mit saldo_wirkung und kleinstem kanonischem JSON, RC_EINGANG_AUS, gegenpartei.land, kein Rückgabe-Schalter, Storno-Rechnungsnummer PBS-. Korrektur nach Gegenlesung AW: Gebühr je Steuerart, fail-closed bei fehlendem Kontext, eindeutige Rechnungsnummer, Regel-Erstattungen im Budget, reihenfolgeunabhängige Saldenkette. Der Endpunkt (B9) liest vorher, was der Plan braucht (Deckung,
+// Altbestand, Tagesindex, Einstellungen, Festschreibung) und übergibt es als Parameter; der Plan liest nie selbst. Verdrahtet ist er seit B9 in regel/plattformbericht.js (Schalter bericht_import,
+// Standard aus). Mit allen Schaltern aus bleibt das Verhalten byte-gleich.
 //
 // EINGABE planBilden(e):
 //   e = { uid, plattform ('stripe'|'paypal'), konto_ref ('standard'), tag (Berliner Tag aller Zeilen), teil, teile, profil_id, profil_version, datei_sha256,
@@ -18,7 +18,7 @@
 // Abgrenzung: Kein "ignorieren" bei Saldowirkung, keine Teilbuchung unsicherer Zeilen, keine Beträge in Logs (der Plan loggt nie).
 import { kanonisch, sha256Hex } from './gemeinsam.js';
 
-export const PLAN_VERTRAG_VERSION = 4; // = vertrag_version der Vertragsdatei (Test)
+export const PLAN_VERTRAG_VERSION = 5; // = vertrag_version der Vertragsdatei (Test)
 export const UNTERANFRAGEN_MAX = 400; // PLATTFORMBERICHT_UNTERANFRAGEN_MAX (Vertrag Abschnitt 11)
 export const PAKET_BYTES_MAX = 700000;
 export const PAKET_ZEILEN_MAX = 2000;
@@ -89,7 +89,7 @@ export async function importId({ uid, datei_sha256, profil_id, profil_version })
 export async function regelId({ plattform, profil_id, profil_version, art_roh, netto_cent }) {
   return (await sha256Hex([plattform, profil_id, profil_version, art_roh, vorzeichenRegel(netto_cent)].join('|'))).slice(0, 24);
 }
-async function belegId({ uid, plattform, konto_ref, tag, bericht_art, steuerschluessel, land, waehrung, zs }) {
+export async function belegIdBilden({ uid, plattform, konto_ref, tag, bericht_art, steuerschluessel, land, waehrung, zs }) {
   return 'beleg_pb_' + (await sha256Hex([uid, plattform, konto_ref, tag, bericht_art, steuerschluessel, land, waehrung, sortiert(zs).join(',')].join('|'))).slice(0, 32);
 }
 
@@ -521,7 +521,7 @@ export async function planBilden(e, sammler = null) {
       g.zs = sortiert([...new Set(g.comps.map((k) => k.z))]);
       g.summe_cent = g.comps.reduce((s, k) => s + k.cent, 0);
       g.anzahl = g.zs.length;
-      g.beleg_id = g.bericht_art === 'gebuehr' && !st ? null : await belegId({ uid, plattform, konto_ref, tag, bericht_art: g.bericht_art, steuerschluessel: g.steuerschluessel, land: g.land, waehrung: 'EUR', zs: g.zs });
+      g.beleg_id = g.bericht_art === 'gebuehr' && !st ? null : await belegIdBilden({ uid, plattform, konto_ref, tag, bericht_art: g.bericht_art, steuerschluessel: g.steuerschluessel, land: g.land, waehrung: 'EUR', zs: g.zs });
     }
     return liste.sort((a, b) => vergleiche(a.bericht_art, b.bericht_art) || vergleiche(a.steuerschluessel, b.steuerschluessel) || vergleiche(a.land, b.land) || vergleiche(a.zs[0], b.zs[0]));
   };

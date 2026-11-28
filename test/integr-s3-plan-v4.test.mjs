@@ -28,12 +28,12 @@ const stripeVerkauf = (ref, o = {}) => zeile({ ref, brutto: 5950, gebuehr: -114,
 const stripePlan = (zeilen, o = {}) => planBilden(eingabe(zeilen, { kontext: { deckung: Object.fromEntries(zeilen.map((z) => [z.z, GEDECKT()])), ...(o.kontext || {}) }, einstellungen: o.einstellungen, bestaetigungen: o.best ?? BEST_RC(o.summe ?? 114) }));
 
 // ── PLAN_VERTRAG_VERSION (Abschnitt 7.8, 12 Nr. 40) ───────────────────────────────────────────────────────────────────────────────────
-test('PLAN_VERTRAG_VERSION ist 4 und gleich vertrag_version in der Vertragsdatei', () => {
+test('PLAN_VERTRAG_VERSION ist 5 und gleich vertrag_version in der Vertragsdatei', () => {
   const text = readFileSync(new URL('../docs/plattformbericht-vertrag.md', import.meta.url), 'utf8');
   const m = /^vertrag_version: (\d+)$/m.exec(text);
   assert.ok(m, 'Kopfzeile vertrag_version fehlt');
   assert.equal(plan.PLAN_VERTRAG_VERSION, Number(m[1]));
-  assert.equal(plan.PLAN_VERTRAG_VERSION, 4);
+  assert.equal(plan.PLAN_VERTRAG_VERSION, 5);
 });
 
 // ── steuer_einbehalt_cent statt extra.withheld_tax (Abschnitt 2, 3, 12 Nr. 30) ────────────────────────────────────────────────────────

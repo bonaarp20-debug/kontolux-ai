@@ -244,8 +244,8 @@ test('Zweiter Import derselben Datei bucht nichts: nichts_zu_buchen mit IMPORT_S
   assert.equal((await post(fs, b())).j.ergebnis, 'gebucht');
   const vorher = abbild(fs);
   fs.log.commits = 0;
-  const r = await post(fs, b());
-  assert.equal(r.status, 200);
+  const r = await post(fs, anfrage('buchen', [verkauf()], { bestaetigungen: BEST_RC(0) })); // die Vorschau meldet gebuehr_erwartet 0: nur NEUE Zeilen zählen (Vertrag 7.3)
+  assert.equal(r.status, 200, JSON.stringify(r.j));
   assert.deepEqual([r.j.ergebnis, r.j.grund], ['nichts_zu_buchen', 'IMPORT_SCHON_GEBUCHT']);
   assert.equal(fs.log.commits, 0);
   assert.equal(abbild(fs), vorher);
@@ -331,7 +331,7 @@ test('Festgeschriebener Zeitraum: 409 FESTGESCHRIEBEN nur für diesen Tag, mit W
   fs.setze(P.festschreibung('ust-2026-Q4'), { status: 'festgeschrieben' });
   const vorher = abbild(fs);
   const r = await post(fs, anfrage('buchen', [verkauf()], { bestaetigungen: BEST_RC(114) }));
-  assert.deepEqual([r.status, r.j.fehler[0].code, r.j.fehler[0].weg, r.j.fehler[0].wege], [409, 'FESTGESCHRIEBEN', 'entsperren', ['entsperren', 'ausnehmen']]);
+  assert.deepEqual([r.status, r.j.fehler[0].code, r.j.weg, r.j.wege], [409, 'FESTGESCHRIEBEN', 'entsperren', ['entsperren', 'ausnehmen']]);
   assert.equal(r.j.zeitraum, 'ust-2026-Q4');
   assert.equal(abbild(fs), vorher);
   // anderer Tag (Q3): gebucht
@@ -429,7 +429,7 @@ test('Archivwahl: kontolux braucht archiv_sha256 und archiv_pfad (ARCHIV_FEHLT),
   assert.equal((await code(fs, falscheId))[1], 'ARCHIV_FEHLT', 'import_id im Pfad');
   assert.equal(fs.log.commits, 0);
   // keine Wahl gespeichert
-  const fs2 = welt({ archiv: undefined }); mitOriginal(fs2);
+  const fs2 = welt({ archiv: null }); mitOriginal(fs2);
   assert.deepEqual(await code(fs2, b()), [409, 'ARCHIV_FEHLT', 'keine_wahl']);
   // selbst
   const fs3 = welt({ archiv: 'selbst' }); mitOriginal(fs3);
@@ -442,10 +442,11 @@ test('Archivwahl: kontolux braucht archiv_sha256 und archiv_pfad (ARCHIV_FEHLT),
 
 test('Auszahlung: der erste gespeicherte betrag_cent gilt, eine Abweichung in einem späteren Aufruf ist SUMME_ABWEICHUNG (feld auszahlungen); differenz_cent = betrag - Summe', async () => {
   const fs = welt(); mitOriginal(fs);
+  fs.setze(P.beleg('beleg_webhook_TEST_0002'), ORIG({ betrag: 5, betrag_netto: 5, plattform_ref: 'stripe:pi_TEST_0002', bezahlt_am: '2026-10-15' }));
   const a1 = [{ auszahlung_ref: 'po_TEST_0001', datum: '2026-10-16', betrag_cent: 12000, waehrung: 'EUR' }];
   const r = await post(fs, anfrage('buchen', [verkauf()], { bestaetigungen: BEST_RC(114), auszahlungen: a1 }));
   assert.deepEqual(r.j.auszahlungen, [{ auszahlung_ref: 'po_TEST_0001', status: 'differenz', differenz_cent: 214 }]);
-  const z2 = zeile({ ref: 'txn_TEST_0201', brutto: 500, gebuehr: -20, auszahlung_ref: 'po_TEST_0001', tag: '2026-10-15', zeit: '2026-10-15T09:00:00Z', bezug_ref: 'pi_TEST_0001' });
+  const z2 = zeile({ ref: 'txn_TEST_0201', brutto: 500, gebuehr: -20, auszahlung_ref: 'po_TEST_0001', tag: '2026-10-15', zeit: '2026-10-15T09:00:00Z', bezug_ref: 'pi_TEST_0002' });
   const r2 = await post(fs, anfrage('buchen', [z2], { tag: '2026-10-15', tage_erwartet: [TAG, '2026-10-15'], bestaetigungen: BEST_RC(20), auszahlungen: [{ ...a1[0], betrag_cent: 12001 }] }));
   assert.deepEqual([r2.status, r2.j.fehler[0].code, r2.j.feld], [409, 'SUMME_ABWEICHUNG', 'auszahlungen']);
   const r3 = await post(fs, anfrage('buchen', [z2], { tag: '2026-10-15', tage_erwartet: [TAG, '2026-10-15'], bestaetigungen: BEST_RC(20), auszahlungen: a1 }));
@@ -455,9 +456,10 @@ test('Auszahlung: der erste gespeicherte betrag_cent gilt, eine Abweichung in ei
 
 test('Protokoll: status teilweise, solange tage_erwartet nicht abgedeckt ist; gebucht, wenn alle Tage gebucht oder ausgenommen sind', async () => {
   const fs = welt(); mitOriginal(fs);
+  fs.setze(P.beleg('beleg_webhook_TEST_0002'), ORIG({ betrag: 5, betrag_netto: 5, plattform_ref: 'stripe:pi_TEST_0002', bezahlt_am: '2026-10-15' }));
   const r = await post(fs, anfrage('buchen', [verkauf()], { bestaetigungen: BEST_RC(114), tage_erwartet: [TAG, '2026-10-15'] }));
   assert.deepEqual(r.j.protokoll, { status: 'teilweise', tage_gebucht: 1, tage_erwartet: 2 });
-  const z2 = zeile({ ref: 'txn_TEST_0301', brutto: 500, gebuehr: -20, tag: '2026-10-15', zeit: '2026-10-15T09:00:00Z', bezug_ref: 'pi_TEST_0001' });
+  const z2 = zeile({ ref: 'txn_TEST_0301', brutto: 500, gebuehr: -20, tag: '2026-10-15', zeit: '2026-10-15T09:00:00Z', bezug_ref: 'pi_TEST_0002' });
   const r2 = await post(fs, anfrage('buchen', [z2], { tag: '2026-10-15', tage_erwartet: [TAG, '2026-10-15'], bestaetigungen: BEST_RC(20) }));
   assert.deepEqual(r2.j.protokoll, { status: 'gebucht', tage_gebucht: 2, tage_erwartet: 2 });
 });
@@ -530,8 +532,8 @@ test('Gebühr bei Zeilen unter Prüfen: Hinweis GEBUEHR_BEI_PRUEFEN in der Antwo
 test('Teilaufrufe: paket_id mit teil und fortlaufender Nummer; erneute Planung derselben import_id setzt die Nummer fort (kein Doppelschlüssel)', async () => {
   const fs = welt(); mitOriginal(fs);
   const a = verkauf(); const c = verkauf({ ref: 'txn_TEST_0007' });
-  const r1 = await post(fs, anfrage('buchen', [a], { teil: 1, teile: 2, bestaetigungen: BEST_RC(114) }));
-  const r2 = await post(fs, anfrage('buchen', [c], { teil: 2, teile: 2, bestaetigungen: BEST_RC(114) }));
+  const r1 = await post(fs, anfrage('buchen', [a], { extra: { teil: 1, teile: 2 }, bestaetigungen: BEST_RC(114) }));
+  const r2 = await post(fs, anfrage('buchen', [c], { extra: { teil: 2, teile: 2 }, bestaetigungen: BEST_RC(114) }));
   assert.equal(r1.status, 200, JSON.stringify(r1.j));
   assert.equal(r2.status, 200, JSON.stringify(r2.j));
   assert.deepEqual([r1.j.pakete[0].endsWith('_1_1'), r2.j.pakete[0].endsWith('_2_2')], [true, true]);

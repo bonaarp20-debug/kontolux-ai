@@ -43,6 +43,7 @@ import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteu
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
 import { kodiereWert as kodiereFirestoreWert, kodiereFelder as kodiereFirestoreFelder, erzeugeSchicht as featuresSchicht, schreibe, zeitstempel } from './regel/firestore.js';
 import { fremdInfoVormerken, fremdPlattformVormerken, fremdAbflussVormerken, abflussAngaben, fremdFeldBauen, stripeBalanceTransaktionLaden, shopifyPresentment, istManagedMarkets, shopifyFremdFreigegeben, shopifyChannelLiable, shopifyGatewayUnbekannt } from './regel/fremd-feld.js'; // Stufe 2b-II W2: Feld fremd an Einnahmen in Fremdwährung
+import { regelPlattformbericht, PLATTFORMBERICHT_PFAD } from './regel/plattformbericht.js'; // Stufe 3 B9: Bericht-Import (Schalter bericht_import, Standard aus)
 import { erinnerungLauf, erinnerungAbmelden, abmeldeTokenPruefen, adresseFuerErinnerung, ABMELDE_PFAD } from './regel/plattformbericht-erinnerung.js'; // Stufe 3 B13: Erinnerung an fehlende Plattformberichte
 import { kursNachtragFuerKonto, kursNachtragLauf, kursNachtragCron, kursOffenMerken, fremdwaehrungOptionen } from './regel/kurs-nachtrag.js'; // Stufe 2b-II W3: Kursnachtrag
 import { SIGFEHLER_HEADER, konfigAusEnv as integrationKonfigAusEnv, zaehleSignaturfehler, zaehleBeleg, leseBelegZaehler, werteAusFields as ueberwachungWerteAusFields, ueberwachungZustand } from './regel/integr-fundament.js'; // Integrationen Stufe 2a
@@ -475,6 +476,8 @@ const UID_LIMITS = {
   '/kassenmeldung':                  { limit: 10, windowMs: 10 * 60 * 1000 },
   // KASSE-P5-KI (2.14): „Z-Bon lesen“ kostet je Aufruf einen Haiku-Aufruf: 10 je 10 Minuten, dazu das Tageslimit 5 im Modul (atomar, fail-closed)
   [KASSE_ZBON_PFAD]:                 { limit: 10, windowMs: 10 * 60 * 1000 },
+  // Stufe 3 (B9): Bericht-Import. Technische Bremse, kein Kundenlimit: ein Jahr Berichte sind rund 400 Tage mit je Vorschau und Buchung (Abstand von 1 Sekunde zwischen den Buchungen)
+  [PLATTFORMBERICHT_PFAD]:           { limit: 1000, windowMs: 10 * 60 * 1000 },
   // G6-M5: kostenpflichtige Datei-Aufrufe je Nutzer (zusätzlich zum atomaren Monatskontingent)
   '/image':                          { limit: 30, windowMs: 10 * 60 * 1000 },
   '/document':                       { limit: 300, windowMs: 10 * 60 * 1000 },
@@ -672,6 +675,7 @@ export default {
       const authHeader = request.headers.get('Authorization');
       let verifiedUid = null;
       let verifiedEmail = null;
+      let verifiedEmailVerified = false; // Stufe 3 B9: bestätigte Adresse (die Einwilligung zur Erinnerungsmail verlangt sie, der Endpunkt prüft sie selbst)
       // ✅ /usage und /abo mit aufgenommen — sonst kann jeder ohne Token fremde
       // Nutzungszahlen abfragen bzw. beliebige E-Mail-Adressen an/abmelden.
       // ✅ /send-verification-email geschützt — E-Mail kommt aus dem verifizierten
@@ -682,6 +686,7 @@ export default {
       protectedPaths.push('/oss-meldung', '/ezb-kurs', '/ust-kurs'); // WORKER-C; Stufe 2b-II W1: /ust-kurs
       protectedPaths.push(...KASSE_PFADE); // KASSE-P1b
       protectedPaths.push(KASSE_ZBON_PFAD); // KASSE-P5-KI
+      protectedPaths.push(PLATTFORMBERICHT_PFAD); // Stufe 3 B9
 
       if (protectedPaths.includes(url.pathname)) {
         try {
@@ -695,6 +700,7 @@ export default {
           }
           verifiedUid = verified.uid;
           verifiedEmail = verified.email;
+          verifiedEmailVerified = verified.emailVerified === true;
           // Neue Konten (höchstens einen Tag alt) werden pro IP gezählt. Bestehende Nutzer nicht.
           if (verified.createdAt && Date.now() - verified.createdAt < 24 * 60 * 60 * 1000) {
             await kontenZaehlen(verified.uid, clientIP, verified.email, env, istVpnOderRechenzentrum(clientIP));
@@ -722,7 +728,8 @@ export default {
           emailVerifiedRequiredPaths.push('/oss-meldung', '/ezb-kurs', '/ust-kurs'); // WORKER-C; Stufe 2b-II W1: /ust-kurs
           emailVerifiedRequiredPaths.push(...KASSE_PFADE); // KASSE-P1b
           emailVerifiedRequiredPaths.push(KASSE_ZBON_PFAD); // KASSE-P5-KI
-          if (emailVerifiedRequiredPaths.includes(url.pathname) && !verified.emailVerified) {
+          emailVerifiedRequiredPaths.push(PLATTFORMBERICHT_PFAD); // Stufe 3 B9: Bericht-Import; Ausnahme einstellungen (der Widerruf braucht keine bestätigte Adresse; die Einwilligung prüft der Endpunkt, EMAIL_NICHT_BESTAETIGT)
+          if (emailVerifiedRequiredPaths.includes(url.pathname) && !verified.emailVerified && !(url.pathname === PLATTFORMBERICHT_PFAD && body.aktion === 'einstellungen')) {
             const errorCors = getCORS(origin);
             return new Response(JSON.stringify({ error: 'E-Mail nicht verifiziert', code: 'email-not-verified' }), {
               status: 403,
@@ -833,6 +840,8 @@ export default {
       if (url.pathname === '/ust-kurs') return regelUstKurs(body, env, cors, { ...regelAbhaengigkeiten(env), kv: env.PROFIL_KV });
       // KASSE-P1b (Baukonzept 2.3): Kassenbuch; nur der Worker schreibt users/{uid}/kassen*, Feature kasse (Standard aus: 503)
       if (KASSE_PFADE.includes(url.pathname)) return regelKasse(url.pathname, body, env, cors, regelAbhaengigkeiten(env));
+      // Stufe 3 (B9): Bericht-Import (Datenvertrag docs/plattformbericht-vertrag.md); Schalter bericht_import, Standard aus (503), emailBestaetigt aus dem geprüften Token
+      if (url.pathname === PLATTFORMBERICHT_PFAD) return regelPlattformbericht(body, env, cors, { ...regelAbhaengigkeiten(env), emailBestaetigt: verifiedEmailVerified });
       // KASSE-P5-KI (2.14): Z-Bon lesen. Der Anthropic-Aufruf läuft über den Durchreicher anthropicFetchMitKontingent (ohne Upload-Kontingent, Nr. 28); das Tageslimit 5 zählt
       // genau einmal das Modul selbst (reserviereKasseZbon, Sammlung kassezbonlimit), nicht zusätzlich reserviereZaehler. Kein Eintrag in GLOBALE_LIMITS wie bei /image (siehe dort).
       if (url.pathname === KASSE_ZBON_PFAD) return regelKasseZbonLesen(body, env, cors, { ...regelAbhaengigkeiten(env), kiAufruf: (uid, init) => anthropicFetchMitKontingent(uid, env, 'https://api.anthropic.com/v1/messages', init), estimateCostCents, agbMindestfassungKasse: AGB_MINDESTFASSUNG_KASSE });
@@ -7726,7 +7735,20 @@ function regelAbhaengigkeiten(env) {
     kassenAusgabeBeleg, // KASSE-P1b-4 (2.12 M16): Eingangsbeleg zur Kassenausgabe (v2Entscheiden, Altfelder, legacy_hash, Duplikat-Backstop), schreibt nichts
     // O9a N4: liegt das ELSTER-Protokoll wirklich im Speicher? Nur Metadaten (fields=name), beide Buckets; 404 überall = false, andere Fehler werfen (503, fail-closed)
     storageVorhanden: (pfad) => storageObjektVorhanden(env, pfad),
+    // Stufe 3 (B9): Existenz und Größe des Originalarchivs (ZIP) mit EINEM Metadaten-GET; null = in keinem Bucket vorhanden, andere Fehler werfen (503 LESEFEHLER)
+    storageMeta: (pfad) => storageObjektMeta(env, pfad),
   };
+}
+async function storageObjektMeta(env, pfad) {
+  const t = await getGoogleAccessToken(env, STORAGE_SCOPE);
+  let infra = false;
+  for (const bucket of STORAGE_BUCKETS) {
+    const r = await fetch(`https://storage.googleapis.com/storage/v1/b/${bucket}/o/${encodeURIComponent(pfad)}?fields=name,size`, { headers: { Authorization: `Bearer ${t}` } });
+    if (r.ok) { const j = await r.json().catch(() => ({})); const g = Number(j && j.size); return { groesse: Number.isSafeInteger(g) ? g : null }; }
+    if (r.status !== 404) infra = true;
+  }
+  if (infra) throw new Error('Speicher nicht erreichbar');
+  return null;
 }
 async function storageObjektVorhanden(env, pfad) {
   const t = await getGoogleAccessToken(env, STORAGE_SCOPE);

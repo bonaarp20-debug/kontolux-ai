@@ -276,7 +276,7 @@ test('M5 Wächter: jede im Worker-Code unter users/{uid}/<Sammlung> beschriebene
   const archiv = new Set([...arch.matchAll(/'([a-z_0-9]+)'/g)].map((m) => m[1]).concat(REGEL_SAMMLUNGEN));
   const gefunden = new Set([...quellen.matchAll(/users\/\$\{[A-Za-z_.()]+\}\/([a-z_0-9]+)/g)].map((m) => m[1]));
   // Ausnahmen mit Grund: Storage-Ordner (kein Firestore) und die Sammlung, die der Löschlauf eigens räumt
-  const KEINE_SAMMLUNG = new Set(['uploads', 'kasse', 'belege']);
+  const KEINE_SAMMLUNG = new Set(['uploads', 'kasse', 'belege', 'plattformberichte']); // plattformberichte: Storage-Ordner des Originalarchivs (Stufe 3 B9), keine Firestore-Sammlung
   const fehlt = [...gefunden].filter((n) => !KEINE_SAMMLUNG.has(n) && !archiv.has(n) && n !== 'profil' && n !== 'messages');
   assert.deepEqual(fehlt, [], `nicht in ARCHIV_SAMMLUNGEN: ${fehlt.join(', ')}`);
   assert.ok(gefunden.has('klaerliste_kurs'), 'Wächter sieht die Klärliste');
