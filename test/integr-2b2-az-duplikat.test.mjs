@@ -138,3 +138,28 @@ test('duplikatEntscheid: Modi hart (Webhook: ohne_ref ignoriert), rueckfrage, be
   assert.equal(duplikatEntscheid('ohne_ref', 'bestaetigt'), null);
   assert.equal(duplikatEntscheid(null, 'rueckfrage'), null);
 });
+
+// ── A-4 und A-3: kursHatVorlaeufige ───────────────────────────────────────────────────────────────────────
+import { kursHatVorlaeufige } from '../regel/kurs-nachtrag.js';
+const KUID = 'kursKontoAbcdefgh0001';
+const kdeps = (fs) => ({ token: 't', fetchFn: fs.fetchFn });
+const kwelt = (belege) => { const fs = fakeFirestore(); for (const [id, d] of Object.entries(belege)) fs.setze(`users/${KUID}/dokumente/${id}`, d); return fs; };
+
+test('A-4 kursHatVorlaeufige: eine Erstattung mit erstattung_grund kurs_offen (Original endgültig, Nachbau offen) zählt als wartend; gelöscht oder storniert nicht', async () => {
+  const kurs = { typ: 'rechnung_eingehend', erstattung: true, erstattung_status: 'ohne_bezug', erstattung_grund: 'kurs_offen' };
+  assert.equal((await kursHatVorlaeufige({ uid: KUID, deps: kdeps(kwelt({ k1: kurs })) })).vorlaeufig, true);
+  assert.equal((await kursHatVorlaeufige({ uid: KUID, deps: kdeps(kwelt({ k1: { ...kurs, deleted: true }, k2: { ...kurs, storniert: true } })) })).vorlaeufig, false);
+  assert.equal((await kursHatVorlaeufige({ uid: KUID, deps: kdeps(kwelt({ k1: { ...kurs, erstattung_grund: 'nicht_gefunden' } })) })).vorlaeufig, false, 'anderer Grund zählt nicht');
+  const leer = await kursHatVorlaeufige({ uid: KUID, deps: kdeps(kwelt({})) });
+  assert.deepEqual({ v: leer.vorlaeufig, n: leer.verbraucht }, { v: false, n: 2 }, 'zwei Abfragen im Budget 2');
+});
+
+test('A-3 kursHatVorlaeufige: "Seite voll gilt als ja" (5 unbrauchbare Treffer in voller Länge, beide Abfragen)', async () => {
+  const geloescht = (extra) => ({ typ: 'rechnung_ausgehend', deleted: true, ...extra });
+  const a = {}; for (let i = 0; i < 5; i++) a[`v${i}`] = geloescht({ fremd: { status: 'vorlaeufig_kurs_fehlt' } });
+  assert.equal((await kursHatVorlaeufige({ uid: KUID, deps: kdeps(kwelt(a)) })).vorlaeufig, true, 'fünf gelöschte vorläufige: Seite voll = ja');
+  const b = {}; for (let i = 0; i < 5; i++) b[`k${i}`] = geloescht({ erstattung_grund: 'kurs_offen' });
+  assert.equal((await kursHatVorlaeufige({ uid: KUID, deps: kdeps(kwelt(b)) })).vorlaeufig, true, 'fünf gelöschte wartende: Seite voll = ja');
+  const c = {}; for (let i = 0; i < 4; i++) c[`v${i}`] = geloescht({ fremd: { status: 'vorlaeufig_kurs_fehlt' } });
+  assert.equal((await kursHatVorlaeufige({ uid: KUID, deps: kdeps(kwelt(c)) })).vorlaeufig, false, 'vier gelöschte: nicht voll, nichts Brauchbares');
+});

@@ -53,7 +53,7 @@ test('AV-M1 aus-Konten ohne vorläufige Belege verlieren den Merker nach AUS_TAG
   const r14 = await kursNachtragLauf(deps({ heute: tagText(14), kontoFn: ausKonto }));
   assert.equal(r14.geloescht, 10, 'Tag 14: gelöscht');
   assert.deepEqual(merkerNamen(), [KURSOFFEN_PRAEFIX + uidVon(0, 'z')], 'nur das arbeitende Konto bleibt');
-  assert.equal(r14.verbraucht, 10 * 2 + 10 + 5, 'echter Verbrauch der aus-Konten (je 2) plus eine Abfrage je Löschprüfung');
+  assert.equal(r14.verbraucht, 10 * 2 + 10 * 2 + 5, 'echter Verbrauch der aus-Konten (je 2) plus zwei Abfragen je Löschprüfung (vorläufige Belege, auf den Kurs wartende Erstattungen)');
 });
 
 test('AV-M1 gemischt: nur Konten ohne vorläufige Belege werden gelöscht; ein stornierter oder gelöschter vorläufiger Beleg hält den Merker nicht', async () => {

@@ -379,16 +379,19 @@ async function vorgemerkteKonten(kv) {
   return namen;
 }
 
-// AV-M1: hat das Konto noch einen vorläufigen Beleg (fremd.status vorlaeufig_kurs_fehlt, nicht gelöscht, nicht storniert)? { vorlaeufig: boolean, verbraucht } oder bei jedem Fehler { vorlaeufig: null }.
+// AV-M1: hat das Konto noch einen vorläufigen Beleg (fremd.status vorlaeufig_kurs_fehlt oder Erstattung mit erstattung_grund kurs_offen, AY A-4; nicht gelöscht, nicht storniert)? { vorlaeufig: boolean, verbraucht } oder bei jedem Fehler { vorlaeufig: null }.
 // Ein Treffer genügt; liefert die Abfrage nur unbrauchbare Belege in voller Länge (Seite voll), gilt das ebenfalls als "ja" (nie raten).
 export async function kursHatVorlaeufige({ uid, deps }) {
   let fs = null;
   try {
     if (!UID_MUSTER.test(String(uid || ''))) return { vorlaeufig: null, verbraucht: 1 };
     fs = erzeugeSchicht({ token: deps.token, fetchFn: deps.fetchFn, budget: 2 });
+    const zaehlt = (roh) => roh.some((t) => String(t.pfad).startsWith(`users/${uid}/dokumente/`) && istObjekt(t.daten) && t.daten.deleted !== true && t.daten.storniert !== true) || roh.length >= 5;
     const roh = await fs.runQuery(`users/${uid}`, abfrage('fremd.status', 'vorlaeufig_kurs_fehlt', 5));
-    const nutzbar = roh.some((t) => String(t.pfad).startsWith(`users/${uid}/dokumente/`) && istObjekt(t.daten) && t.daten.deleted !== true && t.daten.storniert !== true);
-    return { vorlaeufig: nutzbar || roh.length >= 5, verbraucht: fs.unteranfragen };
+    if (zaehlt(roh)) return { vorlaeufig: true, verbraucht: fs.unteranfragen };
+    // AY A-4: auch Erstattungen, die auf den Kurs ihres Originals warten (erstattung_grund 'kurs_offen'), brauchen den Merker: ihr Nachbau läuft nach dem Kursnachtrag (höchstens 5 je Aufruf)
+    const wartend = await fs.runQuery(`users/${uid}`, abfrage('erstattung_grund', 'kurs_offen', 5));
+    return { vorlaeufig: zaehlt(wartend), verbraucht: fs.unteranfragen };
   } catch { return { vorlaeufig: null, verbraucht: Math.max(1, fs ? fs.unteranfragen : 1) }; }
 }
 
