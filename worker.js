@@ -10862,25 +10862,9 @@ async function ablefySummeReservieren(fs, userId, orderId, art, cent, gesamtCent
 async function ablefySummeBestaetigen(fs, userId, orderId, art, hash) {
   try { await fs.commit([schreibe.aendern(await ablefySummePfad(userId, orderId, art), { aktualisiert_am: zeitstempel(new Date().toISOString()) }, ['aktualisiert_am', 'o_' + hash])]); } catch (e) { console.warn('Ablefy-Reservierung nicht bestätigt:', String(e && e.message).slice(0, 80)); }
 }
-// Nimmt die Reservierung dieses Ereignisses zurück (Beleg konnte nicht geschrieben werden oder war schon da): frisch lesen, nur den EIGENEN Betrag (e_-Feld) abziehen, mit Vorbedingung auf den
-// gelesenen Stand (N-E: ein gleichzeitiges Ereignis ändert den Stand nicht unbemerkt; bei Konflikt ein zweiter Versuch). Ein Fehler wird protokolliert; die Reservierung bleibt dann ohne Beleg stehen,
-// aber je Ereignis erkennbar (eine Wiederholung dieses Ereignisses nutzt sie).
-async function ablefySummeZurueck(fs, userId, orderId, art, hash) {
-  const pfad = await ablefySummePfad(userId, orderId, art);
-  for (let i = 0; i < 2; i++) {
-    try {
-      const d = await fs.get(pfad);
-      const reserviert = d && d.daten && d.daten['e_' + hash];
-      if (!Number.isSafeInteger(reserviert)) return; // nichts zurückzunehmen
-      await fs.commit([schreibe.erhoehen(pfad, { aktualisiert_am: zeitstempel(new Date().toISOString()) }, ['aktualisiert_am', 'e_' + hash, 'o_' + hash], { cent: -reserviert }, d.updateTime ? { updateTime: d.updateTime } : null)]);
-      return;
-    } catch (e) {
-      if (i === 0 && e && e.art === 'konflikt') continue;
-      console.warn('Ablefy-Summe nicht zurückgenommen:', String(e && e.message).slice(0, 80));
-      return;
-    }
-  }
-}
+// Sechste Korrekturrunde (AF M-B): Es gibt KEINE Rücknahme der Reservierung mehr. Ob ein Beleg nach einem Fehler (Wurf, verlorene Antwort) existiert, ist nicht sicher zu wissen; eine Rücknahme
+// bei vorhandenem Beleg bucht später doppelt (Probe Q1, Q2). Die Reservierung (e_<hash>) bleibt stehen, die Wiederholung desselben Ereignisses nutzt sie (Weg "eigen"); bei "duplicate" wird nur bestätigt.
+// Grenze: Wird ein Ereignis nach einem Fehler NIE wiederholt, bleibt die Summe ohne Beleg stehen, ein späteres Sammelereignis bucht dann entsprechend weniger (Unterbuchung, kein Doppelbuchen).
 
 /**
  * Wandelt ein Ablefy-Payload (bereits als Einnahme oder Rückerstattung klassifiziert) in ein
@@ -11126,7 +11110,7 @@ async function handleAblefyWebhook(request, url, env, cors) {
       } else if (istRueckerstattung || istAufhebung) {
         // Erstattungen und Rückbuchungen: Summen je Bestellung (U-M1, U-M2), in jeder Reihenfolge nie mehr als die Gesamtsumme
         summenArt = istAufhebung ? 'rueckbuchung' : artMarker;
-        summenSchicht = featuresSchicht({ token: adminToken, fetchFn: (...a) => fetch(...a), budget: 6 }); // Lesen, Reservieren, Bestätigen bzw. Rücknahme (zweimal lesen und schreiben)
+        summenSchicht = featuresSchicht({ token: adminToken, fetchFn: (...a) => fetch(...a), budget: 3 }); // Lesen, Reservieren, Bestätigen
         const stand = await ablefySummeLesen(summenSchicht, userId, orderId, summenArt, eventKey);
         summenVorbedingung = stand.vorbedingung; summenHash = stand.hash;
         const cent = Math.round(belegData.betrag * 100);
@@ -11135,6 +11119,8 @@ async function handleAblefyWebhook(request, url, env, cors) {
         if (stand.eigen !== null) {
           // Fünfte Korrekturrunde (M-A): Dieses Ereignis hat nach einem Abbruch schon reserviert (Feld e_<hash>): nicht noch einmal reservieren, mit dem reservierten Betrag buchen
           summenEigen = true; summenOffen = stand.eigenOffen; summenDelta = stand.eigen; belegData.betrag = Math.abs(stand.eigen) / 100;
+          // N-G: ist der Betrag gegenüber dem Ereignis gekürzt oder auf den Rest gesetzt, steht das auch bei der Wiederholung am Beleg
+          if (Math.abs(stand.eigen) !== cent) belegData.buchungstext = `${belegData.buchungstext} · Betrag aus der ersten Zustellung übernommen (${(Math.abs(stand.eigen) / 100).toFixed(2).replace('.', ',')} € statt ${(cent / 100).toFixed(2).replace('.', ',')} € laut Ereignis, auf den Rest gekürzt).`;
         } else if (istAufhebung) {
           // Gegenbuchung nur, wenn zuvor eine Rückbuchung zur Bestellung gebucht wurde (und höchstens in deren Höhe)
           if (stand.cent <= 0) return verworfen('rueckbuchung_nicht_gebucht');
@@ -11222,11 +11208,10 @@ async function handleAblefyWebhook(request, url, env, cors) {
     // Vierte Korrekturrunde (M-1, N-1), fünfte (M-A): Summe RESERVIEREN, unmittelbar bevor der Beleg geschrieben wird (nach Plattformprüfung, Steuerfall und PDF-Download, damit das Fenster klein ist;
     // die Entscheidung steht schon, die Vorbedingung = der Stand, aus dem entschieden wurde, schützt weiter). Ein gleichzeitiges Ereignis derselben Bestellung ändert den Stand: dann 503,
     // Ablefy wiederholt und die Entscheidung fällt neu. Ein Fehler ergibt ebenfalls 503 (nichts geht still verloren). Hat dieses Ereignis schon reserviert (summenEigen), entfällt das.
-    let summeNeu = false;
     if (summenArt && summenDelta && !summenEigen) {
       try {
         await ablefySummeReservieren(summenSchicht, userId, orderId, summenArt, summenDelta, summenGesamt, summenVorbedingung, summenHash);
-        summeNeu = true; summenOffen = true;
+        summenOffen = true;
       } catch (e) {
         console.warn('Ablefy-Webhook: Summe nicht reserviert, Wiederholung angefordert:', String(e && e.message).slice(0, 80), 'userId=', kurz(userId));
         return new Response(JSON.stringify({ error: 'Temporarily unavailable, retry later' }), { status: 503, headers: { ...cors, 'Content-Type': 'application/json' } });
@@ -11234,15 +11219,9 @@ async function handleAblefyWebhook(request, url, env, cors) {
     }
 
     belegData.dedupKey = eventKey;
-    let result;
-    try {
-      result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
-    } catch (e) {
-      if (summeNeu) await ablefySummeZurueck(summenSchicht, userId, orderId, summenArt, summenHash); // M-1: Reservierung zurücknehmen (nur eine in diesem Aufruf neu gemachte)
-      throw e;
-    }
-    if (summeNeu && result.duplicate) await ablefySummeZurueck(summenSchicht, userId, orderId, summenArt, summenHash); // derselbe Beleg war schon da: nichts doppelt gezählt
-    else if (summenOffen) await ablefySummeBestaetigen(summenSchicht, userId, orderId, summenArt, summenHash); // Beleg steht: Markierung "offen" entfällt
+    // Sechste Korrekturrunde (AF M-B): bei einem Fehler des Belegschreibens bleibt die Reservierung stehen (keine Rücknahme); die Wiederholung nutzt sie über e_. Auch bei "duplicate" nur bestätigen.
+    const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
+    if (summenOffen) await ablefySummeBestaetigen(summenSchicht, userId, orderId, summenArt, summenHash); // Beleg steht: Markierung "offen" entfällt
     // Als verarbeitet markieren SOBALD der Beleg sicher gespeichert ist — identische Abwägung wie
     // bei den anderen Plattformen (siehe handleStripeWebhook für die ausführliche Begründung).
     await markAsProcessed(userId, eventKey, adminToken);

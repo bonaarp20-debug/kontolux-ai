@@ -153,3 +153,20 @@ Rot/grün: Die neuen und geschärften Tests in `integr-s2b-router.test.mjs` lief
 Bewusst nicht: Eine Reservierung, deren Ereignis nie wiederholt wird und deren Rücknahme zugleich scheitert, bleibt stehen (Warnung im Protokoll, Grenze in Abschnitt 10 der API-Datei). Eine Zuordnung nur für UNBEKANNT (409 `BEREITS_EINGESTUFT`) wurde verworfen, weil der Nutzer eine falsche Einstufung sonst nicht korrigieren könnte.
 
 Testzahlen nach der fünften Korrekturrunde: neu 9 Tests (`integr-s2b-router`: M-A, P-A, P-B, N-E, N-A, N-C 4), `npm test`: 1378 von 1378 grün (Zeitraum-Lauf 140 von 140, Testskripte 18 ok, 0 übersprungen), `node test-integrationen-lokal.mjs` 82 bestanden, 0 fehlgeschlagen; alle drei auch mit `TZ=UTC` gleich.
+
+## Sechste Korrekturrunde (28.11.2026, Gegenlesung `AF-gegenlesung-worker-runde5.md`, aufbauend auf b9d7d6d)
+
+Rot/grün: Die Tests liefen vorher gegen b9d7d6d (Testdatei neu, Code unverändert). Rot: P-A (neu gefasst), N-E (neu gefasst), Q1, Q2, Q2b, N-I, N-G, N-F; Q1 und Q2 ergaben 160 statt 120 €. Q3 war schon grün (kein Live-Lock, wie vom Gegenleser festgestellt). Nach den Änderungen alle 24 Tests der Datei grün.
+
+| Befund | Änderung | Stellen | Test | rot → grün |
+|---|---|---|---|---|
+| **M-B** Rücknahme der Reservierung bucht doppelt: Beleg geschrieben, Antwort verloren (Q1); dasselbe Ereignis gleichzeitig (Q2, Regression gegenüber bd2c651); 160 statt 120 € | Rücknahme (`ablefySummeZurueck`) und beide Aufrufe gestrichen. Bei einem Fehler des Belegschreibens bleibt die Reservierung stehen, die Wiederholung nutzt sie über `e_` (Weg "eigen"); bei `duplicate` nur bestätigen. Budget der Summenschicht wieder 3. Geprüft: Q1 (Wiederholung ist `eigen`, dann `duplicate`, Bestätigen, Summe 4000), Q2 (R1 bekommt `duplicate`, behält die Reservierung, Summe 4000), Q2b (R1 scheitert nach R2: Summe bleibt 4000), Q3 (`o_` verfällt nach 2 Minuten) | `worker.js` Summenfunktionen und Handler | `AF Q1`, `AF Q2`, `AF Q2b`, `AF Q3`; P-A neu (Summe 4000 nach gescheitertem Beleg, Wiederholung bucht einmal, Summe bleibt 4000); N-E neu (503 solange A offen, nach A's Wiederholung 200 verworfen) | rot → grün |
+| **N-F** `erstattung_zuordnen` prüft nur den Zeitraum der Rückzahlung, nicht den der alten steuerwirksamen Einstufung mit anderem `datum` | Ist die alte Einstufung nicht UNBEKANNT (v2) und `datum` ≠ Rückzahltag, werden die Wirkzeiträume der alten Einstufung gegen die Festschreibung geprüft: 409 `GESPERRT` (`zeitraum_festgeschrieben`), nichts geschrieben; Lesefehler 503 | `regel/erstattung-zuordnen.js` | `AF N-F` (Sperre über echte Kern-Einstufung E_INLAND_VORSTEUER, danach nach Entsperren 200) und UNBEKANNT bleibt zuordenbar | rot → grün |
+| **N-G** Hinweistext am gekürzten Betrag fehlt bei Wiederholung (Weg "eigen") | Ist der reservierte Betrag ungleich dem Betrag des Ereignisses, steht am Beleg "Betrag aus der ersten Zustellung übernommen (X € statt Y € laut Ereignis, auf den Rest gekürzt)" | `worker.js` | `AF N-G` | rot → grün |
+| **N-H** offenFremd ohne Rücknahme | erledigt durch M-B; `o_` bleibt als harmlose Sicherung (verfällt nach 2 Minuten) | | `AF Q3` | |
+| **N-I** Testlücken Q1, Q2, Q3, nie wiederholtes Ereignis | siehe M-B; zusätzlich `AF N-I`: nie wiederholte Reservierung ergibt Unterbuchung (Sammelereignis 80 statt 120), nie Doppelbuchung | Tests | `AF N-I` | rot → grün |
+| **N-J** Anleitung und App-Karte nennen die Wiederholung nicht | Außerhalb dieses Worktrees; bleibt Gate-Punkt 0a (Text siehe API-Datei, Abschnitt 10) | | | |
+
+Bewusst nicht: Ein Ablauf der `e_`-Reservierung ohne Beleg nach 24 Stunden. Ohne Prüfung, ob ein Beleg existiert, wäre er nicht sicher (existiert der Beleg, würde später doppelt gebucht). Die Grenze (Unterbuchung bei nie wiederholtem Ereignis) steht in Abschnitt 10 der API-Datei.
+
+Testzahlen nach der sechsten Korrekturrunde: neu 9 Tests, 1 Test neu gefasst (N-E) und 1 angepasst (P-A) in `integr-s2b-router` (jetzt 24); `npm test`: 1386 von 1386 grün (Zeitraum-Lauf 140 von 140, Testskripte 18 ok, 0 übersprungen), `node test-integrationen-lokal.mjs` 82 bestanden, 0 fehlgeschlagen; jeweils auch mit `TZ=UTC` gleich.

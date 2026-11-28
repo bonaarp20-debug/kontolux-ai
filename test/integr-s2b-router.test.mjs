@@ -110,12 +110,11 @@ test('N-1 Ablefy: scheitert das Reservieren der Summe (Firestore-Fehler), antwor
 // ── Fünfte Korrekturrunde (AE M-A, N-B, N-E): Reservierung je Ereignis idempotent, Rücknahmepfade ─────────────────────────────────────────────
 const summeCent = () => { for (const [p, f] of docs) if (p.includes('ablefy_summe_')) return Number(f.cent?.integerValue); return null; };
 const E1 = { event: 'refund.successful', id: 'a', success_date: '2026-07-01T10:00Z' };
-// Abbruch nach der Reservierung nachgestellt: das Schreiben des Belegs scheitert und die Rücknahme der Summe scheitert ebenfalls (Reservierung bleibt ohne Beleg stehen)
+// Abbruch nach der Reservierung nachgestellt: das Schreiben des Belegs scheitert (Reservierung bleibt ohne Beleg stehen, es gibt keine Rücknahme mehr)
 async function abbruchNachReservierung(p) {
   const { api } = await import('./integr-s1-helfer.mjs');
   api.fsFehler = (url, method) => (method === 'PATCH' && url.includes('/dokumente/') ? new Response('{}', { status: 503 }) : null);
-  api.fsCommitFehler = (wr) => (wr.some((x) => String(x.update?.name).includes('ablefy_summe_') && (x.updateTransforms || []).some((t) => Number(t.increment?.integerValue) < 0)) ? new Response('{}', { status: 500 }) : null);
-  try { return await sende(p); } finally { api.fsFehler = null; api.fsCommitFehler = null; }
+  try { return await sende(p); } finally { api.fsFehler = null; }
 }
 
 test('M-A (Probe P-C aus AE): Reservierung ohne Beleg bleibt stehen, die Wiederholung reserviert nicht noch einmal, das spätere Sammelereignis bucht den vollen Rest: 120, nicht 80', async () => {
@@ -130,18 +129,15 @@ test('M-A (Probe P-C aus AE): Reservierung ohne Beleg bleibt stehen, die Wiederh
   assert.equal(nachWiederholung, 4000, 'Wiederholung hat nicht doppelt reserviert');
 });
 
-test('N-B (Probe P-A aus AE): scheitert das Schreiben des Belegs, wird die Reservierung zurückgenommen (Summe 0); die Wiederholung bucht genau einmal', async () => {
+test('N-B/AF M-B (Probe P-A): scheitert das Schreiben des Belegs, bleibt die Reservierung stehen (Summe 4000, keine Rücknahme); die Wiederholung bucht genau einmal, die Summe bleibt 4000', async () => {
   zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
-  const { api } = await import('./integr-s1-helfer.mjs');
-  api.fsFehler = (url, method) => (method === 'PATCH' && url.includes('/dokumente/') ? new Response('{}', { status: 503 }) : null);
-  const r1 = await sende(E1);
-  api.fsFehler = null;
+  const r1 = await abbruchNachReservierung(E1);
   assert.notEqual(r1.status, 200);
-  assert.equal(summeCent(), 0, 'Rücknahme hat die Reservierung entfernt');
+  assert.equal(summeCent(), 4000, 'Reservierung bleibt stehen');
   assert.equal(abfluss(), 0);
   assert.equal((await sende(E1)).status, 200);
   assert.equal(abfluss(), 40);
-  assert.equal(summeCent(), 4000);
+  assert.equal(summeCent(), 4000, 'Wiederholung reserviert nicht noch einmal');
 });
 
 test('N-B (Probe P-B aus AE): Beleg gebucht, aber nicht als verarbeitet markiert: die Wiederholung (Beleg schon da) lässt die Summe richtig (40, nicht 0 und nicht 80)', async () => {
@@ -159,19 +155,21 @@ test('N-B (Probe P-B aus AE): Beleg gebucht, aber nicht als verarbeitet markiert
   assert.equal(abfluss(), 120);
 });
 
-test('N-E: ein gleichzeitiges Ereignis, das den erhöhten Stand einer später zurückgenommenen Reservierung gelesen hat, wird nicht still verworfen (503 statt 200 ignoriert)', async () => {
+test('N-E (nach AF M-B ohne Rücknahme): ein gleichzeitiges Ereignis, das den Stand einer noch offenen Reservierung gelesen hat und verwerfen würde, wird nicht still verworfen (503), solange sie offen ist; nach der Wiederholung des ersten Ereignisses wird es richtig verworfen', async () => {
   zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
   const { api } = await import('./integr-s1-helfer.mjs');
-  // Ereignis A (Sammel 40) bucht; B (Einzel 40) liest den Stand nach A's Reservierung (cent 4000, gesamt 4000) und würde als ueber_gesamterstattung verworfen.
-  // A's Beleg scheitert und die Reservierung wird zurückgenommen: B darf deshalb nicht mit 200 verworfen werden.
+  // Ereignis A (Sammel 40) reserviert; B (Einzel 40) liest den Stand mit A's Reservierung (cent 4000, gesamt 4000) und würde als ueber_gesamterstattung verworfen. A's Beleg scheitert.
   let b = null; let schonGelaufen = false;
-  // das Schreiben von A's Beleg läuft in den Hook: dort läuft B (liest den Stand mit A's Reservierung), danach scheitert A's Schreiben (Isolat-Abbruch) und A nimmt zurück
   api.vorPatch = async (pfad) => { if (pfad.includes('/dokumente/') && !schonGelaufen) { schonGelaufen = true; b = await sende({ event: 'refund.successful', id: 'b', success_date: '2026-07-02T10:00Z' }); throw new Error('Abbruch'); } };
-  const a = await sende({ event: 'order.installment.refunded', revenue: '40.00', success_date: '2026-07-01T10:00Z' });
+  const A = { event: 'order.installment.refunded', revenue: '40.00', success_date: '2026-07-01T10:00Z' };
+  const a = await sende(A);
   api.vorPatch = null;
   assert.notEqual(a.status, 200);
   assert.equal(b.status, 503, 'B wird zur Wiederholung zurückgestellt, nicht verworfen: ' + b.status);
-  assert.equal((await sende({ event: 'refund.successful', id: 'b', success_date: '2026-07-02T10:00Z' })).status, 200);
+  const B = { event: 'refund.successful', id: 'b', success_date: '2026-07-02T10:00Z' };
+  assert.equal((await sende(B)).status, 503, 'A hat noch nicht bestätigt');
+  assert.equal((await sende(A)).status, 200); // Wiederholung von A bucht mit der Reservierung
+  assert.equal((await sende(B)).status, 200); // jetzt richtig verworfen
   assert.equal(abfluss(), 40);
 });
 
@@ -223,4 +221,113 @@ test('N-A: erstattung_zuordnen ersetzt auch eine gewählte Einstufung (nicht nur
   assert.equal(audit.details.vorher_beleg_art, 'rechnung');
   const nullHash = (await import('../regel/audit.js')).hashVon;
   assert.notEqual(audit.vorher_hash, await nullHash(null), 'nicht mehr der Hash von "nichts"');
+});
+
+// ── Sechste Korrekturrunde (AF M-B, N-F, N-G, N-I) ────────────────────────────────────────────────────────────────────────────────────────
+const SAMMEL120 = { event: 'order.installment.refunded', revenue: '120.00', success_date: '2026-07-05T10:00Z' };
+const summeFelder = () => { for (const [p, f] of docs) if (p.includes('ablefy_summe_')) return dekodiereFelder(f); return null; };
+
+test('AF Q1: Beleg-PATCH kommt bei Firestore an, danach geht die Antwort verloren (fetch wirft); Wiederholung (duplicate) und Sammelereignis 120 buchen insgesamt 120, nicht 160', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  const orig = globalThis.fetch; let einmal = true;
+  globalThis.fetch = async (u, i = {}) => { const r = await orig(u, i); if (einmal && (i.method || '') === 'PATCH' && String(u).includes('/dokumente/beleg_webhook_')) { einmal = false; throw new Error('Network connection lost'); } return r; };
+  try { await sende(E1); } finally { globalThis.fetch = orig; }
+  assert.equal(abfluss(), 40, 'der Beleg steht');
+  assert.equal((await sende(E1)).status, 200); // Wiederholung: duplicate, nur bestätigen
+  assert.equal(abfluss(), 40);
+  assert.equal(summeCent(), 4000, 'Summe bleibt 4000');
+  assert.equal(summeFelder() && Object.keys(summeFelder()).filter((k) => k.startsWith('o_')).length, 0, 'bestätigt');
+  assert.equal((await sende(SAMMEL120)).status, 200);
+  assert.equal(abfluss(), 120);
+});
+
+test('AF Q2: dasselbe Ereignis zweimal gleichzeitig (R2 läuft im Beleg-Schreiben von R1 und schreibt zuerst): R1 bekommt duplicate und behält die Reservierung; Sammelereignis 120 ergibt 120, nicht 160', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  const { api } = await import('./integr-s1-helfer.mjs');
+  let r2 = null, lauf = false;
+  api.vorPatch = async (pfad) => { if (!lauf && pfad.includes('/dokumente/beleg_webhook_')) { lauf = true; r2 = await sende(E1); } };
+  let r1; try { r1 = await sende(E1); } finally { api.vorPatch = null; }
+  assert.equal(r1.status, 200); assert.equal(r2.status, 200);
+  assert.equal(abfluss(), 40, 'Beleg nur einmal');
+  assert.equal(summeCent(), 4000);
+  assert.equal((await sende(SAMMEL120)).status, 200);
+  assert.equal(abfluss(), 120);
+});
+
+test('AF Q2b: scheitert der Beleg-PATCH von R1, nachdem R2 (dasselbe Ereignis) erfolgreich geschrieben hat: Summe bleibt 4000, Sammelereignis 120 ergibt 120', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  const { api } = await import('./integr-s1-helfer.mjs');
+  let r2 = null, lauf = false;
+  api.vorPatch = async (pfad) => { if (!lauf && pfad.includes('/dokumente/beleg_webhook_')) { lauf = true; r2 = await sende(E1); throw new Error('Abbruch'); } };
+  let r1; try { r1 = await sende(E1); } finally { api.vorPatch = null; }
+  assert.notEqual(r1.status, 200); assert.equal(r2.status, 200);
+  assert.equal(summeCent(), 4000);
+  assert.equal((await sende(SAMMEL120)).status, 200);
+  assert.equal(abfluss(), 120);
+});
+
+test('AF Q3: bleibt die Offenmarke o_ stehen (Bestätigen scheitert), bekommt ein verwerfendes fremdes Ereignis nur bis 2 Minuten 503, danach 200 (kein Live-Lock)', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  const { api } = await import('./integr-s1-helfer.mjs');
+  api.fsCommitFehler = (wr) => (wr.some((x) => String(x.update?.name).includes('ablefy_summe_') && !x.updateTransforms && (x.updateMask?.fieldPaths || []).some((f) => f.startsWith('o_'))) ? new Response('{}', { status: 500 }) : null);
+  const a = await sende({ event: 'order.installment.refunded', revenue: '40.00', success_date: '2026-07-01T10:00Z' });
+  api.fsCommitFehler = null;
+  assert.equal(a.status, 200);
+  assert.ok(Object.keys(summeFelder()).some((k) => k.startsWith('o_')), 'Offenmarke steht noch');
+  const B = { event: 'refund.successful', id: 'b', success_date: '2026-07-02T10:00Z' };
+  assert.equal((await sende(B)).status, 503);
+  const echt = Date.now; const t0 = echt();
+  Date.now = () => t0 + 121000;
+  let b2; try { b2 = await sende(B); } finally { Date.now = echt; }
+  assert.equal(b2.status, 200);
+  assert.equal(abfluss(), 40);
+});
+
+test('AF N-I: nie wiederholte Reservierung ohne Beleg bleibt stehen (dokumentierte Grenze): das Sammelereignis bucht dann weniger (80), nie mehr als die Gesamtsumme', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await abbruchNachReservierung(E1);
+  assert.equal(abfluss(), 0);
+  assert.equal((await sende(SAMMEL120)).status, 200);
+  assert.equal(abfluss(), 80, 'Unterbuchung um den nie wiederholten Betrag, kein Doppelbuchen');
+});
+
+test('AF N-G: Wiederholung mit gekürztem Betrag (Weg "eigen") trägt den Hinweistext am Beleg', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  assert.equal((await sende({ ...E1, revenue: '20.00' })).status, 200); // 20 gebucht
+  await abbruchNachReservierung({ ...SAMMEL120, revenue: '100.00' }); // reserviert Rest 80, Beleg scheitert
+  assert.equal((await sende({ ...SAMMEL120, revenue: '100.00' })).status, 200); // Wiederholung
+  const texte = belege('ablefy_webhook').map((b) => String(w(b, 'buchungstext')));
+  const t = texte.find((x) => /ersten Zustellung/.test(x));
+  assert.ok(t, 'Hinweis fehlt: ' + JSON.stringify(texte));
+  assert.match(t, /80,00 €/);
+  assert.equal(abfluss(), 100);
+});
+
+// N-F: alte steuerwirksame Einstufung mit abweichendem datum in festgeschriebenem Zeitraum
+// echte v2-Einstufung (Vorsteuer, Inland 19 %) mit Rechnungs- und Zahlungsdatum im Februar, erzeugt über den Kern
+const alterFall = async (datum) => {
+  const K = await import('../steuerkern/index.js');
+  const r = K.normalisiereEingabe({ weg: 'rechnung_v2', richtung: 'eingang', beleg_art: 'rechnung', positionen: [{ netto_cent: 5000, steuersatz: 19 }], steuerwahl: 'inland_19', rechnungsdatum: datum, leistung: { von: datum, bis: datum }, gegenpartei: { name: 'X' }, zahlungen: [{ datum, betrag_cent: 5950, art: 'zahlung', kanal: 'bank' }] }, { profil: PROFIL, stichtag: '2026-11-15' });
+  const steuer = (r.beleg || r.entwurf).steuer;
+  return { ...ERST, datum, schema_version: 2, steuer };
+};
+test('AF N-F: festgeschriebener Zeitraum des alten datum sperrt die Zuordnung (409 GESPERRT, nichts geändert); ohne Festschreibung geht sie', async () => {
+  bereit(); setze(P('o1'), ORIG); const alt = await alterFall('2026-02-10'); setze(P('e1'), alt);
+  setze(`users/${USER}/festschreibung/ust-2026-Q1`, { status: 'festgeschrieben' });
+  setze(`users/${USER}/festschreibung/euer-2026-02`, { status: 'festgeschrieben' });
+  const vorher = JSON.stringify(docs.get(P('e1')));
+  const r = await migration(aufruf());
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.fehler[0].code, 'GESPERRT');
+  assert.match(JSON.stringify(r.body), /zeitraum_festgeschrieben/);
+  assert.equal(JSON.stringify(docs.get(P('e1'))), vorher, 'nichts geschrieben');
+  docs.delete(`users/${USER}/festschreibung/ust-2026-Q1`); docs.delete(`users/${USER}/festschreibung/euer-2026-02`);
+  assert.equal((await migration(aufruf())).status, 200);
+});
+
+test('AF N-F: UNBEKANNT mit abweichendem datum in festgeschriebenem Zeitraum bleibt zuordenbar (keine Wirkung im alten Zeitraum)', async () => {
+  bereit(); setze(P('o1'), ORIG); setze(P('e1'), { ...ERST, datum: '2026-02-10', schema_version: 2, steuer: { richtung: 'eingang', beleg_art: 'rechnung', steuerfall: 'UNBEKANNT', migration: { flags: [], hinweise: [] } } });
+  setze(`users/${USER}/festschreibung/ust-2026-Q1`, { status: 'festgeschrieben' });
+  setze(`users/${USER}/festschreibung/euer-2026-02`, { status: 'festgeschrieben' });
+  assert.equal((await migration(aufruf())).status, 200);
 });

@@ -10,13 +10,13 @@
 // ein Audit-Eintrag (Aktion erstattung_zuordnen, details nur IDs). Ratenlimit: das der Route /migration (120 je 10 Minuten).
 import * as Steuerkern from '../steuerkern/index.js';
 import {
-  antwort, fehlerAntwort, grundpruefung, istObjekt, nurSchluessel, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, featureAusAntwort, jetztIso, schichtFuer, regelFehler,
+  antwort, fehlerAntwort, grundpruefung, istObjekt, nurSchluessel, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, featureAusAntwort, jetztIso, schichtFuer, regelFehler, listeAlle,
   ANFRAGE_ID_MUSTER, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, FEATURE_ERSTATTUNG_KORREKTUR,
 } from './gemeinsam.js';
 import { schreibe, kodiereFelder, FirestoreFehler, BudgetFehler } from './firestore.js';
 import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
 import { aktuellPfad } from './steuerprofil.js';
-import { profilBereit } from './schreibweg-v2.js';
+import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
 import { korrekturBauen, istFremdwaehrungstext, PLATTFORM_QUELLEN } from './erstattung-korrektur.js';
 
 export const ZUORDNEN_AKTION = 'erstattung_zuordnen';
@@ -78,6 +78,16 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     const cent = Steuerkern.euroZuCent(typeof e.betrag === 'number' ? e.betrag : Number(e.betrag));
     if (!tag || !Number.isSafeInteger(cent) || cent <= 0) return abgelehnt('daten_unvollstaendig');
     if (Steuerkern.statusAm(profil, tag).status !== 'regel') return abgelehnt('status_nicht_regel');
+    // Sechste Korrekturrunde N-F: Hatte die bisherige, steuerwirksame Einstufung ein anderes datum als die Rückzahlung (tag), wirkt die Zuordnung auch auf den Zeitraum dieser alten Einstufung
+    // (sie fällt dort weg). Ist er festgeschrieben, nicht still ändern: 409 GESPERRT (Lesefehler: 503). UNBEKANNT hat keine Wirkung und braucht keine Prüfung.
+    const altFall = istObjekt(e.steuer) && typeof e.steuer.steuerfall === 'string' ? e.steuer.steuerfall : null;
+    if (e.schema_version === 2 && altFall && altFall !== 'UNBEKANNT' && istTag(e.datum) && e.datum !== tag) {
+      try {
+        const liste = await listeAlle(fs, `users/${uid}/festschreibung`);
+        const fest = liste.dokumente.filter((d) => ['festgeschrieben', 'sperre_laeuft'].includes(d.daten && d.daten.status)).map((d) => String(d.pfad).split('/').pop());
+        if (fest.length && wirkPerioden({ ...e, id: body.erstattung_id }, profil).some((x) => fest.includes(x))) return abgelehnt('zeitraum_festgeschrieben');
+      } catch (err) { if (err instanceof BudgetFehler) throw err; return fehlerAntwort(503, 'LESEFEHLER', cors); }
+    }
     const art = e.korrektur_art === 'rueckbuchung' ? 'rueckbuchung' : 'erstattung';
     const basis = { erstattung: true, korrektur_art: art, ...(typeof e.plattform_ref === 'string' && e.plattform_ref ? { plattform_ref: e.plattform_ref } : {}), datum: tag };
     const r = await korrekturBauen({
