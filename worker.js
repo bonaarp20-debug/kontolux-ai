@@ -2839,9 +2839,20 @@ export function tagesbuchungDokument(userId, richtung, betragAbs, beschreibung, 
   };
 }
 
-async function buchTagesBewegung(userId, token, richtung, betragNum, beschreibung) {
+// Stufe 2a (i): Tag der Tagesbewegung. Ohne Angabe (alle bisherigen Aufrufer) der heutige Berliner Tag. Plattformbelege übergeben ihren Zahlungstag (bezahlt_am):
+// ein Beleg, der Tage nach der Zahlung eintrifft (Wiederholung, SumUp-Nachholen, verspätete Meldung), bucht damit auf den Zahlungstag statt auf den Verarbeitungstag.
+// Nur ein gültiger Kalendertag in der Vergangenheit oder heute wird genommen; ein Datum in der Zukunft oder ein unlesbares fällt auf heute zurück.
+export function tagesBewegungDatum(gewuenscht, heute = berlinDatumAlsString()) {
+  const t = typeof gewuenscht === 'string' ? gewuenscht.trim() : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(t)) return heute;
+  const d = new Date(`${t}T12:00:00Z`);
+  if (isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== t) return heute; // 2026-02-30 u. Ä.
+  return t <= heute ? t : heute;
+}
+
+async function buchTagesBewegung(userId, token, richtung, betragNum, beschreibung, datum = null) {
   if (!userId || !token || !betragNum || isNaN(betragNum)) return;
-  const heute = berlinDatumAlsString(); // YYYY-MM-DD, Europe/Berlin (siehe Kommentar oben)
+  const heute = tagesBewegungDatum(datum); // YYYY-MM-DD, Europe/Berlin (siehe Kommentar oben); mit datum: der Zahlungstag (Stufe 2a i)
   const headers = { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' };
   const commitUrl = `https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents:commit`;
 
@@ -7900,7 +7911,7 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
     try {
       const richtung = belegData.typ === 'rechnung_ausgehend' ? 'einnahme' : 'ausgabe';
       const beschreibung = richtung === 'einnahme' ? (belegData.absender || '') : name;
-      const gebuchterTag = await buchTagesBewegung(userId, adminToken, richtung, belegData.betrag, beschreibung);
+      const gebuchterTag = await buchTagesBewegung(userId, adminToken, richtung, belegData.betrag, beschreibung, belegData.bezahlt_am); // Stufe 2a (i): Zahlungstag
       await setzeGebuchterTag(userId, adminToken, docId, gebuchterTag);
     } catch (e) {
       console.error('writeBelegAsAdmin: Tagesbewegung fehlgeschlagen für', docId, e.message);
@@ -8751,6 +8762,30 @@ async function archiveInvoicePdf(userId, platformPrefix, fileNameSuffix, pdfUrl,
  * @param {object} event - komplettes Stripe-Event-Objekt (bereits geparst)
  * @returns {object|null} - null für nicht unterstützte Event-Typen
  */
+/**
+ * Stufe 2a (d): Zahlungszeitpunkt (Unix-Sekunden) eines payment_intent.succeeded. Vorher galt obj.created, die ANLAGE des PaymentIntent: bei verzögerten Zahlungen
+ * (SEPA, Überweisung) liegt sie Tage vor dem Zahlungstag, über eine Monats- oder Jahresgrenze hinweg im falschen Zeitraum. Reihenfolge, soweit im Payload vorhanden:
+ * 1. latest_charge als Objekt (expandiert) mit created, 2. charges.data[0].created (API-Versionen bis 2022-11), 3. event.created (Zeitpunkt des Ereignisses
+ * "Zahlung erfolgreich", bei Wiederholungen der Zustellung unverändert), 4. obj.created. Der Webhook liefert latest_charge nur als ID, deshalb ist meist event.created der Treffer.
+ */
+export function stripeZahlungszeitpunkt(event, obj) {
+  const ok = (n) => (Number.isFinite(n) && n > 0 ? n : null);
+  return ok(obj?.latest_charge?.created) || ok(obj?.charges?.data?.[0]?.created) || ok(event?.created) || ok(obj?.created) || 0;
+}
+
+/**
+ * Stufe 2a (b): Ist das Ereignis das Scheitern einer Erstattung (refund.failed, oder refund.updated mit Status failed/canceled)? Liefert die Erstattungs-ID, sonst null.
+ * Eine Erstattung gilt als gescheitert, wenn Stripe das Geld nicht zurückgezahlt hat.
+ */
+export function stripeErstattungGescheitertId(event) {
+  const obj = event?.data?.object || {};
+  if (event?.type !== 'refund.failed' && event?.type !== 'refund.updated') return null;
+  const status = obj.status;
+  const gescheitert = status === 'failed' || status === 'canceled' || (event.type === 'refund.failed' && status === undefined);
+  const id = typeof obj.id === 'string' && /^[A-Za-z0-9_]{3,80}$/.test(obj.id) ? obj.id : null;
+  return gescheitert && id ? id : null;
+}
+
 function stripeEventToBeleg(event) {
   const obj = event.data?.object || {};
   const quelle = 'stripe_webhook';
@@ -8760,7 +8795,8 @@ function stripeEventToBeleg(event) {
     // NUR der Anzeigename `name` folgt jetzt dem Muster manuell erfasster Belege
     // ("Beratung September 2026" statt einer E-Mail-Adresse oder Stripe-ID).
     const absender = obj.receipt_email || obj.description || 'Stripe-Kunde';
-    const monatJahr = unixToMonatJahr(obj.created);
+    const zahlungsZeit = stripeZahlungszeitpunkt(event, obj); // Stufe 2a (d): Zahlungstag statt Anlage des PaymentIntent
+    const monatJahr = unixToMonatJahr(zahlungsZeit);
     return {
       typ: 'rechnung_ausgehend',
       // amount_received = tatsächlich eingezogener Betrag (bei Teil-Captures < amount)
@@ -8768,7 +8804,7 @@ function stripeEventToBeleg(event) {
       betrag: stripeBetragAusKleinsterEinheit(obj.amount_received || obj.amount || 0, obj.currency),
       absender,
       bezahlt: true,
-      bezahlt_am: unixToDatumString(obj.created),
+      bezahlt_am: unixToDatumString(zahlungsZeit),
       mwst_satz: 'keine',
       quelle,
       name: obj.description ? `Stripe: ${obj.description} ${monatJahr}` : `Stripe-Zahlung ${monatJahr}`,
@@ -8785,7 +8821,7 @@ function stripeEventToBeleg(event) {
   // charge.refunded wird bewusst NICHT mehr gebucht: sein Feld amount_refunded ist die SUMME aller bisherigen
   // Erstattungen der Zahlung — bei zwei Teil-Erstattungen (20 € und 30 €) wären 20 € + 50 € = 70 € gebucht worden.
   if (event.type === 'refund.created') {
-    // Nur sichere Status: pending (läuft) und succeeded. Scheitert eine pending-Erstattung später (refund.failed), wird sie nicht zurückgebucht — bekannte Grenze.
+    // Nur sichere Status: pending (läuft) und succeeded. Scheitert eine pending-Erstattung später (refund.failed), bucht Stufe 2a eine Gegenbuchung (siehe unten und handleStripeWebhook).
     if (obj.status !== 'succeeded' && obj.status !== 'pending') return null;
     if (!(obj.amount > 0)) return null;
     return {
@@ -8798,6 +8834,26 @@ function stripeEventToBeleg(event) {
       quelle,
       name: 'Stripe-Rückerstattung',
       buchungstext: [obj.id, obj.payment_intent || obj.charge].filter(Boolean).join(' / ')
+    };
+  }
+
+  // Stufe 2a (b): Erstattung gescheitert, die als "pending" schon als Abfluss gebucht war (siehe refund.created). Gegenbuchung als Einnahme über denselben Betrag, mit
+  // Hinweis im Buchungstext. Ob die Erstattung überhaupt gebucht war, prüft der Handler (Marker stripe_refund_pending_{id}); ohne Marker entsteht keine Buchung.
+  if (event.type === 'refund.failed' || event.type === 'refund.updated') {
+    const refundId = stripeErstattungGescheitertId(event);
+    if (!refundId || !(obj.amount > 0)) return null;
+    const grund = typeof obj.failure_reason === 'string' && /^[a-z_]{1,40}$/.test(obj.failure_reason) ? `, Grund laut Stripe: ${obj.failure_reason}` : '';
+    const zeit = Number.isFinite(event.created) && event.created > 0 ? event.created : null;
+    return {
+      typ: 'rechnung_ausgehend',
+      betrag: stripeBetragAusKleinsterEinheit(obj.amount, obj.currency),
+      absender: 'Stripe-Kunde',
+      bezahlt: true,
+      bezahlt_am: unixToDatumString(zeit),
+      mwst_satz: 'keine',
+      quelle,
+      name: 'Stripe: Erstattung gescheitert (Gegenbuchung)',
+      buchungstext: `Gegenbuchung: Die Erstattung ${refundId}${obj.payment_intent || obj.charge ? ` zu ${obj.payment_intent || obj.charge}` : ''} ist bei Stripe gescheitert${grund}, das Geld wurde nicht zurückgezahlt. Sie hebt die frühere Erstattungsbuchung auf. Bitte Steuersatz prüfen.`
     };
   }
 
@@ -9052,6 +9108,21 @@ async function handleStripeWebhook(request, url, env, cors) {
       });
     }
 
+    // Stufe 2a (b): Gescheiterte Erstattung. Nur gegenbuchen, wenn die Erstattung als "pending" von uns gebucht wurde (Marker stripe_refund_pending_{id}, siehe unten),
+    // und nur einmal (Marker stripe_refund_failed_{id}; refund.failed und refund.updated mit Status failed kommen beide). Sonst 200 ohne Buchung.
+    const gescheitertId = stripeErstattungGescheitertId(event);
+    if (gescheitertId) {
+      const keinBeleg = (grund, dedup = false) => new Response(JSON.stringify({ received: true, ...(dedup ? { dedup: true } : { ignored: grund }) }), {
+        status: 200, headers: { ...cors, 'Content-Type': 'application/json', ...(dedup ? { [EMPFANG_HEADER]: 'duplikat' } : {}) }
+      });
+      if (await isAlreadyProcessed(userId, `stripe_refund_failed_${gescheitertId}`, adminToken)) return keinBeleg(null, true);
+      if (!(await isAlreadyProcessed(userId, `stripe_refund_pending_${gescheitertId}`, adminToken))) {
+        console.warn('Stripe: Erstattung gescheitert, aber nicht als pending gebucht: keine Gegenbuchung', 'userId=', kurz(userId));
+        await markAsProcessed(userId, event.id, adminToken);
+        return keinBeleg('erstattung_nicht_gebucht');
+      }
+    }
+
     const belegData = stripeEventToBeleg(event);
     if (!belegData) {
       // Event-Typ, den wir nicht auswerten (Nutzer kann im Stripe-Dashboard weitere Typen
@@ -9069,7 +9140,7 @@ async function handleStripeWebhook(request, url, env, cors) {
     // BP-21a-W: Kundenland (PaymentIntent.shipping; Charge nur mit optionalem Schlüssel des Nutzers), Erstattung mit Bezug
     const plattformAn = await plattformFeatureAktiv(adminToken, userId); // KX-EB A6
     let pfKategorie = null;
-    if (plattformAn) {
+    if (plattformAn && !gescheitertId) { // Gegenbuchung (2a b): kein Steuerfall aus einem Erstattungsobjekt (kein Kundenland, kein Zahlungsobjekt)
       const obj = event.data?.object || {};
       const istErst = event.type === 'refund.created';
       const extra = {}; const hinweise = [];
@@ -9089,7 +9160,7 @@ async function handleStripeWebhook(request, url, env, cors) {
     // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
     if (belegData.typ === 'rechnung_eingehend') fremdwaehrungAnwenden(belegData, event.data?.object?.currency, firestoreValue(fields.mwst_setting));
     if (belegData.typ === 'rechnung_ausgehend') {
-      let kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(fields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
+      let kategorie = (plattformAn && !gescheitertId) ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(fields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
       if (fremdwaehrungAnwenden(belegData, event.data?.object?.currency, firestoreValue(fields.mwst_setting))) kategorie = belegData.kategorie || null;
       // sachkonto ist optional und wird von DATEV-Export/Monatsabschluss ohnehin live aus
       // `kategorie` per resolveSachkonto() aufgelöst (siehe worker.js oben) — hier zusätzlich
@@ -9104,7 +9175,7 @@ async function handleStripeWebhook(request, url, env, cors) {
       }
     }
 
-    belegData.dedupKey = event.id;
+    belegData.dedupKey = gescheitertId ? `stripe_refund_failed_${gescheitertId}` : event.id; // Gegenbuchung: ein Beleg je Erstattung, egal welches Ereignis zuerst kommt
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
     // Als verarbeitet markieren SOBALD der Beleg sicher gespeichert ist — auch wenn die
     // Tagesbewegung selbst noch fehlschlagen sollte (result.tagesbewegungWarnung). Ein Crash
@@ -9112,6 +9183,11 @@ async function handleStripeWebhook(request, url, env, cors) {
     // Beleg (sichtbar/korrigierbar im Belegarchiv) — das ist das kleinere Risiko gegenüber
     // einem fälschlich VORHER gesetzten Marker, der einen echten Beleg dauerhaft verschluckt.
     await markAsProcessed(userId, event.id, adminToken);
+    // Stufe 2a (b): Marker für das Scheitern: eine als "pending" gebuchte Erstattung merken (nur dann kann sie später gegengebucht werden); eine gegengebuchte merken
+    if (event.type === 'refund.created' && event.data?.object?.status === 'pending' && event.data.object.id && !result.skipped) {
+      try { await markAsProcessed(userId, `stripe_refund_pending_${event.data.object.id}`, adminToken); } catch (e) { console.warn('Stripe: Erstattungs-Marker nicht gesetzt:', e.message); }
+    }
+    if (gescheitertId) await markAsProcessed(userId, `stripe_refund_failed_${gescheitertId}`, adminToken);
     // PI-Beleg für eine spätere (oder bereits eingetroffene) Rechnung auffindbar machen. Eigener
     // try/catch: fehlt die Verknüpfung, fehlen nur Rechnungsnummer/PDF — der Betrag stimmt.
     if (event.type === 'payment_intent.succeeded' && event.data?.object?.id) {
@@ -9513,11 +9589,17 @@ function timingSafeEqualHex(a, b) {
  * @param {string} passphrase
  * @returns {string}
  */
-function digistore24SignaturBasis(fields, passphrase) {
+function digistore24SignaturBasis(fields, passphrase, ohneGrossKlein = false) {
+  // Stufe 2a (h): Die offizielle IPN-Anleitung verlangt Sortierung nach Feldname OHNE Beachtung der Groß-/Kleinschreibung (Q/C-Bericht, "not case sensitive").
+  // Bisher: .sort() nach Code-Einheiten (Großbuchstaben vor allen Kleinbuchstaben). Beides gleich, solange alle Namen klein geschrieben sind; Namen wie
+  // license_data_KEY1 ändern die Reihenfolge. Gleichstand (nur durch Großschreibung verschieden) bleibt in Code-Einheiten-Reihenfolge, damit das Ergebnis eindeutig ist.
+  const vergleich = ohneGrossKlein
+    ? (a, b) => { const x = a.toLowerCase(), y = b.toLowerCase(); return x < y ? -1 : x > y ? 1 : (a < b ? -1 : a > b ? 1 : 0); }
+    : undefined;
   const keys = Object.keys(fields)
     .filter(k => k !== 'sha_sign' && k !== 'SHASIGN')
     .filter(k => fields[k] !== '' && fields[k] !== '0' && fields[k] != null)
-    .sort();
+    .sort(vergleich);
   let basis = '';
   for (const k of keys) {
     basis += `${k}=${fields[k]}${passphrase}`;
@@ -9538,11 +9620,18 @@ async function verifyDigistore24Signature(fields, passphrase) {
   const receivedSig = fields.sha_sign || fields.SHASIGN;
   if (!receivedSig) return { valid: false, reason: 'missing_signature' };
 
-  const basis = digistore24SignaturBasis(fields, passphrase);
-  const hashBuffer = await crypto.subtle.digest('SHA-512', new TextEncoder().encode(basis));
-  const expectedSig = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-
-  const valid = timingSafeEqualHex(expectedSig, receivedSig.toUpperCase());
+  // Stufe 2a (h): erst die dokumentierte Sortierung (ohne Groß-/Kleinschreibung), dann die bisherige (Code-Einheiten). Beide verlangen die Passphrase im Hash:
+  // wer sie nicht kennt, erzeugt in keiner Reihenfolge eine gültige Signatur (kein Sicherheitsverlust, es gibt höchstens zwei Kandidaten). Sind alle Feldnamen
+  // klein geschrieben, sind beide Basen gleich und es wird nur einmal gerechnet.
+  const kandidaten = [digistore24SignaturBasis(fields, passphrase, true)];
+  const alt = digistore24SignaturBasis(fields, passphrase, false);
+  if (alt !== kandidaten[0]) kandidaten.push(alt);
+  let valid = false;
+  for (const basis of kandidaten) {
+    const hashBuffer = await crypto.subtle.digest('SHA-512', new TextEncoder().encode(basis));
+    const expectedSig = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+    if (timingSafeEqualHex(expectedSig, receivedSig.toUpperCase())) valid = true; // alle Kandidaten prüfen (gleiche Laufzeit unabhängig vom Treffer)
+  }
   return { valid, ...(valid ? {} : { reason: 'signature_mismatch' }) };
 }
 
@@ -9747,11 +9836,32 @@ async function verifyCopecartSignature(rawBody, signatureHeader, secret) {
  */
 const COPECART_ERSTATTUNG_EVENTS = new Set(['payment.refunded', 'payment.charged_back']);
 
+/**
+ * Stufe 2a (a): Zahlungsdatum einer CopeCart-IPN als Date. Vorher las new Date() eine Angabe ohne Zeitzone als UTC: "2026-06-25 23:30:00" landete in Berlin am 26.06.,
+ * am 31.12. im falschen Jahr. Jetzt: Angabe MIT Zeitzone (Z, +hh:mm) ist ein exakter Zeitpunkt (Berliner Tag daraus); reine Ziffern sind Unix-Sekunden (Millisekunden ab
+ * 1e11); eine Angabe OHNE Zeitzone gilt als Berliner Ortszeit, also gilt der genannte Kalendertag (Mittag UTC fällt im Sommer und Winter auf denselben Berliner Tag).
+ * [Annahme: die IPN-Doku v1.6.7 nennt für transaction_date kein Format und keine Zeitzone; CopeCart ist ein deutscher Anbieter, die Beispiele im Test haben +02:00.
+ * Für Ablefy gilt in Stufe 1 die Annahme UTC (belegt durch ein Pipedream-Beispiel). Beim ersten echten CopeCart-Kauf im Browser-Gate prüfen.]
+ * Fehlt die Angabe oder ist sie unlesbar: jetzt (der Beleg scheitert nie an einem Datum).
+ */
+export function copecartZahlungsdatum(roh, jetzt = new Date()) {
+  if (roh === undefined || roh === null || roh === '') return jetzt;
+  const t = String(roh).trim();
+  if (/^\d+$/.test(t)) {
+    const n = Number(t);
+    const d = new Date(n < 1e11 ? n * 1000 : n);
+    return isNaN(d.getTime()) ? jetzt : d;
+  }
+  const ohneZone = /^(\d{4}-\d{2}-\d{2})(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/.exec(t);
+  if (ohneZone) return new Date(`${ohneZone[1]}T12:00:00Z`);
+  const d = new Date(t);
+  return isNaN(d.getTime()) ? jetzt : d;
+}
+
 function copecartEventToBeleg(event, mwstSetting = null, istErstattung = false) {
   const productName = event.product_name || 'CopeCart-Produkt';
   const email = event.buyer_email || null;
-  const zahlungsDatum = new Date(event.transaction_date || event.transaction_processed_at || event.order_date || Date.now());
-  const gueltigesDatum = isNaN(zahlungsDatum.getTime()) ? new Date() : zahlungsDatum;
+  const gueltigesDatum = copecartZahlungsdatum(event.transaction_date || event.transaction_processed_at || event.order_date);
   const monatJahr = BERLIN_MONAT_JAHR_FORMATTER.format(gueltigesDatum);
 
   // Wiederverkäufer-Modell (siehe plattformAnteilBrutto): CopeCart schreibt dem Verkäufer eine
@@ -11033,6 +11143,27 @@ function shopifyErstattungsBetrag(refund) {
  * @param {object} payload
  * @returns {object|null} null für nicht gebuchte Themen
  */
+/**
+ * Stufe 2a (f): Liegt in der Bestellung höchstens EIN Steuersatz vor (Bestellzeilen, Positionen und Versand)? Maßgeblich sind die tax_lines mit Steuerbetrag über 0.
+ * Ohne tax_lines im Payload lässt sich eine Mischung nicht erkennen: dann gilt die Bestellung als einheitlich (Verhalten wie bisher).
+ */
+export function shopifyEinheitlicherSatz(payload) {
+  const raten = new Set();
+  const sammle = (linien) => {
+    for (const l of Array.isArray(linien) ? linien : []) {
+      if (!l) continue;
+      const preis = parseFloat(l.price);
+      const rate = parseFloat(l.rate);
+      if (Number.isFinite(preis) && preis <= 0) continue; // Zeile ohne Steuerbetrag (z. B. kostenlose Position) zählt nicht als eigener Satz
+      if (Number.isFinite(rate)) raten.add(Math.round(rate * 10000));
+    }
+  };
+  sammle(payload.tax_lines);
+  for (const p of Array.isArray(payload.line_items) ? payload.line_items : []) sammle(p && p.tax_lines);
+  for (const v of Array.isArray(payload.shipping_lines) ? payload.shipping_lines : []) sammle(v && v.tax_lines);
+  return raten.size <= 1;
+}
+
 function shopifyEventToBeleg(topic, payload) {
   const quelle = 'shopify_webhook';
   const waehrung = payload.currency && payload.currency !== 'EUR' ? ` (${payload.currency})` : '';
@@ -11048,7 +11179,9 @@ function shopifyEventToBeleg(topic, payload) {
     // betrag_netto: total_price − total_tax wenn total_tax im Payload vorhanden und ≥ 0.
     // Für Kleinunternehmer ist total_tax = 0 → netto = brutto (korrekt).
     // Für Regelbesteuerte wird betrag_netto von der App für den EÜR-Nettowert genutzt.
-    const betrag_netto = (!isNaN(totalTax) && totalTax >= 0)
+    // Stufe 2a (f): nur bei einheitlichem Satz. Bei gemischten Sätzen (z. B. 19 % und 7 % in einer Bestellung) passt kein einzelner Satz zum Netto: weglassen,
+    // dann rechnet das Schreiben des Belegs das Netto aus Brutto und gewähltem Satz (kein falscher Wert aus der Plattform).
+    const betrag_netto = (!isNaN(totalTax) && totalTax >= 0 && shopifyEinheitlicherSatz(payload))
       ? Math.round((totalPrice - totalTax) * 100) / 100
       : null;
     return {
@@ -11088,7 +11221,8 @@ function shopifyEventToBeleg(topic, payload) {
 
 /**
  * Replay-Schutz Zeitstempel (Zweitprüfung F3). Shopify sendet `X-Shopify-Triggered-At` (ISO-8601, Auslösezeit des
- * Ereignisses, bleibt bei Wiederholungen gleich); Shopify wiederholt Zustellungen höchstens 48 Stunden lang. Ein
+ * Ereignisses, bleibt bei Wiederholungen gleich); Shopify wiederholt eine Zustellung bis zu 8-mal innerhalb von 4 Stunden und entfernt danach das Abo
+ * (shopify.dev, "Troubleshooting webhooks"; Stufe 2a (g): die frühere Angabe "48 Stunden" war falsch). Die Grenze von 72 Stunden unten bleibt bewusst großzügig. Ein
  * signierter Aufruf, dessen Auslösezeit älter als 72 Stunden ist (oder in der Zukunft über 10 Minuten liegt), ist
  * kein legitimer Aufruf mehr und wird abgelehnt. Fehlt der Header oder ist er unlesbar, gilt das Ereignis weiter
  * (Idempotenz über Webhook-ID und Bestell-/Erstattungs-ID bleibt die eigentliche Sperre; die Marker werden nie
@@ -11193,6 +11327,8 @@ async function handleShopifyWebhook(request, url, env, cors) {
     if (belegData.typ === 'rechnung_ausgehend') {
       let kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(configFields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
       if (fremdwaehrungAnwenden(belegData, waehrungShopify, firestoreValue(configFields.mwst_setting))) kategorie = belegData.kategorie || null;
+      // Stufe 2a (f): Passt das Netto der Plattform nicht zum Satz des Belegs (gewählter Satz, Auslandskunde, Fremdwährung), wird es weggelassen: kein falscher Wert.
+      if (belegData.betrag_netto != null && Math.abs(belegData.betrag_netto - nettoAusBrutto(belegData.betrag, belegData.mwst_satz)) > 0.02) delete belegData.betrag_netto;
       try {
         const profilDoc = await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken);
         const skr = firestoreValue(profilDoc?.fields?.datev_skr) || 'SKR03';
