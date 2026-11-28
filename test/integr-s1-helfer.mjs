@@ -88,6 +88,7 @@ globalThis.fetch = async (input, init = {}) => {
     api.commits.push(wr);
     const vorher = new Map([...docs]);
     for (const x of wr) {
+      if (x.delete) { docs.delete(x.delete.slice('projects/kontolux-ai/databases/(default)/documents/'.length)); continue; } // Korrektur AR M3: delete-Schreibvorgang
       if (!x.update) continue;
       const pfad = x.update.name.slice('projects/kontolux-ai/databases/(default)/documents/'.length);
       if (x.currentDocument?.updateTime && (!docs.has(pfad) || ut(pfad) !== x.currentDocument.updateTime)) { docs.clear(); for (const [k, v] of vorher) docs.set(k, v); return json(400, { error: { status: 'FAILED_PRECONDITION' } }); }

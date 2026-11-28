@@ -35,6 +35,8 @@ function befuelle(fs, uid) {
   fs.setze(`${u}/kassenbewegungen/k1_2026-11-20_001`, { art: 'ausgabe', betrag_cent: 500 });
   fs.setze(`${u}/betriebsstaetten/b1`, { name: 'Laden' });
   fs.setze(`${u}/kassenmeldungen/m1`, { stand: 'gemeldet' });
+  fs.setze(`${u}/klaerliste_kurs/d9`, { beleg_id: 'd9', grund: 'zeitraum_festgeschrieben' }); // Gegenlesung AR M5: Klärliste des Kursnachtrags
+  fs.setze(`${u}/tagesbuchungen/t1`, { richtung: 'einnahme', betrag: 5 }); // schon bisher vom Worker geschrieben (tagesbuchungDokument)
   fs.setze(`${u}/chats/c1`, { titel: 'x' });
   fs.setze(`${u}/chats/c1/messages/m1`, { text: 'x' });
   fs.setze(`${u}/monatsabschluesse/August-2026`, { festgeschrieben: true });
@@ -42,7 +44,7 @@ function befuelle(fs, uid) {
 }
 
 test('ARCHIV_SAMMLUNGEN in worker.js enthält die neuen Sammlungen; Speicher-Umzug und Export nutzen die Unterkollektionen', () => {
-  assert.deepEqual([...REGEL_SAMMLUNGEN].sort(), ['audit_v2', 'betriebsstaetten', 'festschreibung', 'kassen', 'kassenbewegungen', 'kassenmeldungen', 'kassentage', 'migration', 'oss_meldung', 'rechnungsnummern', 'steuerprofil', 'zaehler']);
+  assert.deepEqual([...REGEL_SAMMLUNGEN].sort(), ['audit_v2', 'betriebsstaetten', 'festschreibung', 'kassen', 'kassenbewegungen', 'kassenmeldungen', 'kassentage', 'klaerliste_kurs', 'migration', 'oss_meldung', 'rechnungsnummern', 'steuerprofil', 'tagesbuchungen', 'zaehler']);
   assert.deepEqual([...REGEL_UNTERSAMMLUNGEN].sort(), ['fassungen', 'verlauf', 'versionen'], 'KASSE-P1a: fassungen kommt dazu');
   assert.deepEqual({ ...UNTERSAMMLUNGEN }, { chats: ['messages'], steuerprofil: ['verlauf'], dokumente: ['versionen'], oss_meldung: ['verlauf'], kassentage: ['fassungen'], kassen: ['verlauf'] });
   const quelle = readFileSync(new URL('../worker.js', import.meta.url), 'utf8');

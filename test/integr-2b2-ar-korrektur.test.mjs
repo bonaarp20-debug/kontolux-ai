@@ -257,3 +257,33 @@ test('N6 PayPal/Mollie-Abfluss: nur ausdrücklich in EUR (fehlende Währungsanga
   assert.equal(abflussAngaben('mollie', mo({ value: '-10.00' })), null);
   assert.equal(abflussAngaben('mollie', mo({ currency: 'USD', value: '-11.60' })), null);
 });
+
+// ── M5: jede vom Worker beschriebene Sammlung unter users/{uid} steht in den Archiv-, Lösch- und Exportlisten ─────────────
+import { readFileSync, readdirSync } from 'node:fs';
+import { REGEL_SAMMLUNGEN } from '../regel/archiv.js';
+import { AUFBEWAHRUNG_SAMMLUNGEN } from '../regel/loeschlaeufe.js';
+test('M5 Wächter: jede im Worker-Code unter users/{uid}/<Sammlung> beschriebene Sammlung ist in ARCHIV_SAMMLUNGEN (Archiv, Kontolöschung, Export) und, soweit Buchungsdaten, in AUFBEWAHRUNG_SAMMLUNGEN; klaerliste_kurs und tagesbuchungen sind aufgenommen', () => {
+  const wurzel = new URL('../', import.meta.url);
+  const quellen = [readFileSync(new URL('worker.js', wurzel), 'utf8'), ...readdirSync(new URL('regel/', wurzel)).filter((f) => f.endsWith('.js')).map((f) => readFileSync(new URL(`regel/${f}`, wurzel), 'utf8'))].join('\n');
+  const arch = /const ARCHIV_SAMMLUNGEN = \[([\s\S]*?)\.\.\.REGEL_SAMMLUNGEN/.exec(readFileSync(new URL('worker.js', wurzel), 'utf8'))[1];
+  const archiv = new Set([...arch.matchAll(/'([a-z_0-9]+)'/g)].map((m) => m[1]).concat(REGEL_SAMMLUNGEN));
+  const gefunden = new Set([...quellen.matchAll(/users\/\$\{[A-Za-z_.()]+\}\/([a-z_0-9]+)/g)].map((m) => m[1]));
+  // Ausnahmen mit Grund: Storage-Ordner (kein Firestore) und die Sammlung, die der Löschlauf eigens räumt
+  const KEINE_SAMMLUNG = new Set(['uploads', 'kasse', 'belege']);
+  const fehlt = [...gefunden].filter((n) => !KEINE_SAMMLUNG.has(n) && !archiv.has(n) && n !== 'profil' && n !== 'messages');
+  assert.deepEqual(fehlt, [], `nicht in ARCHIV_SAMMLUNGEN: ${fehlt.join(', ')}`);
+  assert.ok(gefunden.has('klaerliste_kurs'), 'Wächter sieht die Klärliste');
+  assert.ok(archiv.has('klaerliste_kurs') && archiv.has('tagesbuchungen'));
+  assert.ok(AUFBEWAHRUNG_SAMMLUNGEN.includes('klaerliste_kurs') && AUFBEWAHRUNG_SAMMLUNGEN.includes('tagesbuchungen'));
+});
+
+test('M3/M5 Entsperrt: ist der Zeitraum nicht mehr festgeschrieben, wird der zurückgestellte Beleg nachgetragen und sein Klärlisten-Eintrag im selben commit gelöscht', async () => {
+  kontoVorbereiten();
+  setze(`users/${USER}/dokumente/e01`, fremdDok({ bezahlt_am: '2026-09-10' }));
+  await kursNachtragLauf(deps());
+  assert.ok(docs.has(KLAERLISTE(USER, 'e01')), 'zunächst zurückgestellt');
+  for (const id of ['ust-2026-Q3', 'ust-2026-09', 'euer-2026-09']) docs.delete(`users/${USER}/festschreibung/${id}`);
+  await kursNachtragLauf(deps({ heute: '2026-11-04' }));
+  assert.equal(dokStatus('e01'), 'endgueltig');
+  assert.ok(!docs.has(KLAERLISTE(USER, 'e01')), 'Eintrag erledigt');
+});

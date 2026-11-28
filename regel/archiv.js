@@ -13,7 +13,10 @@ export const FIRESTORE_WURZEL = 'https://firestore.googleapis.com/v1/projects/ko
 // Kalenderjahres der Abgabe (§ 22 Abs. 1 S. 4 UStG); Unterkollektion oss_meldung/{periode}/verlauf läuft über REGEL_UNTERSAMMLUNGEN ('verlauf').
 export const REGEL_SAMMLUNGEN = Object.freeze(['steuerprofil', 'festschreibung', 'audit_v2', 'migration', 'rechnungsnummern', 'zaehler', 'oss_meldung',
   // KASSE-P1a (Baukonzept 08 2.3 Nr. 4): Kassenbuch, zehn Jahre (§ 147 AO); Unterkollektionen kassentage/fassungen und kassen/verlauf über REGEL_UNTERSAMMLUNGEN
-  'kassen', 'kassentage', 'kassenbewegungen', 'betriebsstaetten', 'kassenmeldungen']);
+  'kassen', 'kassentage', 'kassenbewegungen', 'betriebsstaetten', 'kassenmeldungen',
+  // Gegenlesung AR M5: klaerliste_kurs (Klärliste des Kursnachtrags: Beleg-ID, Währung, Monat, Euro-Betrag) und tagesbuchungen (je Buchung ein Dokument, schreibt der Worker seit langem)
+  // gehören in Archiv, Kontolöschung und Export (Art. 17 und 20 DSGVO); Wächtertest test/integr-2b2-ar-korrektur.test.mjs prüft jede vom Worker beschriebene Sammlung
+  'klaerliste_kurs', 'tagesbuchungen']);
 // FIX-L (G-RECHT-B F-D3): Profil-Dokumente ohne Aufbewahrungspflicht, die schon die Kontolöschung (/konto-archivieren) entfernt.
 // selbsttest: Ergebnis des Abgleichs im Hintergrund (Zählwerte, Zeitpunkt, Version, Fingerabdruck), keine Unterlage nach § 147 AO.
 // Für vorher archivierte Konten räumt der Nachlauf nach der Kontolöschung es ab (NACHLAUF_PROFIL in regel/loeschlaeufe-konto.js).
