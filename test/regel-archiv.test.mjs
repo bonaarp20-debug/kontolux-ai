@@ -49,7 +49,7 @@ test('ARCHIV_SAMMLUNGEN in worker.js enthält die neuen Sammlungen; Speicher-Umz
   assert.deepEqual({ ...UNTERSAMMLUNGEN }, { chats: ['messages'], steuerprofil: ['verlauf'], dokumente: ['versionen'], oss_meldung: ['verlauf'], kassentage: ['fassungen'], kassen: ['verlauf'] });
   const quelle = readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
   assert.match(quelle, /const ARCHIV_SAMMLUNGEN = \[[\s\S]*?\.\.\.REGEL_SAMMLUNGEN\s*\];/);
-  assert.match(quelle, /\[\.\.\.ARCHIV_SAMMLUNGEN, 'messages', \.\.\.REGEL_UNTERSAMMLUNGEN\]/, 'Speicher-Umzug');
+  assert.match(quelle, /\[\.\.\.ARCHIV_SAMMLUNGEN\.filter\([\s\S]{0,120}?\), 'messages', \.\.\.REGEL_UNTERSAMMLUNGEN\]/, 'Speicher-Umzug (ohne tagesbuchungen und klaerliste_kurs, Korrektur AT N7)');
   assert.match(quelle, /untersammlungenExport\(ziel\.uid, adminToken\)/, 'Export gesperrter Konten');
   assert.match(quelle, /export async function archivDatenLoeschen[\s\S]{0,400}await untersammlungenLoeschen\(uid, adminToken\);/, 'Löschlauf räumt Unterkollektionen zuerst');
 });
