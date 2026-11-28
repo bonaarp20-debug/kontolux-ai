@@ -45,7 +45,7 @@ export function fremdInfoVormerken(belegData, code, stellen, mwstSetting) {
 // Euro-Angaben der Plattform (fremd.plattform): nur gültige positive Cent-Beträge in EUR, alles optional
 // ---------------------------------------------------------------------------------------------
 const eurCent = (wert, waehrung) => {
-  if (waehrung !== undefined && String(waehrung).toUpperCase() !== 'EUR') return null;
+  if (String(waehrung || '').toUpperCase() !== 'EUR') return null; // AR N6: fehlende Währungsangabe zählt nie als Euro
   const n = typeof wert === 'string' ? Number(wert.replace(',', '.')) : Number(wert);
   if (!Number.isFinite(n) || n < 0) return null;
   const c = Math.round(n * 100);

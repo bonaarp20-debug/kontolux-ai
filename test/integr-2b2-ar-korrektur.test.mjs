@@ -243,3 +243,17 @@ test('N3 Cron 0 3 * * *: scheitert der Token-Abruf für den Kursnachtrag, endet 
   } finally { globalThis.fetch = echtesFetch; }
   assert.equal(listen, 0, 'ohne Schalter keine KV-Liste des Kursnachtrags');
 });
+
+// ── N6: Abfluss einer Erstattung: nie ein Fremdwährungsfeld als Euro lesen ─────────────────────────────
+import { abflussAngaben } from '../regel/fremd-feld.js';
+test('N6 PayPal/Mollie-Abfluss: nur ausdrücklich in EUR (fehlende Währungsangabe oder USD zählt nie als Euro); die Euro-Felder net_amount_in_receivable_currency werden bis zur Sandbox-Prüfung (O3) nicht geraten', () => {
+  const pp = (g) => ({ resource: { seller_payable_breakdown: g } });
+  assert.equal(abflussAngaben('paypal', pp({ gross_amount: { currency_code: 'EUR', value: '10.00' } })), 1000);
+  assert.equal(abflussAngaben('paypal', pp({ gross_amount: { currency_code: 'USD', value: '11.60' } })), null, 'USD ist kein Euro');
+  assert.equal(abflussAngaben('paypal', pp({ gross_amount: { value: '11.60' } })), null, 'ohne Währungsangabe nie als Euro');
+  assert.equal(abflussAngaben('paypal', pp({ gross_amount: { currency_code: 'USD', value: '11.60' }, net_amount_in_receivable_currency: { currency_code: 'EUR', value: '10.00' } })), null, 'Euro-Feld wird nicht geraten (O3)');
+  const mo = (sa) => ({ refund: { settlementAmount: sa } });
+  assert.equal(abflussAngaben('mollie', mo({ currency: 'EUR', value: '-10.00' })), 1000);
+  assert.equal(abflussAngaben('mollie', mo({ value: '-10.00' })), null);
+  assert.equal(abflussAngaben('mollie', mo({ currency: 'USD', value: '-11.60' })), null);
+});
