@@ -331,9 +331,12 @@ export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, b
   if (origCent === null || origCent <= 0) return { grund: 'original_satz_unklar' };
   const fruehere = await fruehereErstattungen(fs, uid, orig.id, docId);
   const eigeneRef = istObjekt(basis) && typeof basis.plattform_ref === 'string' && basis.plattform_ref ? basis.plattform_ref : null;
+  let duplikatEinstufung = null; // BB-M1: Einstufung des Verdachts, den der Nutzer mit duplikat_bestaetigt übergangen hat (nur Modus 'bestaetigt'), für das Audit
   if (!fremdErst) { // AV-M2 / A-1: dieselbe Erstattung nicht zweimal zuordnen; ohne Referenz (echte Altfälle) nur als Rückfrage (Modus rueckfrage), Webhook und Nachbau bleiben streng wie bisher
-    const dup = duplikatEntscheid(einstufungDuplikat(eigeneRef, erst.quelle, fruehere.map((f) => f.daten), { art, betragCent: cent, tag, mitOhneRef: true }), duplikatModus);
+    const ein = einstufungDuplikat(eigeneRef, erst.quelle, fruehere.map((f) => f.daten), { art, betragCent: cent, tag, mitOhneRef: true });
+    const dup = duplikatEntscheid(ein, duplikatModus);
     if (dup) return { grund: dup };
+    if (duplikatModus === 'bestaetigt' && ein) duplikatEinstufung = ein;
   }
   let betragCent = cent;
   let abflussGemeldet = false;
@@ -404,7 +407,7 @@ export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, b
     const treffer = fest.length ? wirkPerioden({ id: docId, schema_version: 2, steuer }, profil, opt).filter((p) => fest.includes(p)) : [];
     if (treffer.length) return { grund: 'zeitraum_festgeschrieben', periode_id: ersteFestePeriode(treffer) }; // periode_id: App-Auftrag (Korrektur AQ M3), die App nennt den Zeitraum im Text
   } catch { return { grund: 'lesefehler' }; }
-  return { zusatz, steuer, overrides, entfernen };
+  return { zusatz, steuer, overrides, entfernen, ...(duplikatEinstufung ? { duplikat_einstufung: duplikatEinstufung } : {}) };
 }
 
 // Hauptfunktion für Webhooks. belegData: wie an writeBelegAsAdmin übergeben (mit erstattungInfo); felder: bisherige REST-Felder des Belegs (für den Fingerabdruck);

@@ -18,7 +18,7 @@ let n = 0;
 const P = (id) => `users/${UID}/dokumente/${id}`;
 function umgebung(belege) {
   const fs = fakeFirestore();
-  fs.setze('config/features', { kern_max: 'an', features: { erstattung_korrektur: 'an' } });
+  fs.setze('config/features', { kern_max: 'an', features: { erstattung_korrektur: 'an', erstattung_altfall: 'an' } });
   fs.setze(`users/${UID}/agb_zustimmung/z1`, { version: '2026-11-15-1' });
   fs.setze(`users/${UID}/steuerprofil/aktuell`, PROFIL);
   for (const [id, d] of Object.entries(belege)) fs.setze(P(id), d);
@@ -137,6 +137,58 @@ test('duplikatEntscheid: Modi hart (Webhook: ohne_ref ignoriert), rueckfrage, be
   assert.equal(duplikatEntscheid('sicher', 'bestaetigt'), 'duplikat_erstattung');
   assert.equal(duplikatEntscheid('ohne_ref', 'bestaetigt'), null);
   assert.equal(duplikatEntscheid(null, 'rueckfrage'), null);
+});
+
+// ── BB-M1: übergangener Verdacht steht im Audit; BB-N4: Betrag gleich, Tag anders ───────────────────────
+const auditsZ = (fs) => fs.pfade(`users/${UID}/audit_v2/`).map((x) => fs.lies(x)).filter((a) => a.aktion === 'erstattung_zuordnen');
+
+test('BB-M1 übergangener Verdacht (ohne_ref) mit duplikat_bestaetigt: Audit trägt duplikat_bestaetigt und duplikat_einstufung; ohne Verdacht trotz Bestätigung kein Eintrag; ohne Bestätigung kein Eintrag', async () => {
+  const { fs, rufe } = umgebung({ o1: ORIG(), a1: ALT({ betrag: 10 }), a2: ALT({ betrag: 10 }), a3: ALT({ betrag: 11 }), a4: ALT({ betrag: 7 }) });
+  assert.equal((await rufe('a1', 'o1', AF)).status, 200);
+  assert.equal((await rufe('a2', 'o1', { ...AF, duplikat_bestaetigt: true })).status, 200);
+  assert.equal((await rufe('a3', 'o1', { ...AF, duplikat_bestaetigt: true })).status, 200); // kein Verdacht: bestätigt, aber nichts übergangen
+  assert.equal((await rufe('a4', 'o1', AF)).status, 200);
+  const l = auditsZ(fs);
+  assert.equal(l.length, 4);
+  const d = (id) => l.find((a) => a.details.erstattung_id === id).details;
+  assert.equal(d('a1').duplikat_bestaetigt, undefined);
+  assert.equal(d('a2').duplikat_bestaetigt, true);
+  assert.equal(d('a2').duplikat_einstufung, 'ohne_ref');
+  assert.equal(d('a3').duplikat_bestaetigt, undefined, 'kein Verdacht, kein Eintrag');
+  assert.equal(d('a3').duplikat_einstufung, undefined);
+  assert.equal(d('a4').duplikat_bestaetigt, undefined);
+});
+
+test('BB-M1 gleiche_ref (strenge Plattform, Rückbuchung und Erstattung über alle Originale): Einstufung gleiche_ref im Audit; sicher bleibt abgelehnt und schreibt nichts', async () => {
+  const q = 'digistore24_webhook';
+  const alt = (extra = {}) => ALT({ quelle: q, plattform_ref: 'digistore24:tx_1', ...extra });
+  const { fs, rufe } = umgebung({ o1: ORIG({ quelle: q, plattform_ref: 'digistore24:ord_1' }), o2: ORIG({ quelle: q, plattform_ref: 'digistore24:ord_2' }), a1: alt(), a2: alt() });
+  assert.equal((await rufe('a1', 'o1', AF)).status, 200);
+  // zweites Original: nur die Prüfung über alle Originale (doppelteErstattungMitRef) sieht den Verdacht
+  assert.equal(code(await rufe('a2', 'o2', AF)), 'MOEGLICHES_DUPLIKAT');
+  assert.equal((await rufe('a2', 'o2', { ...AF, duplikat_bestaetigt: true })).status, 200);
+  const a = auditsZ(fs).find((x) => x.details.erstattung_id === 'a2').details;
+  assert.equal(a.duplikat_bestaetigt, true);
+  assert.equal(a.duplikat_einstufung, 'gleiche_ref');
+  const s = umgebung({ o1: ORIG(), a1: ALT({ plattform_ref: 'stripe:re_1' }), a2: ALT({ plattform_ref: 'stripe:re_1' }) });
+  await s.rufe('a1', 'o1', AF);
+  assert.equal(code(await s.rufe('a2', 'o1', { ...AF, duplikat_bestaetigt: true })), 'DUPLIKAT_ERSTATTUNG');
+  assert.equal(auditsZ(s.fs).length, 1, 'abgelehnt: kein Audit-Eintrag');
+});
+
+test('BB-M1 Webhook-Modus hart und Rückfrage-Modus schreiben nie duplikat_bestaetigt (Rückgabe von korrekturBauen ohne duplikat_einstufung)', async () => {
+  const { fs, rufe } = umgebung({ o1: ORIG(), e1: ERST(), e2: ERST({ plattform_ref: 'stripe:re_2', betrag: 5 }) });
+  assert.equal((await rufe('e1', 'o1')).status, 200);
+  assert.equal((await rufe('e2', 'o1', { duplikat_bestaetigt: true })).status, 200);
+  for (const a of auditsZ(fs)) assert.equal(a.details.duplikat_bestaetigt, undefined);
+});
+
+test('BB-N4 ohne_ref: gleicher Betrag, anderer Tag ist kein Verdacht (Mutante "Tag egal"); gleicher Tag, anderer Betrag ebenso', async () => {
+  const { rufe } = umgebung({ o1: ORIG(), a1: ALT({ betrag: 10 }), a2: ALT({ betrag: 10, bezahlt_am: '2026-05-13' }), a3: ALT({ betrag: 12 }) });
+  assert.equal((await rufe('a1', 'o1', AF)).status, 200);
+  assert.equal((await rufe('a2', 'o1', AF)).status, 200, 'anderer Tag, gleicher Betrag: keine Rückfrage');
+  assert.equal((await rufe('a3', 'o1', AF)).status, 200, 'anderer Betrag, gleicher Tag: keine Rückfrage');
+  assert.equal(einstufungDuplikat(null, 'stripe_webhook', [{ betrag: 59.5, bezahlt_am: '2026-05-13' }], { art: 'erstattung', betragCent: 5950, tag: '2026-05-12', mitOhneRef: true }), null);
 });
 
 // ── A-4 und A-3: kursHatVorlaeufige ───────────────────────────────────────────────────────────────────────

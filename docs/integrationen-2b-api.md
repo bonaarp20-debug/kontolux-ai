@@ -253,3 +253,15 @@ Die Lizenzzeile "Umrechnungskurse: Bundesministerium der Finanzen, Datenlizenz D
 - Kursdifferenz (nur mit der Kern-Option `fremdwaehrung` des Kontos): eigene Zeile am Zahlungstag, ohne Schlüssel, gegen das Bankkonto der Einnahme; Aufwand (Haben) bei negativer, Ertrag (Soll) bei positiver Differenz. **Konten (O6 offen, Sekundärquelle steuerschroeder.de, Rechtsstand 30.06.2026): SKR03 2150 (Aufwand) / 2660 (Ertrag), SKR04 6880 / 4840.** Ob für realisierte Differenzen das Paar "nicht § 256a HGB" (2151/2661, 6881/4847) gehört, ist an einer Stelle änderbar (`KURSDIFFERENZ_KONTEN`, `regel/datev-export-regeln.js`) und die Warnung nennt die Konten. Ohne Euro-Gutschrift der Plattform (oder Netto ohne Gebührenangabe) keine Zeile, Warnung "ohne Euro-Betrag der Plattform".
 - Erstattung in Fremdwährung: B-1 mit `rueckzahlung.betrag_cent`, dazu Kursdifferenz-Zeile in Höhe der Differenz zu `abfluss_cent`.
 - Teilerstattungen bis zum vollen Betrag: Warnung zur 1-Cent-Abweichung (DATEV rechnet die USt je Zeile), keine Zusatzbuchung.
+
+
+## 13. Notaus für den Altfall-Weg (Korrektur BC, 28.11.2026)
+
+Schalter `erstattung_altfall` in `config/features` (`"an"` / `"aus"`; **fehlt der Name, ist er `aus` oder ist die Konfig nicht lesbar, gilt er als aus**). Er wirkt nur auf `POST /migration` mit `aktion: "erstattung_zuordnen"`, wenn `altfall_bestaetigt: true` gesendet wird **und** der Beleg kein Kennzeichen `erstattung: true` trägt (Altfall, Abschnitt 6).
+
+- **Schalter aus:** Antwort **503** `{ "ok": false, "fehler": [{ "code": "VORUEBERGEHEND_ABGESCHALTET", "grund": "FEATURE_AUS" }] }` (dieselbe wie bei ausgeschaltetem `erstattung_korrektur`). Nichts wird geschrieben, es gibt keinen Audit-Eintrag. Die App behandelt das wie einen ausgeschalteten Weg und wiederholt nicht.
+- **Schalter an:** wie bisher (Erkennung, Rückbuchung abgelehnt, Duplikatprüfung, Audit mit `altfall: true`).
+- **Unverändert, unabhängig vom Schalter:** Belege mit Kennzeichen (auch mit `altfall_bestaetigt`), Altfälle ohne Bestätigung (`KEINE_ERSTATTUNG`), Wiederholung eines schon zugeordneten Falls (`bereits_zugeordnet`, der Beleg trägt dann das Kennzeichen).
+- **Zusammenspiel:** Der Altfall-Weg braucht zusätzlich `erstattung_korrektur` (mit AGB, Kern an). Der Worker-Schalter ist unabhängig vom App-Schalter `ALTFAELLE_ZUORDENBAR`; beide müssen für den Weg offen sein.
+- **Einschalt-Reihenfolge (Worker-Schalter und App-Schalter getrennt):** (1) Worker deployen, `erstattung_altfall` fehlt = aus. (2) App deployen mit `ALTFAELLE_ZUORDENBAR = false`. (3) `erstattung_altfall` im Worker auf `an` (ohne Wirkung für Nutzer, solange die App den Weg nicht anbietet). (4) App mit `ALTFAELLE_ZUORDENBAR = true` deployen (nach Gegenlesung des App-Teils). **Notaus ohne Deploy:** `erstattung_altfall` auf `aus`; die App-Seite bleibt dabei unberührt und zeigt den Weg höchstens, bis die 503 kommt.
+- **Audit (BB-M1):** Hat der Nutzer einen Duplikatverdacht mit `duplikat_bestaetigt: true` übergangen, stehen in `details` des Audit-Eintrags `duplikat_bestaetigt: true` und `duplikat_einstufung` (`gleiche_ref` oder `ohne_ref`). Ohne Verdacht fehlen beide Felder.

@@ -11,7 +11,7 @@
 import * as Steuerkern from '../steuerkern/index.js';
 import {
   antwort, fehlerAntwort, grundpruefung, istObjekt, nurSchluessel, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, featureAusAntwort, jetztIso, schichtFuer, regelFehler, listeAlle,
-  ANFRAGE_ID_MUSTER, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, FEATURE_ERSTATTUNG_KORREKTUR, kernOptionenFuerKontoLaden,
+  ANFRAGE_ID_MUSTER, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_ERSTATTUNG_ALTFALL, kernOptionenFuerKontoLaden,
 } from './gemeinsam.js';
 import { schreibe, kodiereFelder, FirestoreFehler, BudgetFehler } from './firestore.js';
 import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
@@ -80,6 +80,8 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     const abgelehnt0 = (grund, periode = null) => (SPERR_GRUENDE.includes(grund) ? fehlerAntwort(409, 'GESPERRT', cors, { grund, ...(periode ? { periode_id: periode } : {}) }) : fehlerAntwort(409, 'ZUORDNUNG_ABGELEHNT', cors, { grund }));
     let altfall = false;
     if (e.erstattung !== true) {
+      // BC (Notaus nach BA-M3): der Weg für Altfälle ohne Kennzeichen hat einen eigenen serverseitigen Schalter (fehlt = aus), unabhängig vom App-Schalter; Fälle mit Kennzeichen bleiben unberührt
+      if (body.altfall_bestaetigt === true && featureAktiv(config, FEATURE_ERSTATTUNG_ALTFALL) !== true) return featureAusAntwort(cors);
       const a = body.altfall_bestaetigt === true ? altfallPruefen(e, body.erstattung_id) : 'keine';
       if (a === 'rueckbuchung') return abgelehnt0('altfall_rueckbuchung');
       if (a !== 'ok') return fehlerAntwort(409, 'KEINE_ERSTATTUNG', cors);
@@ -133,10 +135,13 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     const duplikat = () => fehlerAntwort(409, 'DUPLIKAT_ERSTATTUNG', cors, { grund: GRUND_DUPLIKAT });
     const rueckfrage = () => fehlerAntwort(409, 'MOEGLICHES_DUPLIKAT', cors, { grund: GRUND_MOEGLICHES_DUPLIKAT });
     const antwortDuplikat = (g) => (g === GRUND_DUPLIKAT ? duplikat() : rueckfrage());
+    let uebergangen = null; // BB-M1: tatsächlich übergangener Verdacht (Einstufung, der stärkere Befund gewinnt); ohne Verdacht bleibt es null, auch mit duplikat_bestaetigt
     try {
       if (!fremdErst) {
-        const dup = duplikatEntscheid(await doppelteErstattungMitRef(fs, uid, { ref: e.plattform_ref, quelle: e.quelle, art, betragCent: cent, tag }, body.erstattung_id), duplikatModus);
+        const ein = await doppelteErstattungMitRef(fs, uid, { ref: e.plattform_ref, quelle: e.quelle, art, betragCent: cent, tag }, body.erstattung_id);
+        const dup = duplikatEntscheid(ein, duplikatModus);
         if (dup) return antwortDuplikat(dup);
+        if (duplikatModus === 'bestaetigt' && ein) uebergangen = ein;
       }
     } catch (err) { if (err instanceof BudgetFehler) throw err; return fehlerAntwort(503, 'LESEFEHLER', cors); }
     const r = await korrekturBauen({
@@ -146,6 +151,7 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     });
     if (r.grund === GRUND_DUPLIKAT || r.grund === GRUND_MOEGLICHES_DUPLIKAT) return antwortDuplikat(r.grund);
     if (r.grund) return r.grund === 'lesefehler' ? fehlerAntwort(503, 'LESEFEHLER', cors) : abgelehnt(r.grund, r.periode_id || null);
+    if (r.duplikat_einstufung) uebergangen = (uebergangen === 'gleiche_ref' || r.duplikat_einstufung === 'gleiche_ref') ? 'gleiche_ref' : (uebergangen || r.duplikat_einstufung);
     const felder = { ...r.zusatz, steuer: r.steuer, schema_version: 2, ...(r.overrides ? { betrag: r.overrides.betrag, betrag_netto: r.overrides.betrag_netto, buchungstext: r.overrides.buchungstext } : {}) };
     const maske = [...Object.keys(felder), 'erstattung_grund', ...r.entfernen]; // erstattung_grund (und bei Fremdwährung ust_unklar) ohne Wert: Feld wird gelöscht
     const write = schreibe.aendern(dokPfad(uid, body.erstattung_id), felder, maske, { updateTime: erst.updateTime });
@@ -155,7 +161,7 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
       // Fünfte Korrekturrunde N-A: vorher_hash über den bisherigen Steuerteil (und Markierung), damit die alte Einstufung nachweisbar ist; Klartext nur Steuerfall und Belegart (keine Beträge)
       vorher: { steuer: istObjekt(e.steuer) ? e.steuer : null, erstattung_status: typeof e.erstattung_status === 'string' ? e.erstattung_status : null, erstattung_grund: typeof e.erstattung_grund === 'string' ? e.erstattung_grund : null },
       nachher: { erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id }, zeit,
-      details: { weg: 'erstattung_zuordnen', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id, ...(altfall ? { altfall: true } : {}), ...(drift ? { drift: true } : {}),
+      details: { weg: 'erstattung_zuordnen', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id, ...(altfall ? { altfall: true } : {}), ...(drift ? { drift: true } : {}), ...(uebergangen ? { duplikat_bestaetigt: true, duplikat_einstufung: uebergangen } : {}),
         vorher_steuerfall: istObjekt(e.steuer) && typeof e.steuer.steuerfall === 'string' ? e.steuer.steuerfall : null, vorher_beleg_art: istObjekt(e.steuer) && typeof e.steuer.beleg_art === 'string' ? e.steuer.beleg_art : null },
     });
     await fs.commit([write, ...audit.writes]);
