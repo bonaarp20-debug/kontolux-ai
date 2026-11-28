@@ -23,6 +23,8 @@ export const api = {
   storageUploads: 0,
   runQueryAnzahl: 0,        // Aufrufe der Sammlungsgruppen-Abfrage webhook_secrets
   fsFehler: null,           // (url, method) → Response | null (Fehler einspielen)
+  commits: [],              // Stufe 2a: alle :commit-Aufrufe (writes)
+  fsCommitFehler: null,     // (writes) => Response | null (Fehler beim commit einspielen)
   vorPatch: null,           // async (pfad) – Hook, um Gleichzeitigkeit nachzustellen
 };
 
@@ -71,7 +73,25 @@ globalThis.fetch = async (input, init = {}) => {
   }
   if (url.startsWith('https://storage.googleapis.com/upload/')) { api.storageUploads++; return json(200, {}); }
   // Firestore
-  if (url.startsWith(FS + ':commit')) return json(200, { commitTime: new Date().toISOString() });
+  if (url.startsWith(FS + ':commit')) {
+    // Stufe 2a: Schreibvorgänge anwenden (update mit Maske, currentDocument.exists, increment-Transform), damit Zähler prüfbar sind
+    const wr = JSON.parse(init.body || '{}').writes || [];
+    if (api.fsCommitFehler) { const f = api.fsCommitFehler(wr); if (f) return f; }
+    api.commits.push(wr);
+    const vorher = new Map([...docs]);
+    for (const x of wr) {
+      if (!x.update) continue;
+      const pfad = x.update.name.slice('projects/kontolux-ai/databases/(default)/documents/'.length);
+      if (x.currentDocument?.exists === true && !docs.has(pfad)) { docs.clear(); for (const [k, v] of vorher) docs.set(k, v); return json(404, { error: { status: 'NOT_FOUND' } }); }
+      if (x.currentDocument?.exists === false && docs.has(pfad)) { docs.clear(); for (const [k, v] of vorher) docs.set(k, v); return json(409, { error: { status: 'ALREADY_EXISTS' } }); }
+      const neu = { ...(docs.get(pfad) || {}) };
+      const maske = x.updateMask?.fieldPaths;
+      for (const [k, v] of Object.entries(x.update.fields || {})) if (!maske || maske.includes(k)) neu[k] = v;
+      for (const t of x.updateTransforms || []) if (t.increment) neu[t.fieldPath] = { integerValue: String((Number(neu[t.fieldPath]?.integerValue || 0)) + Number(t.increment.integerValue ?? t.increment.doubleValue)) };
+      docs.set(pfad, neu);
+    }
+    return json(200, { commitTime: new Date().toISOString(), writeResults: wr.map(() => ({})) });
+  }
   if (url === FS + ':runQuery') {
     // Sammlungsgruppen-Abfrage webhook_secrets (SumUp-Abgleich): nach Namen sortiert, startAt/limit, nur Namen
     const sq = JSON.parse(init.body || '{}').structuredQuery || {};
@@ -168,7 +188,7 @@ export async function settings(body) {
 }
 export const belege = (quelle) => [...docs.entries()].filter(([p, f]) => p.startsWith(`users/${USER}/dokumente/`) && f.quelle?.stringValue === quelle).map(([, f]) => f);
 export const empfang = (plattform) => w(docs.get(`users/${USER}/webhook_secrets/${plattform}`), 'letzter_empfang_art');
-export const zuruecksetzen = () => { docs.clear(); kvMap.clear(); api.paypalGesehen.length = 0; api.runQueryAnzahl = 0; api.mollie.clear(); api.sumupTransaktionen.length = 0; api.sumupAnfragen.length = 0; api.pdfAntworten.clear(); api.pdfAbrufe.length = 0; api.storageUploads = 0; api.fsFehler = null; api.vorPatch = null; api.sumupKeyGueltig = true; api.paypalAntwort = 'SUCCESS'; };
+export const zuruecksetzen = () => { docs.clear(); kvMap.clear(); api.paypalGesehen.length = 0; api.runQueryAnzahl = 0; api.mollie.clear(); api.sumupTransaktionen.length = 0; api.sumupAnfragen.length = 0; api.pdfAntworten.clear(); api.pdfAbrufe.length = 0; api.storageUploads = 0; api.fsFehler = null; api.commits.length = 0; api.fsCommitFehler = null; api.vorPatch = null; api.sumupKeyGueltig = true; api.paypalAntwort = 'SUCCESS'; };
 
 export function stripeSigniert(body, secret, t = Math.floor(Date.now() / 1000)) {
   return { 'Stripe-Signature': `t=${t},v1=${crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex')}` };

@@ -39,6 +39,7 @@ import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATU
 import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
 import { kodiereWert as kodiereFirestoreWert, erzeugeSchicht as featuresSchicht } from './regel/firestore.js';
+import { SIGFEHLER_HEADER, konfigAusEnv as integrationKonfigAusEnv, zaehleSignaturfehler, zaehleBeleg, leseBelegZaehler, werteAusFields as ueberwachungWerteAusFields, ueberwachungZustand } from './regel/integr-fundament.js'; // Integrationen Stufe 2a
 import { REGEL_SAMMLUNGEN, REGEL_UNTERSAMMLUNGEN, untersammlungenLoeschen, untersammlungenExport, untersammlungLesen, profilRestLoeschen } from './regel/archiv.js';
 // KX-N7: Speicherdauer-Löschläufe (regel/loeschlaeufe*.js), alle hinter Schaltern LOESCHLAUF_* (Standard aus)
 import { loeschModus, kontext as loeschKontext } from './regel/loeschlaeufe.js';
@@ -7965,6 +7966,19 @@ async function merkeEmpfang(env, userId, plattform, art, info = '') {
 }
 async function mitEmpfangsnachweis(antwortPromise, url, env) {
   const res = await antwortPromise;
+  // Stufe 2a: abgelehnte Signatur (nur die Handler setzen den internen Header, nachdem URL-Geheimnis und Konfiguration gestimmt haben): nur zählen, nie Inhalt speichern
+  if (res.headers.get(SIGFEHLER_HEADER)) {
+    const [, plattformS, userIdS] = url.pathname.split('/').filter(Boolean);
+    if (userIdS && WEBHOOK_SECRET_FELDER[plattformS]) {
+      try {
+        const adminToken = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
+        await zaehleSignaturfehler(featuresSchicht({ token: adminToken, fetchFn: (...a) => fetch(...a), budget: 2 }), userIdS, plattformS, berlinDatumAlsString(), new Date().toISOString());
+      } catch (e) { console.warn('Signaturfehler nicht gezählt:', String(e && e.message).slice(0, 80)); }
+    }
+    const rein = new Response(res.body, res);
+    rein.headers.delete(SIGFEHLER_HEADER);
+    return rein;
+  }
   const art = res.headers.get(EMPFANG_HEADER);
   if (res.status < 200 || res.status >= 300) return res;
   const [, plattform, userId] = url.pathname.split('/').filter(Boolean);
@@ -7975,8 +7989,8 @@ async function mitEmpfangsnachweis(antwortPromise, url, env) {
   bereinigt.headers.delete(EMPFANG_HEADER);
   return bereinigt;
 }
-function ipnFehler(cors, status, text) {
-  return new Response(`ERROR: ${text}`, { status, headers: { ...cors, 'Content-Type': 'text/plain' } });
+function ipnFehler(cors, status, text, sigfehler = false) {
+  return new Response(`ERROR: ${text}`, { status, headers: { ...cors, 'Content-Type': 'text/plain', ...(sigfehler ? { [SIGFEHLER_HEADER]: '1' } : {}) } });
 }
 
 /**
@@ -8001,20 +8015,18 @@ async function markAsProcessed(userId, externalEventId, adminToken) {
 }
 
 /**
- * Rein informativer Zähler für webhook-erzeugte Belege — läuft bewusst NICHT über
- * PROFIL_KV (früher gab es daneben ein Upload-Kontingent, seit Kap. 6 Nr. 28 nicht mehr): dieser Zähler
- * blockiert NIE. Ein Nutzer mit vielen Bestellungen/Monat darf nicht plötzlich keine
- * automatischen Belege mehr bekommen. Fehler werden bewusst verschluckt (best effort, nie kritischer Pfad).
+ * Rein informativer Zähler für webhook-erzeugte Belege (Stufe 2a): je Konto und Monat, atomar (Firestore-increment in einem commit, siehe
+ * regel/integr-fundament.js), und er blockiert NIE. Ein Nutzer mit vielen Bestellungen/Monat darf nicht plötzlich keine automatischen Belege mehr
+ * bekommen. Fehler werden bewusst verschluckt (best effort, nie kritischer Pfad). Vorher: KV-Zähler (lesen, plus 1, schreiben: nicht atomar,
+ * bei gleichzeitigen Belegen gingen Zählungen verloren); der KV-Schlüssel webhook_belege:* wird nicht mehr geschrieben (alte Einträge laufen nach 35 Tagen ab).
  */
 async function incrementWebhookBelegCount(userId, env) {
   if (!userId) return;
-  const jetzt = new Date();
-  const key = `webhook_belege:${userId}:${jetzt.getFullYear()}-${String(jetzt.getMonth() + 1).padStart(2, '0')}`;
   try {
-    const val = await env.PROFIL_KV.get(key);
-    const anzahl = val ? parseInt(val) : 0;
-    await env.PROFIL_KV.put(key, String(anzahl + 1), { expirationTtl: 35 * 86400 });
-  } catch (e) { /* rein informativ — darf nichts blockieren */ }
+    const adminToken = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
+    const fs = featuresSchicht({ token: adminToken, fetchFn: (...a) => fetch(...a), budget: 2 });
+    await zaehleBeleg(fs, userId, berlinDatumAlsString().slice(0, 7), new Date().toISOString());
+  } catch (e) { console.warn('Belegzähler nicht gezählt:', String(e && e.message).slice(0, 80)); /* rein informativ, darf nichts blockieren */ }
 }
 
 // AES-GCM für Zugangs-Tokens. Schlüssel = SHA-256 über TOKEN_ENCRYPTION_KEY, damit jede
@@ -8174,7 +8186,15 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         ...(plattform === 'digistore24' ? { gutschriftMitUst: gutschriftMitUstWert(firestoreValue(fields.gutschrift_mit_ust)) } : {}),
         letzterEmpfang: firestoreValue(fields.letzter_empfang)
           ? { zeit: firestoreValue(fields.letzter_empfang), art: firestoreValue(fields.letzter_empfang_art) || 'nachricht', info: firestoreValue(fields.letzter_empfang_info) || '' }
-          : null
+          : null,
+        // Stufe 2a (zusätzliche Felder, rückwärtskompatibel): Zustand der Überwachung (aktiv, still, Signaturfehler gehäuft; berechnet beim Abruf, kein Alarm an Dritte)
+        // und Belege dieses Kontos im laufenden Monat (Zähler, sperrt nie). Beides darf die Antwort nie verhindern.
+        ueberwachung: (() => {
+          try { return ueberwachungZustand({ plattform, werte: ueberwachungWerteAusFields(fields), jetztMs: Date.now(), heute: berlinDatumAlsString(), konfig: integrationKonfigAusEnv(env) }); } catch (e) { return null; }
+        })(),
+        belegzaehler: await (async () => {
+          try { return await leseBelegZaehler(featuresSchicht({ token: adminToken, fetchFn: (...a) => fetch(...a), budget: 2 }), verifiedUid, berlinDatumAlsString().slice(0, 7)); } catch (e) { return null; }
+        })()
       }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
     }
 
@@ -8999,7 +9019,7 @@ async function handleStripeWebhook(request, url, env, cors) {
     if (!sigCheck.valid) {
       console.warn('Stripe-Webhook Signaturprüfung fehlgeschlagen:', sigCheck.reason, 'userId=', kurz(userId));
       return new Response(JSON.stringify({ error: 'Invalid signature' }), {
-        status: 400, headers: { ...cors, 'Content-Type': 'application/json' }
+        status: 400, headers: { ...cors, 'Content-Type': 'application/json', [SIGFEHLER_HEADER]: '1' }
       });
     }
 
@@ -9619,7 +9639,7 @@ async function handleDigistore24Webhook(request, url, env, cors) {
     const sigCheck = await verifyDigistore24Signature(fields, passphrase);
     if (!sigCheck.valid) {
       console.warn('Digistore24-Webhook Signaturprüfung fehlgeschlagen:', sigCheck.reason, 'userId=', kurz(userId));
-      return ipnFehler(cors, 400, 'invalid signature');
+      return ipnFehler(cors, 400, 'invalid signature', true);
     }
 
     // Testkäufe (api_mode=test) nie als echte Einnahme buchen.
@@ -9788,7 +9808,7 @@ async function handleCopecartWebhook(request, url, env, cors) {
     const sigCheck = await verifyCopecartSignature(rawBody, request.headers.get('X-Copecart-Signature'), webhookSecret);
     if (!sigCheck.valid) {
       console.warn('CopeCart-Webhook Signaturprüfung fehlgeschlagen:', sigCheck.reason, 'userId=', kurz(userId));
-      return ipnFehler(cors, 400, 'invalid signature');
+      return ipnFehler(cors, 400, 'invalid signature', true);
     }
 
     // Erst NACH erfolgreicher Signaturprüfung parsen — ungeprüfte Bytes werden nie interpretiert.
@@ -10083,7 +10103,7 @@ async function handlePaypalWebhook(request, url, env, cors) {
     if (verifyResult.status === 'invalid') {
       console.warn('PayPal-Webhook Signaturprüfung fehlgeschlagen: userId=', kurz(userId), 'eventId=', event.id);
       return new Response(JSON.stringify({ error: 'Invalid signature' }), {
-        status: 400, headers: { ...cors, 'Content-Type': 'application/json' }
+        status: 400, headers: { ...cors, 'Content-Type': 'application/json', [SIGFEHLER_HEADER]: '1' }
       });
     }
     if (verifyResult.status === 'verification_unavailable') {
@@ -11116,7 +11136,7 @@ async function handleShopifyWebhook(request, url, env, cors) {
     const sigCheck = await verifyShopifySignature(rawBody, request.headers.get('X-Shopify-Hmac-Sha256'), webhookSecret);
     if (!sigCheck.valid) {
       console.warn('Shopify-Webhook Signaturprüfung fehlgeschlagen:', sigCheck.reason, 'userId=', kurz(userId));
-      return json({ error: 'Invalid signature' }, 401);
+      return new Response(JSON.stringify({ error: 'Invalid signature' }), { status: 401, headers: { ...cors, 'Content-Type': 'application/json', [SIGFEHLER_HEADER]: '1' } });
     }
 
     if (webhookZeitstempelAbgelaufen(request.headers.get('X-Shopify-Triggered-At'))) {
