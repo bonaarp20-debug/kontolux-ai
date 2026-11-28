@@ -253,7 +253,8 @@ test('N-B6-2 Dublette mit abweichendem pruefen, zeit_utc, art_roh oder saldo_cen
     assert.deepEqual(p.zeilen_plan.map((x) => x.pruefen), ['ZEILE_MEHRDEUTIG', 'ZEILE_MEHRDEUTIG'], JSON.stringify(w));
     assert.equal(p.belege.length, 0);
   }
-  const gleich = await planBilden(eingabe([basis, { ...basis }], { kontext: { deckung: { [basis.z]: GEDECKT() } } }));
+  // Version 4: summen_app über die entdoppelten Zeilen (Abschnitt 2, 12 Nr. 23)
+  const gleich = await planBilden(eingabe([basis, { ...basis }], { summen_app: summenApp([basis]), kontext: { deckung: { [basis.z]: GEDECKT() } } }));
   assert.equal(gleich.zeilen.dubletten, 1);
 });
 

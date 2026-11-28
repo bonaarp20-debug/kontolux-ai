@@ -115,22 +115,20 @@ test('Teilerstattung: Korrekturbeleg über 50,00 (|brutto|), Gebühr 3,65 separa
   assert.equal(k.buchbar, false); assert.equal(k.grund_offen, 'BESTAETIGUNG_FEHLT');
 });
 
-test('Erstattung mit Gebührenanteil (PayPal-Entgelt zurück +0,50 auf -20,00): Korrekturbeleg 20,00 brutto, Rückgabebeleg -0,50 nur wenn der Kern die negative Position kann', async () => {
+test('Erstattung mit Gebührenanteil (PayPal-Entgelt zurück +0,50 auf -20,00): ganze Zeile unter Prüfen (GEBUEHR_RUECKGABE), kein Rückgabebeleg, auch nicht mit dem alten Schalter (Version 4)', async () => {
   const e = zeile({ ref: 'TXN_TEST_PP1', art: 'erstattung', art_roh: 't1107', brutto: -2000, gebuehr: 50, bezug_ref: 'CAP_TEST_PP1', objekt_ref: 'TXN_TEST_PP1', saldo_wirkung: 'debit' }, 'paypal');
   assert.equal(e.netto_cent, -1950);
-  const roh = (moeglich) => eingabe([e], { plattform: 'paypal', kontext: { deckung: { [e.z]: NICHT_GEDECKT } }, einstellungen: { gebuehr_steuerart: 'STEUERFREI_LAUT_ANBIETER', gebuehr_rueckgabe_moeglich: moeglich },
-    bestaetigungen: { gebuehr_steuerart: { wert: 'STEUERFREI_LAUT_ANBIETER', hinweis_version: '2026-11-1', gebuehr_summe_cent: 0, ...(moeglich ? { gebuehr_rueckgabe_summe_cent: 50 } : {}) }, erstattung_tag: true } });
-  const nein = await planBilden(roh(false));
-  const z0 = nein.zeilen_plan[0];
-  assert.deepEqual([z0.klasse, z0.pruefen, z0.s], ['pruefen', 'GEBUEHR_RUECKGABE', 'p'], 'Q28 offen: ganze Zeile unter Prüfen, keine Teilbuchung');
-  assert.equal(nein.belege.length, 0);
-  const ja = await planBilden(roh(true));
-  assert.equal(ja.ok, true, JSON.stringify(ja.fehler));
-  const rueck = ja.belege.find((b) => b.gebuehr_art === 'rueckgabe');
-  assert.equal(rueck.summe_cent, -50);
-  assert.equal(ja.belege.find((b) => b.bericht_art === 'korrektur').summe_cent, 2000);
-  assert.equal(ja.tagesbewegung.ausgaben_cent, 1950, 'von Hand: 2000 (Erstattung) + (-50) (Gebührenrückgabe)');
-  assert.equal(rueck.steuerschluessel, 'gebuehr/STEUERFREI_LAUT_ANBIETER/rueckgabe/-');
+  // Version 4 (Abschnitt 12 Nr. 18, 7.8): der Schalter gebuehr_rueckgabe_moeglich und gebuehr_rueckgabe_summe_cent sind entfernt; auch ein noch gesetzter Schalter ändert nichts (Q28 = nein)
+  const roh = (schalter) => eingabe([e], { plattform: 'paypal', kontext: { deckung: { [e.z]: NICHT_GEDECKT } }, einstellungen: { gebuehr_steuerart: 'STEUERFREI_LAUT_ANBIETER', ...(schalter ? { gebuehr_rueckgabe_moeglich: true } : {}) },
+    bestaetigungen: { gebuehr_steuerart: { wert: 'STEUERFREI_LAUT_ANBIETER', hinweis_version: '2026-11-1', gebuehr_summe_cent: 0 }, erstattung_tag: true } });
+  for (const schalter of [false, true]) {
+    const p = await planBilden(roh(schalter));
+    assert.equal(p.ok, true, JSON.stringify(p.fehler));
+    const z0 = p.zeilen_plan[0];
+    assert.deepEqual([z0.klasse, z0.pruefen, z0.s], ['pruefen', 'GEBUEHR_RUECKGABE', 'p'], 'Q28 = nein: ganze Zeile unter Prüfen, keine Teilbuchung');
+    assert.equal(p.belege.length, 0);
+    assert.equal(p.tagesbewegung.ausgaben_cent, 0);
+  }
 });
 
 // ── Fall 3: Fremdwährung "Prüfen" (v1) ──────────────────────────────────────────────────────────────────────────────────────────────

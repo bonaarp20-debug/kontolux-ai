@@ -2,7 +2,7 @@
 // ERFUNDENE Daten. Regeln wirken NUR bei ART_UNBEKANNT (AS H3); jede andere Kennung bleibt fest.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { TAG, zeile, eingabe, belegIdOrakel, regelIdOrakel, BEST_RC, GEDECKT, NICHT_GEDECKT, planBilden } from './integr-s3-plan-helfer.mjs';
+import { TAG, zeile, eingabe, summenApp, belegIdOrakel, regelIdOrakel, BEST_RC, GEDECKT, NICHT_GEDECKT, planBilden } from './integr-s3-plan-helfer.mjs';
 
 const ANGELEGT = '2026-11-01T10:00:00Z';
 function regelFuer(z, ziel, o = {}) {
@@ -58,8 +58,10 @@ test('Profilversion +1 macht jede Regel unwirksam (andere regel_id, auch eine hi
   assert.deepEqual(p2.regeln_angewandt, []);
 });
 
-test('Regeln ändern nie einen festen Code: STATUS_UNBEKANNT, WIEDERGUTSCHRIFT, SUMMENPROBE_ZEILE bleiben trotz passender Regel', async () => {
-  for (const code of ['STATUS_UNBEKANNT', 'STATUS_FEHLT', 'ZEITZONE_UNBEKANNT', 'SUMMENPROBE_ZEILE', 'SALDO_ABWEICHUNG', 'WAEHRUNG_STELLEN', 'GEBUEHR_MIT_STEUER']) {
+// Version 4 (Abschnitt 2, 2a): In der Anfrage sind nur die sieben Parser-Codes zulässig; ZEITZONE_UNBEKANNT, SUMMENPROBE_ZEILE und GEBUEHR_MIT_STEUER setzt der Plan nicht aus der Anfrage
+// (die beiden ersten sind App-Codes, der dritte kommt aus steuer_einbehalt_cent, siehe integr-s3-plan-v4.test.mjs). Die Schleife nennt deshalb die zulässigen festen Parser-Codes.
+test('Regeln ändern nie einen festen Code: STATUS_UNBEKANNT, STATUS_FEHLT, SALDO_ABWEICHUNG, WAEHRUNG_STELLEN, OBJEKT_REF_FEHLT, ZEILE_MEHRDEUTIG bleiben trotz passender Regel', async () => {
+  for (const code of ['STATUS_UNBEKANNT', 'STATUS_FEHLT', 'SALDO_ABWEICHUNG', 'WAEHRUNG_STELLEN', 'OBJEKT_REF_FEHLT', 'ZEILE_MEHRDEUTIG']) {
     const u = unbekannt('txn_TEST_R005', { pruefen: code });
     const [id, regel] = regelFuer(u, 'gebuehr');
     const p = await planBilden(eingabe([u], { kontext: { regeln: { [id]: regel } }, bestaetigungen: BEST_RC(300) }));
@@ -243,9 +245,9 @@ test('Ergebnis von korrekturBauen (Grund) macht die Zeile zu KORREKTUR_<GRUND> u
   assert.equal(p.belege.length, 0);
 });
 
-test('Gebühr mit einbehaltener Steuer (withheld_tax != 0): ganze Zeile GEBUEHR_MIT_STEUER unter Prüfen', async () => {
-  const v = zeile({ ref: 'txn_TEST_WT1', brutto: 5950, gebuehr: -114, extra: { withheld_tax: '0.20' } });
-  const n = zeile({ ref: 'txn_TEST_WT2', brutto: 5950, gebuehr: -114, extra: { withheld_tax: '0.00' } });
+test('Gebühr mit einbehaltener Steuer (steuer_einbehalt_cent != 0, Version 4): ganze Zeile GEBUEHR_MIT_STEUER unter Prüfen', async () => {
+  const v = zeile({ ref: 'txn_TEST_WT1', brutto: 5950, gebuehr: -114, steuer_einbehalt_cent: 20 });
+  const n = zeile({ ref: 'txn_TEST_WT2', brutto: 5950, gebuehr: -114, steuer_einbehalt_cent: 0 });
   const p = await planBilden(eingabe([v, n], { kontext: { deckung: { [v.z]: GEDECKT(), [n.z]: GEDECKT() } }, bestaetigungen: BEST_RC(114) }));
   assert.equal(p.zeilen_plan.find((x) => x.z === v.z).pruefen, 'GEBUEHR_MIT_STEUER');
   assert.equal(p.zeilen_plan.find((x) => x.z === n.z).pruefen, null);
@@ -279,7 +281,8 @@ test('tage_ausnehmen: nur für festgeschriebene Tage zulässig; dann kein Fehler
 
 test('Doppelter Schlüssel: gleiche Beträge ergeben eine Zeile (Dublette), abweichende Beträge machen alle betroffenen Zeilen ZEILE_MEHRDEUTIG', async () => {
   const a = zeile({ ref: 'txn_TEST_DP1', brutto: 1000 });
-  const dublette = await planBilden(eingabe([a, { ...a }], { kontext: { deckung: { [a.z]: GEDECKT() } } }));
+  // Version 4: summen_app läuft über die gesendeten, entdoppelten Zeilen (Abschnitt 2, 12 Nr. 23), hier also über eine Zeile
+  const dublette = await planBilden(eingabe([a, { ...a }], { summen_app: summenApp([a]), kontext: { deckung: { [a.z]: GEDECKT() } } }));
   assert.deepEqual([dublette.zeilen.gesamt, dublette.zeilen.dubletten, dublette.zeilen_plan.length], [1, 1, 1]);
   const b = { ...a, brutto_cent: 900, netto_cent: 900 };
   assert.equal(b.z, a.z);

@@ -23,7 +23,7 @@ test('Hilfsfunktionen folgen dem Vertrag: zeilenSchluessel, importId, regelId st
 });
 
 test('Paket: kanonische JSONL (Schlüssel rekursiv sortiert, Zeilen aufsteigend nach z, LF-Ende), SHA-256 über die Bytes, Worker-Felder klasse/beleg_id/herkunft', async () => {
-  const a = zeile({ ref: 'txn_TEST_P1', brutto: 5950, gebuehr: -114, extra: { z_spalte: 'b', a_spalte: 'a' }, land: { quelle: 'karte', code: 'DE' }, artikel: 'TEST Kurs Einsteiger' });
+  const a = zeile({ ref: 'txn_TEST_P1', brutto: 5950, gebuehr: -114, zusatz: { statement_descriptor: 'b', card_brand: 'a' }, land: { quelle: 'karte', code: 'DE' }, artikel: 'TEST Kurs Einsteiger' });
   const b = zeile({ ref: 'txn_TEST_P2', brutto: 1000, gebuehr: -59 });
   const p = await planBilden(eingabe([b, a], { kontext: { deckung: { [a.z]: GEDECKT(), [b.z]: GEDECKT() } }, bestaetigungen: BEST_RC(173) }));
   assert.equal(p.ok, true, JSON.stringify(p.fehler));
@@ -56,7 +56,7 @@ test('Paket: kanonische JSONL (Schlüssel rekursiv sortiert, Zeilen aufsteigend 
 
 test('Teilung nach Bytes: kein Paket über der Grenze, Zeilen lückenlos verteilt, Paketnummern aufsteigend, paket_zaehler_start verschiebt die Nummer', async () => {
   const zs = [];
-  for (let i = 0; i < 40; i++) zs.push(zeile({ ref: `txn_TEST_B${String(i).padStart(3, '0')}`, brutto: 1000 + i, extra: { notiz_x: 'x'.repeat(60) } }));
+  for (let i = 0; i < 40; i++) zs.push(zeile({ ref: `txn_TEST_B${String(i).padStart(3, '0')}`, brutto: 1000 + i, zusatz: { statement_descriptor: 'x'.repeat(60) } }));
   const k = { deckung: Object.fromEntries(zs.map((z) => [z.z, GEDECKT()])), grenzen: { paket_bytes: 4000, paket_zeilen: 2000 } };
   const p = await planBilden(eingabe(zs, { kontext: k }));
   assert.equal(p.ok, true, JSON.stringify(p.fehler));
@@ -138,7 +138,7 @@ test('Eigenschaft: Summe der Pakete = Summe der Belege auf den Cent; Konsistenzp
     }
     for (const b of p1.belege) assert.equal(ausPaket[b.beleg_id], b.summe_cent, `seed ${seed}: ${b.bericht_art} ${b.steuerschluessel}`);
     assert.equal(Object.keys(ausPaket).length, p1.belege.length, `seed ${seed}: jeder gepackte Betrag gehört zu genau einem Beleg`);
-    // Tagesbewegung gegen das Orakel (Rückgaben gibt es hier nicht: gebuehr_rueckgabe_moeglich aus, und keine positiven Gebührenzeilen)
+    // Tagesbewegung gegen das Orakel (Rückgaben gibt es hier nicht, und keine positiven Gebührenzeilen)
     const o = orakelSummen(zs, dk, best);
     assert.deepEqual([p1.tagesbewegung.einnahmen_cent, p1.tagesbewegung.ausgaben_cent], [o.einnahmen, o.ausgaben], `seed ${seed}`);
     // Reihenfolge ändert nichts
@@ -293,12 +293,12 @@ test('Summenprobe: summen_app gegen Nachrechnung der Zeilen; Abweichung ergibt S
   assert.equal(extra.summenprobe.abweichung_cent, 100);
 });
 
-test('Datenschutz: Vorschau-Teile des Plans enthalten keine Personenangaben (artikel, rechnung_nr, extra), nur Pakete tragen die Zeilen', async () => {
-  const a = zeile({ ref: 'txn_TEST_D1', brutto: 5950, gebuehr: -114, artikel: 'ERFUNDEN Beispiel Kurs', rechnung_nr: 'RE-TEST-0001', extra: { notiz_x: 'wert@example.com' }, auszahlung_ref: 'po_TEST_D1' });
+test('Datenschutz: Vorschau-Teile des Plans enthalten keine Personenangaben (artikel, rechnung_nr, zusatz), nur Pakete tragen die Zeilen', async () => {
+  const a = zeile({ ref: 'txn_TEST_D1', brutto: 5950, gebuehr: -114, artikel: 'ERFUNDEN Beispiel Kurs', rechnung_nr: 'RE-TEST-0001', zusatz: { statement_descriptor: 'wert@example.com' }, auszahlung_ref: 'po_TEST_D1' });
   const p = await planBilden(eingabe([a], { kontext: { deckung: { [a.z]: NICHT_GEDECKT } }, bestaetigungen: { ...BEST_RC(114), einnahme_fehlt: true } }));
   const { pakete, ...rest } = p;
   const text = JSON.stringify(rest);
-  for (const verboten of ['ERFUNDEN Beispiel Kurs', 'RE-TEST-0001', 'wert@example.com', 'notiz_x']) assert.equal(text.includes(verboten), false, verboten);
+  for (const verboten of ['ERFUNDEN Beispiel Kurs', 'RE-TEST-0001', 'wert@example.com', 'statement_descriptor']) assert.equal(text.includes(verboten), false, verboten);
   assert.ok(JSON.stringify(pakete).includes('ERFUNDEN Beispiel Kurs'));
   for (const b of p.belege) assert.ok(!/@/.test(b.buchungstext) && ['Stripe', 'PayPal'].includes(b.name));
   const einn = p.belege.find((b) => b.bericht_art === 'einnahme');
@@ -333,18 +333,20 @@ test('deckungBenoetigt (Hilfe für den Endpunkt): nennt die Zeilen, die eine Dec
   assert.equal(kaputt.fehler[0].code, 'FORM');
 });
 
-test('Gebührenbestätigung: Summe zählt nur Gebühren > 0 neuer, nicht gedeckter Zeilen; Rückgaben getrennt, nur wenn vorhanden', async () => {
+test('Gebührenbestätigung: Summe zählt nur Gebühren > 0 neuer, nicht gedeckter Zeilen; Zeilen mit Gebührenrückgabe stehen unter Prüfen und zählen nicht (Version 4: kein Rückgabefeld)', async () => {
   const a = zeile({ ref: 'TXN_TEST_G1', art_roh: 't0006', brutto: 5000, gebuehr: -100, bezug_ref: 'CAP_TEST_G1' }, 'paypal');
   const b = zeile({ ref: 'TXN_TEST_G2', art: 'erstattung', art_roh: 't1107', brutto: -1000, gebuehr: 30, bezug_ref: 'CAP_TEST_G1', objekt_ref: 'TXN_TEST_G2' }, 'paypal');
   const k = { deckung: { [a.z]: GEDECKT(), [b.z]: GEDECKT() } };
   const st = (extra) => ({ gebuehr_steuerart: { wert: 'STEUERFREI_LAUT_ANBIETER', hinweis_version: '2026-11-1', ...extra } });
-  const einst = { gebuehr_steuerart: 'STEUERFREI_LAUT_ANBIETER', gebuehr_rueckgabe_moeglich: true };
-  const gut = await planBilden(eingabe([a, b], { plattform: 'paypal', kontext: k, einstellungen: einst, bestaetigungen: st({ gebuehr_summe_cent: 100, gebuehr_rueckgabe_summe_cent: 30 }) }));
+  const einst = { gebuehr_steuerart: 'STEUERFREI_LAUT_ANBIETER' };
+  const gut = await planBilden(eingabe([a, b], { plattform: 'paypal', kontext: k, einstellungen: einst, bestaetigungen: st({ gebuehr_summe_cent: 100 }) }));
   assert.equal(gut.ok, true, JSON.stringify(gut.fehler));
-  assert.deepEqual(gut.gebuehr_erwartet, { gebuehr_summe_cent: 100, gebuehr_rueckgabe_summe_cent: 30 });
-  assert.equal(gut.tagesbewegung.ausgaben_cent, 70, '100 Gebühr - 30 Rückgabe');
-  const ohneRueck = await planBilden(eingabe([a, b], { plattform: 'paypal', kontext: k, einstellungen: einst, bestaetigungen: st({ gebuehr_summe_cent: 100 }) }));
-  assert.equal(ohneRueck.fehler[0].code, 'SUMME_ABWEICHUNG', 'Rückgabesumme fehlt in der Bestätigung');
+  assert.equal(gut.gebuehr_erwartet.summe_cent, 100, 'Vertrag 7.2: gebuehr_erwartet.summe_cent');
+  assert.equal('gebuehr_rueckgabe_summe_cent' in gut.gebuehr_erwartet, false);
+  assert.equal(gut.tagesbewegung.ausgaben_cent, 100, 'nur die Gebühr der Zahlung; die Rückgabe-Zeile b ist ganz unter Prüfen');
+  assert.equal(gut.zeilen_plan.find((x) => x.z === b.z).pruefen, 'GEBUEHR_RUECKGABE');
+  const zuviel = await planBilden(eingabe([a, b], { plattform: 'paypal', kontext: k, einstellungen: einst, bestaetigungen: st({ gebuehr_summe_cent: 70 }) }));
+  assert.equal(zuviel.fehler[0].code, 'SUMME_ABWEICHUNG', 'die Rückgabe wird nicht gegengerechnet');
   const ungueltig = await planBilden(eingabe([a, b], { plattform: 'paypal', kontext: k, bestaetigungen: { gebuehr_steuerart: { wert: 'IRGENDWAS', gebuehr_summe_cent: 100 } } }));
   assert.deepEqual([ungueltig.fehler[0].code, ungueltig.fehler[0].feld], ['FORM', 'bestaetigungen.gebuehr_steuerart']);
 });

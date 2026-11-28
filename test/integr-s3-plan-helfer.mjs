@@ -1,6 +1,6 @@
 // Stufe 3, B6: Hilfsbausteine für die Tests des Plan-Moduls (regel/plattformbericht-plan.js). Kein Test, nur Werkzeug.
 // ALLES ERFUNDEN: Kennungen tragen TEST, E-Mails nur @example.com. Das Orakel für Zeilenschlüssel, Regel-ID, Import-ID und Beleg-ID ist hier
-// UNABHÄNGIG vom Modul nach dem Datenvertrag v2 (docs/plattformbericht-vertrag.md, Abschnitte 2, 5, 8, 10) mit node:crypto nachgebaut.
+// UNABHÄNGIG vom Modul nach dem Datenvertrag v4 (docs/plattformbericht-vertrag.md, Abschnitte 2, 5, 8, 10) mit node:crypto nachgebaut.
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
@@ -38,7 +38,7 @@ export function zeile(o, plattform = 'stripe') {
     profil_id: plattform === 'stripe' ? 'stripe_payout_itemized' : 'paypal_aktivitaet',
     profil_version: 1,
   };
-  for (const k of ['bezug_ref', 'auszahlung_ref', 'objekt_ref', 'saldo_wirkung', 'fremd', 'land', 'artikel', 'rechnung_nr', 'pruefen', 'extra', 'saldo_cent']) if (o[k] !== undefined) z[k] = o[k];
+  for (const k of ['bezug_ref', 'auszahlung_ref', 'objekt_ref', 'saldo_wirkung', 'fremd', 'land', 'artikel', 'rechnung_nr', 'pruefen', 'zusatz', 'steuer_einbehalt_cent', 'saldo_cent']) if (o[k] !== undefined) z[k] = o[k];
   return z;
 }
 
@@ -52,6 +52,7 @@ export function summenApp(zeilen) {
   return m;
 }
 
+// Version 4: 'extra' gibt es nicht mehr (zusatz, steuer_einbehalt_cent); rc_eingang (Kern-Option des Kontos) ist für RC_13B_EU Pflicht (Abschnitt 8), der Rückgabe-Schalter ist entfernt (Abschnitt 12 Nr. 18)
 export const BEST_RC = (summe, extra = {}) => ({ gebuehr_steuerart: { wert: 'RC_13B_EU', hinweis_version: '2026-11-1', gebuehr_summe_cent: summe, ...extra } });
 
 // Eingabe für planBilden. kontext.einstellungen.gebuehr_steuerart = Wert in profil/settings (muss zur Bestätigung passen).
@@ -74,7 +75,7 @@ export function eingabe(zeilen, o = {}) {
       festschreibung: { festgeschrieben: false },
       korrektur: {},
       ...(o.kontext || {}),
-      einstellungen: { gebuehr_steuerart: 'RC_13B_EU', ku_13b_hinweis_bestaetigt_am: null, ku_13b_goldentest_gruen: true, gebuehr_rueckgabe_moeglich: false, ...(o.einstellungen || {}) },
+      einstellungen: { gebuehr_steuerart: 'RC_13B_EU', ku_13b_hinweis_bestaetigt_am: null, ku_13b_goldentest_gruen: true, rc_eingang: true, ...(o.einstellungen || {}) },
     },
   };
 }

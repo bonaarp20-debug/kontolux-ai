@@ -13,7 +13,7 @@ const quelle = readFileSync(join(wurzel, 'regel', 'plattformbericht-plan.js'), '
 const dir = mkdtempSync(join(tmpdir(), 's3plan-mut-'));
 cpSync(join(wurzel, 'regel'), join(dir, 'regel'), { recursive: true });
 cpSync(join(wurzel, 'steuerkern'), join(dir, 'steuerkern'), { recursive: true });
-const TESTS = ['gold', 'regeln', 'pakete', 'korrektur'].map((n) => join(wurzel, 'test', `integr-s3-plan-${n}.test.mjs`));
+const TESTS = ['gold', 'regeln', 'pakete', 'korrektur', 'v4'].map((n) => join(wurzel, 'test', `integr-s3-plan-${n}.test.mjs`));
 
 function laufMit(name, text) {
   const pfad = join(dir, 'regel', `plattformbericht-plan.${name}.js`);
