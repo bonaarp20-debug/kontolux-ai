@@ -12,8 +12,10 @@
 // behandelt, ruft berichtBelegPruefen und fragt NIE allein quelle, gesperrt_durch oder die ID.
 
 import { istObjekt } from './gemeinsam.js';
+import { stornoBelegId } from './plattformbericht-plan.js';
 
 export const BERICHT_BELEG_PRAEFIX = 'beleg_pb_';
+export const STORNO_BELEG_PRAEFIX = 'beleg_pbs_'; // Storno-Gegenbelege der Aktion zurueckziehen (Vertrag 7.7)
 export const KASSEN_ID_PRAEFIX = 'kasse_';
 export const BERICHT_SPERRE = 'plattformbericht';
 
@@ -31,6 +33,24 @@ export async function berichtBelegPruefen({ id, daten, protokollBelegIds, sigPru
   if (!Array.isArray(protokollBelegIds) || !protokollBelegIds.includes(id)) return { echt: false, grund: 'NICHT_IM_PROTOKOLL' };
   if (!belegIstServerGesperrt(daten) || !Array.isArray(daten.gesperrt_durch) || !daten.gesperrt_durch.includes(BERICHT_SPERRE)) return { echt: false, grund: 'NICHT_GESPERRT' };
   if (typeof daten.bericht_sig !== 'string' || !daten.bericht_sig) return { echt: false, grund: 'KEINE_SIGNATUR' };
+  if (typeof sigPruefen !== 'function') return { echt: false, grund: 'SIG_PRUEFUNG_FEHLT' };
+  let ok = false;
+  try { ok = (await sigPruefen({ id, daten })) === true; } catch { ok = false; }
+  return ok ? { echt: true, grund: null } : { echt: false, grund: 'SIG_UNGUELTIG' };
+}
+
+// Storno-Gegenbeleg (Vertrag 7.7, Gegenlesung BD-M1): eigene Prüfung nach dem Muster von berichtBelegPruefen. Verlangt der Reihe nach: Präfix beleg_pbs_, die aus uid und storno_von
+// abgeleitete ID (stornoBelegId), storno_von steht im Protokoll (Beleg-IDs des Imports), gesperrt === true mit 'plattformbericht', bericht_sig vorhanden und bericht.storno_von gleich
+// storno_von, sigPruefen liefert true. Ohne uid keine Ableitung der ID: nie echt. fail-closed wie berichtBelegPruefen.
+export async function stornoBelegPruefen({ id, daten, uid, protokollBelegIds, sigPruefen }) {
+  if (!istObjekt(daten)) return { echt: false, grund: 'KEIN_BELEG' };
+  if (typeof id !== 'string' || !id.startsWith(STORNO_BELEG_PRAEFIX)) return { echt: false, grund: 'ID_PRAEFIX' };
+  if (typeof daten.storno_von !== 'string' || !daten.storno_von) return { echt: false, grund: 'STORNO_VON_FEHLT' };
+  if (typeof uid !== 'string' || !uid || (await stornoBelegId({ uid, beleg_id: daten.storno_von })) !== id) return { echt: false, grund: 'ID_ABWEICHT' };
+  if (!Array.isArray(protokollBelegIds) || !protokollBelegIds.includes(daten.storno_von)) return { echt: false, grund: 'NICHT_IM_PROTOKOLL' };
+  if (!belegIstServerGesperrt(daten) || !Array.isArray(daten.gesperrt_durch) || !daten.gesperrt_durch.includes(BERICHT_SPERRE)) return { echt: false, grund: 'NICHT_GESPERRT' };
+  if (typeof daten.bericht_sig !== 'string' || !daten.bericht_sig) return { echt: false, grund: 'KEINE_SIGNATUR' };
+  if (!istObjekt(daten.bericht) || daten.bericht.storno_von !== daten.storno_von) return { echt: false, grund: 'STORNO_VON_ABWEICHT' };
   if (typeof sigPruefen !== 'function') return { echt: false, grund: 'SIG_PRUEFUNG_FEHLT' };
   let ok = false;
   try { ok = (await sigPruefen({ id, daten })) === true; } catch { ok = false; }

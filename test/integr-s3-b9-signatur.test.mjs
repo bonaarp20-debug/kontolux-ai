@@ -68,7 +68,7 @@ test('Beleg: jede Änderung an bericht, beleg_id, uid oder Signatur macht sie un
   assert.equal(await ok(UID, BID, { ...BERICHT, z: 'a'.repeat(32) }, sig), false);
   assert.equal(await ok('TESTUID0002', BID, BERICHT, sig), false);
   assert.equal(await ok(UID, `beleg_pb_${sha('beleg2').slice(0, 32)}`, BERICHT, sig), false);
-  for (const s of [undefined, '', 'v1.', 'v1.abc', sig.replace('v1.', 'v9.'), sig.slice(0, -1) + (sig.endsWith('A') ? 'B' : 'A'), 42, null]) assert.equal(await ok(UID, BID, BERICHT, s), false, String(s));
+  for (const s of [undefined, '', 'v1.', 'v1.abc', sig.replace('v1.', 'v9.'), sig.slice(0, 4) + (sig[4] === 'A' ? 'B' : 'A') + sig.slice(5), 42, null]) assert.equal(await ok(UID, BID, BERICHT, s), false, String(s));
   assert.equal(await belegSigPruefen({}, UID, { id: BID, daten: { bericht: BERICHT, bericht_sig: sig } }), false, 'ohne Schlüssel');
   assert.equal(await belegSigPruefen(ENV, UID, { id: BID, daten: { bericht_sig: sig } }), false, 'ohne bericht');
 });
