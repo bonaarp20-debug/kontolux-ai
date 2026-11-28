@@ -28,7 +28,7 @@ import { erzeugeSchicht, kodiereFelder, dekodiereFelder, schreibe } from './fire
 import { legacyHash, steuerGueltig } from './drift.js';
 import {
   istObjekt, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, listeAlle, kernOptionenFuerKontoLaden,
-  FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG_SPERRE, FEATURES_AGB_ERSTATTUNG,
+  FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG_SPERRE, FEATURE_FREMDWAEHRUNG, FEATURES_AGB_ERSTATTUNG,
 } from './gemeinsam.js';
 import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
 
@@ -98,7 +98,8 @@ export function fremdwaehrungSperren(belegData) {
 // Sperren der Sammelklärung aus config/features: { fremdwaehrung, erstattung } oder null, wenn beides aus ist (dann bleibt alles wie heute).
 export function klaerungSperren(config, uid) {
   const c = configFuerKonto(config, uid);
-  const f = featureAktiv(c, FEATURE_FREMDWAEHRUNG_SPERRE) === true;
+  // Stufe 2b-II (W6): auch mit dem Schalter fremdwaehrung gilt die Sperre (vorläufige Belege tragen den Fremdbetrag in den Altfeldern und dürfen nie als Euro geklärt werden)
+  const f = featureAktiv(c, FEATURE_FREMDWAEHRUNG_SPERRE) === true || featureAktiv(c, FEATURE_FREMDWAEHRUNG) === true;
   const e = featureAktiv(c, FEATURE_ERSTATTUNG_KORREKTUR) === true;
   return f || e ? { fremdwaehrung: f, erstattung: e } : null;
 }
@@ -106,7 +107,7 @@ export function klaerungSperren(config, uid) {
 // würde als Euro in Umsatzsteuer oder Vorsteuer laufen). erstattung: von diesem Weg markierte Erstattung ohne Korrekturbeleg (nur über den Zuordnungsdialog, S5).
 export function klaerungSperrCode(d, sperren) {
   if (!istObjekt(sperren) || !istObjekt(d)) return null;
-  if (sperren.fremdwaehrung && PLATTFORM_QUELLEN.includes(d.quelle) && istFremdwaehrungstext(d.buchungstext)) return 'fremdwaehrung';
+  if (sperren.fremdwaehrung && PLATTFORM_QUELLEN.includes(d.quelle) && (istFremdwaehrungstext(d.buchungstext) || (istObjekt(d.fremd) && typeof d.fremd.status === 'string' && d.fremd.status !== 'endgueltig'))) return 'fremdwaehrung'; // Stufe 2b-II: auch über fremd.status
   if (sperren.erstattung && d.erstattung === true && !istObjekt(d.steuer)) return 'erstattung';
   return null;
 }

@@ -80,3 +80,55 @@ test('W6 Kern-Version der Kopie: -28, Manifest und VERSION stimmen', () => {
   const m = JSON.parse(readFileSync(new URL('../steuerkern/MANIFEST.json', import.meta.url), 'utf8'));
   assert.equal(m.kern_version ?? m.version, '2026.11.28-28');
 });
+
+// ── W6: Sammelklärung und Festschreibung ─────────────────────────────────────────────────────────────────
+import { klaerungSperren, klaerungSperrCode } from '../regel/erstattung-korrektur.js';
+import { regelFestschreibung } from '../regel/festschreibung.js';
+import { snapshotFuer } from '../regel/festschreibung-kern.js';
+import { fakeFirestore } from './regel-fake-firestore.mjs';
+
+test('W6 Sammelklärung: mit Schalter fremdwaehrung klärt sie auch Belege nicht, deren fremd noch nicht endgültig ist (auch ohne Hinweistext und ohne fremdwaehrung_sperre); endgültige Belege klärt sie wie Euro-Belege', () => {
+  const s = klaerungSperren(cfg({ fremdwaehrung: 'an' }), 'u1');
+  assert.deepEqual(s, { fremdwaehrung: true, erstattung: false });
+  const d = (status) => ({ quelle: 'stripe_webhook', typ: 'rechnung_ausgehend', buchungstext: 'pi_1', fremd: { version: 1, waehrung: 'USD', status } });
+  assert.equal(klaerungSperrCode(d('vorlaeufig_kurs_fehlt'), s), 'fremdwaehrung');
+  assert.equal(klaerungSperrCode(d('mischsatz'), s), 'fremdwaehrung');
+  assert.equal(klaerungSperrCode(d('endgueltig'), s), null);
+  assert.equal(klaerungSperrCode({ ...d('endgueltig'), buchungstext: 'Fremdwährung: 1,00 USD, nicht in Euro umgerechnet' }, s), 'fremdwaehrung', 'Hinweistext zählt weiter');
+  assert.equal(klaerungSperren(cfg({}), 'u1'), null, 'beide Schalter aus: alles wie heute');
+  assert.equal(klaerungSperrCode(d('vorlaeufig_kurs_fehlt'), null), null);
+  assert.equal(klaerungSperrCode(d('vorlaeufig_kurs_fehlt'), { fremdwaehrung: false, erstattung: true }), null, 'ohne die Fremdwährungs-Sperre kein Code');
+});
+
+test('W6 Festschreibung: vorläufige Belege (Kurs fehlt) zählen als unvollständig und werden mit ihrer Zahl genannt (Antwort und Protokoll); sie sperren die Festschreibung nicht, wenn der Nutzer bestätigt', async () => {
+  const UID = 'nutzerFW0000000000000001';
+  const PROFIL = { version: 2, gewinnermittlung: 'euer', bestaetigt_am: '2026-11-01T10:00:00.000Z', status_verlauf: [{ gueltig_ab: '2026-01-01', status: 'regel', grund: 'beginn' }],
+    versteuerung_verlauf: [{ gueltig_ab: '2026-01-01', art: 'soll' }], voranmeldung_verlauf: [{ gueltig_ab: '2026-01-01', zeitraum: 'quartal', dauerfrist: false, quelle: 'elster_bestaetigt' }] };
+  const euro = { typ: 'rechnung_ausgehend', betrag: 119, betrag_netto: 100, mwst_satz: '19', datum: '2026-08-10', bezahlt: true, bezahlt_am: '2026-08-20', absender: 'Kunde', rechnungsnr: 'R1', quelle: 'stripe_webhook', createdAt: '2026-08-20T09:00:00.000Z' };
+  const usd = { ...euro, betrag: 59.5, betrag_netto: 59.5, mwst_satz: 'keine', rechnungsnr: 'R2', ust_unklar: true, buchungstext: 'Fremdwährung: 59,50 USD, nicht in Euro umgerechnet, bitte prüfen.', fremd: { version: 1, waehrung: 'USD', betrag_cent: 5950, art: 'brutto', satz_bp: 1900, kurs: null, kurs_quelle: 'bmf_monat', status: 'vorlaeufig_kurs_fehlt' } };
+  const fs = fakeFirestore();
+  fs.setze('config/features', { kern_max: 'an', features: { festschreibung: 'an' } });
+  fs.setze(`users/${UID}/steuerprofil/aktuell`, PROFIL);
+  fs.setze(`users/${UID}/dokumente/d1`, euro);
+  fs.setze(`users/${UID}/dokumente/d2`, usd);
+  const zeilen = () => fs.pfade(`users/${UID}/dokumente/`).filter((x) => x.split('/').length === 4).map((x) => ({ id: x.split('/').pop(), daten: fs.lies(x) }));
+  const kernOpt = kernOptionenFuer(cfg({ festschreibung: 'an' }));
+  const snap = snapshotFuer(zeilen(), PROFIL, 'ust-2026-Q3', { optionen: kernOpt });
+  const deps = { fetchFn: fs.fetchFn, adminToken: async () => 't', heute: () => '2026-11-14', jetzt: () => '2026-11-14T10:00:00.000Z' };
+  const rufe = async (body) => { const r = await regelFestschreibung({ userId: UID, anfrage_id: `fw-${Math.random().toString(36).slice(2, 12)}`, ...body }, {}, {}, deps); return { status: r.status, json: await r.json() }; };
+  const ohneBestaetigung = await rufe({ aktion: 'festschreiben', periode_id: 'ust-2026-Q3', snapshot: { zeilen: snap.zeilen, ausgeschlossen_anzahl: snap.ausgeschlossen_anzahl } });
+  assert.equal(ohneBestaetigung.status, 400);
+  assert.equal(ohneBestaetigung.json.fehler[0].code, 'UNVOLLSTAENDIG_NICHT_BESTAETIGT');
+  assert.equal(ohneBestaetigung.json.vorlaeufige_kurs_belege, 1);
+  const mit = await rufe({ aktion: 'festschreiben', periode_id: 'ust-2026-Q3', unvollstaendig_bestaetigt: true, snapshot: { zeilen: snap.zeilen, ausgeschlossen_anzahl: snap.ausgeschlossen_anzahl } });
+  assert.equal(mit.status, 200, JSON.stringify(mit.json));
+  const audit = fs.pfade(`users/${UID}/audit_v2/e`).map((p) => fs.lies(p)).find((x) => x.aktion === 'festschreibung_start');
+  assert.equal(audit.details.vorlaeufige_kurs_belege, 1);
+  // ohne vorläufige Belege: Antwort und Protokoll wie vorher (kein neues Feld)
+  fs.setze(`users/${UID}/dokumente/d2`, { ...euro, rechnungsnr: 'R3', datum: '2026-05-10', bezahlt_am: '2026-05-20', createdAt: '2026-05-20T09:00:00.000Z' });
+  const snap2 = snapshotFuer(zeilen(), PROFIL, 'ust-2026-Q2', { optionen: kernOpt });
+  const ok = await rufe({ aktion: 'festschreiben', periode_id: 'ust-2026-Q2', snapshot: { zeilen: snap2.zeilen, ausgeschlossen_anzahl: snap2.ausgeschlossen_anzahl } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  const a2 = fs.pfade(`users/${UID}/audit_v2/e`).map((p) => fs.lies(p)).filter((x) => x.aktion === 'festschreibung_start').pop();
+  assert.equal(a2.details.vorlaeufige_kurs_belege, undefined);
+});

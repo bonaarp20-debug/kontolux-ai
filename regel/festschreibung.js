@@ -382,8 +382,11 @@ export async function regelFestschreibung(body, env, cors = {}, deps = {}) {
       const vergleich = vergleicheSnapshot(snap, snapshot);
       if (!vergleich.gleich) return fehlerAntwort(409, 'ABWEICHUNG', cors, { abweichungen: vergleich.abweichungen, kern_version: snap.kern_version });
       // Konzept 3.6 Schritt 2: mit ausgeschlossenen/unbekannten Belegen nur nach ausdrücklicher Bestätigung (die Zahl rechnet der Server)
-      if (snap.ausgeschlossen_anzahl > 0 && body.unvollstaendig_bestaetigt !== true) return fehlerAntwort(400, 'UNVOLLSTAENDIG_NICHT_BESTAETIGT', cors, { ausgeschlossen_anzahl: snap.ausgeschlossen_anzahl });
+      // Stufe 2b-II (W6): Belege in Fremdwährung ohne Kurs (fremd.status vorlaeufig_kurs_fehlt) im Zeitraum: Zwischenstand, sie zählen nirgends (ausgeschlossen). Die Zahl wird genannt (kein neues
+      // Feld, wenn es keine gibt); gesperrt wird dadurch nichts, nur die Bestätigung "unvollständig" (oben) gilt wie bei jedem unklaren Beleg.
       const nachId = new Map(zeilen.map((z) => [z.id, z]));
+      const vorlaeufigKurs = snap.beleg_ids.filter((id) => { const f = nachId.get(id)?.daten?.fremd; return f && typeof f === 'object' && f.status === 'vorlaeufig_kurs_fehlt'; }).length;
+      if (snap.ausgeschlossen_anzahl > 0 && body.unvollstaendig_bestaetigt !== true) return fehlerAntwort(400, 'UNVOLLSTAENDIG_NICHT_BESTAETIGT', cors, { ausgeschlossen_anzahl: snap.ausgeschlossen_anzahl, ...(vorlaeufigKurs ? { vorlaeufige_kurs_belege: vorlaeufigKurs } : {}) });
       const offen = snap.beleg_ids.filter((id) => !sperrtSchon(nachId.get(id)?.daten, periodeId)).map((id) => offenEintrag(id, nachId.get(id)?.updateTime));
       const neu = {
         art: periode.art, periode: periode.periode, status: 'sperre_laeuft', festgeschrieben_am: zeit, von: 'nutzer', quelle: 'nutzer',
@@ -398,7 +401,7 @@ export async function regelFestschreibung(body, env, cors = {}, deps = {}) {
       neu.audit_seq = naechsteSeq(kopfDok);
       const audit = await auditSchreibvorgaenge(uid, kopfDok, {
         aktion: 'festschreibung_start', ziel: periodeId, vorher: alt, nachher: neu, zeit,
-        details: { status: 'sperre_laeuft', belege: neu.belege_anzahl, zeilen: snap.zeilen.length, ausgeschlossen: snap.ausgeschlossen_anzahl, gelesen: gelesen.gelesen, gerechnet: snap.gerechnet },
+        details: { status: 'sperre_laeuft', belege: neu.belege_anzahl, zeilen: snap.zeilen.length, ausgeschlossen: snap.ausgeschlossen_anzahl, gelesen: gelesen.gelesen, gerechnet: snap.gerechnet, ...(vorlaeufigKurs ? { vorlaeufige_kurs_belege: vorlaeufigKurs } : {}) },
       });
       const r = await fs.commit([schreibe.setzen(pfad, neu, vorbedingungAus(festDok)), ...audit.writes, ...lesestandLoeschen(uid, periodeId, body.aktion, gelesen)]);
       const s = await sperrBloecke(fs, uid, periodeId, { pfad, daten: neu, updateTime: r.updateTimes[0] }, { daten: { seq: audit.seq, hash: audit.hash }, updateTime: r.updateTimes[1] }, zeit);
