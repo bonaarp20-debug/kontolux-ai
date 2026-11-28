@@ -28,7 +28,7 @@ import { erzeugeSchicht, kodiereFelder, dekodiereFelder } from './firestore.js';
 import { legacyHash, steuerGueltig } from './drift.js';
 import {
   istObjekt, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, listeAlle,
-  FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG_SPERRE,
+  FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG_SPERRE, FEATURES_AGB_ERSTATTUNG,
 } from './gemeinsam.js';
 import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
 
@@ -61,7 +61,7 @@ export async function featureAnFuerKonto({ token, fetchFn, uid, name, mitAgb = f
     return (await agbZustimmungAb(uid, AGB_FASSUNG_RELEASE_B, { token, fetchFn })) === true;
   } catch { return false; }
 }
-export const erstattungKorrekturAn = (a) => featureAnFuerKonto({ ...a, name: FEATURE_ERSTATTUNG_KORREKTUR, mitAgb: true });
+export const erstattungKorrekturAn = (a) => featureAnFuerKonto({ ...a, name: FEATURE_ERSTATTUNG_KORREKTUR, mitAgb: FEATURES_AGB_ERSTATTUNG.includes(FEATURE_ERSTATTUNG_KORREKTUR) });
 export const fremdwaehrungSperreAn = (a) => featureAnFuerKonto({ ...a, name: FEATURE_FREMDWAEHRUNG_SPERRE, mitAgb: false });
 
 // ---------------------------------------------------------------------------------------------

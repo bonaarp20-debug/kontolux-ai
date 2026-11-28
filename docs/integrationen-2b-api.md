@@ -1,0 +1,102 @@
+# Worker-API Stufe 2b-I: Erstattungen als Korrekturbeleg, Sperre Fremdwährung (für den App-Bauer, 28.11.2026)
+
+Alles hier ist im Worker fertig und hinter zwei Schaltern in `config/features` (fehlt oder nicht lesbar = aus). Es gibt **keine neue Route**; neu sind Felder an Belegen unter `users/{uid}/dokumente/{id}`, Antwort-Codes der Sammelklärung und zwei Schalter. Bericht: `docs/stufe2b1-worker-bericht.md`.
+
+## 1. Schalter
+
+| Name | Wirkung | AGB | Kern |
+|---|---|---|---|
+| `erstattung_korrektur` | Plattform-Erstattungen werden (mit sicherem Original) Korrekturbeleg v2, sonst markiert; DATEV bucht sie mit dem Satz aus dem Beleg; Sammelklärung lehnt markierte Erstattungen ab (Code `erstattung`) | ja: nur mit Zustimmung ab Fassung `2026-11-15-1` (`AGB_FASSUNG_RELEASE_B`, Nachweis `users/{uid}/agb_zustimmung`) | ja: `kern_max 'aus'` schaltet ihn aus |
+| `fremdwaehrung_sperre` | Plattform-Einnahmen in Fremdwährung sind offen (`ust_unklar`), auch beim Kleinunternehmer; Sammelklärung lehnt Belege mit Fremdwährungshinweis ab (Code `fremdwaehrung`) | nein | nein |
+
+Für die App (`regel/loader.js`):
+- Beide Namen in `FEATURES` aufnehmen (`bereitschaft: true` für `erstattung_korrektur`, `false` genügt für `fremdwaehrung_sperre`) und in `STANDARD_AUS` setzen. In der App gilt ein fehlender Name sonst als an, im Worker als aus. Das Drehbuch setzt beide Namen vor dem App-Deploy ausdrücklich auf `aus`.
+- `erstattung_korrektur` in die AGB-Bindung der App aufnehmen (Mindestfassung wie Release B). Der Worker führt den Namen nicht in `FEATURES_AGB_RELEASE_B` (`regel/gemeinsam.js`), damit der Paritätstest dieser Liste gegen den Lader nicht bricht. Der Worker hat dafür `FEATURES_AGB_ERSTATTUNG`. Soll die App-Liste und die Worker-Liste gleich bleiben, den Namen dort in beide Listen setzen und den Paritätstest anpassen.
+- Funktionsanzahl: App-Lader 27 plus 2 = 29, Grenze im Dokument `config/features` 40.
+- **Reihenfolge:** Worker-Deploy (Schalter aus), App-Deploy (kennt die Codes), erst dann Schalter an.
+
+## 2. Neue Felder an Belegen (oberste Ebene des Dokuments)
+
+### 2.1 `plattform_ref` an jeder neuen Einnahme (immer, ohne Schalter)
+
+String `<plattform>:<ID>`, höchstens 80 Zeichen nach dem Doppelpunkt: `stripe:<pi_…>`, `paypal:<capture>`, `mollie:<tr_…>`, `shopify:<order-id>`, `digistore24:<order_id>`, `copecart:<order_id>`, `ablefy:<order_id>`, `sumup:<transaction_id>`. Nicht signiert (Entscheidung E8): die App darf das Feld zur Anzeige und als Kandidatenfilter nutzen, nicht als Beweis. Nicht gesetzt an der Stripe-Gegenbuchung einer gescheiterten Erstattung und an der Ablefy-Aufhebung einer Rückbuchung. Ältere Belege haben das Feld nicht.
+
+### 2.2 Erstattungen und Rückbuchungen (nur mit `erstattung_korrektur`)
+
+Altfelder wie bisher (`typ 'rechnung_eingehend'`, `betrag`, `bezahlt: true`, `bezahlt_am`, `mwst_satz 'keine'`, `name`, `buchungstext`, keine Kategorie). Zusätzlich an **jeder** Plattform-Erstattung und Rückbuchung:
+
+| Feld | Inhalt |
+|---|---|
+| `erstattung` | `true` (der Kern erkennt damit eine Plattform-Erstattung, `steuerkern/migration.js`) |
+| `korrektur_art` | `'erstattung'` oder `'rueckbuchung'` (Chargeback) |
+| `plattform_ref` | Verweis der Erstattung selbst, z. B. `stripe:re_…`, `mollie:chb_…`, `shopify:refund_<id>` (kann fehlen) |
+| `datum` | Tag der Rückzahlung (`JJJJ-MM-TT`, gleich `bezahlt_am`) |
+| `erstattung_status` | `'zugeordnet'` (Korrekturbeleg geschrieben) oder `'ohne_bezug'` |
+| `erstattung_grund` | nur bei `ohne_bezug`: einer der Codes unten |
+
+Nur bei `erstattung_status 'zugeordnet'` zusätzlich:
+
+| Feld | Inhalt |
+|---|---|
+| `ursprung_id` | Beleg-ID des Originals (Einnahme, `rechnung_ausgehend`) |
+| `schema_version` | `2` |
+| `steuer` | Korrekturbeleg des Kerns: `beleg_art 'gutschrift_erteilt'`, `korrektur_grund 'rueckabwicklung'`, `bezug { korrigiert_beleg_id: <ursprung_id>, plattform_ref: <Verweis der Zahlung> }`, `rueckzahlung { datum, betrag_cent }`, `wirkdatum` (= `datum`), `steuerfall 'A_INLAND_19'` oder `'A_INLAND_7'`, `positionen` und `summe` mit negativen Cent (Kern-Konvention), `kennzeichen` (bei Rückbuchung mit `'rueckbuchung'`), `herkunft.weg` = Quelle (z. B. `stripe_webhook`), `migration.flags ['plattform_erstattung']`, `migration.hinweise ['PLATTFORM_ERSTATTUNG_ZUGEORDNET']`, `migration.legacy_hash` |
+| `nach_festschreibung` | nur wenn die Rückzahlung in einen festgeschriebenen Zeitraum wirkt: `{ perioden: ['ust-2026-Q2', …], erkannt_am }` (wie bei neuen Belegen) |
+
+Ohne Bezug (`ohne_bezug`) fehlen `steuer`, `schema_version` und `ursprung_id`. Der Beleg bleibt für den Kern ein Altbeleg (UNBEKANNT, `erstattung_ohne_bezug`); die App führt den Nutzer zur Zuordnung (S5, noch zu bauen).
+
+Gründe (`erstattung_grund`), Text je Code in der App:
+
+| Code | Bedeutung |
+|---|---|
+| `daten_unvollstaendig` | Betrag oder Zahlungstag der Erstattung unlesbar |
+| `fremdwaehrung` | Erstattung in Fremdwährung (kommt mit 2b-II) |
+| `kein_bezug` | Die Plattform nennt keine Ursprungszahlung (SumUp immer, Stripe nur mit Charge) |
+| `profil_fehlt` | Steuerprofil nicht bestätigt |
+| `status_nicht_regel` | Kleinunternehmer am Tag der Erstattung oder des Originals (kommt mit 2b-II) |
+| `nicht_gefunden` | Zur Zahlung gibt es keinen Beleg (nicht gebucht, gelöscht, älter als Stufe 2b-I ohne Verweis) |
+| `mehrdeutig` | Mehrere Belege passen (Ablefy-Raten, Abos) |
+| `original_nicht_bezahlt` | Das Original ist nicht als bezahlt gebucht |
+| `original_nach_erstattung` | Das Original ist später bezahlt als die Erstattung |
+| `original_satz_unklar` | Das Original hat nicht Satz 19 oder 7 (offen, Fremdwährung, steuerfrei) |
+| `ueber_ursprungsentgelt` | Die Summe der Erstattungen würde das Ursprungsentgelt übersteigen |
+| `kern_lehnt_ab` | Der Kern konnte keinen Korrekturbeleg bilden |
+| `drift` | Das gespeicherte `steuer` passte nicht zu den Altfeldern (Sicherheitsprobe) |
+| `lesefehler` | Fehler beim Lesen (Firestore); die Erstattung ist wie bisher gebucht |
+
+Kandidaten für den Zuordnungsdialog (App): Einnahmen derselben Quelle, `bezahlt`, nicht gelöscht, Betrag mindestens Erstattung abzüglich bereits zugeordneter (`ursprung_id`), Zahlungstag nicht nach `datum`, bevorzugt gleicher Verweis oder `plattform_daten.bezug`. Der Kern bietet `Steuerkern.kontextKandidatPasst` (gleiche Quelle, gleicher Betrag, nur als Vorschlag, eine Teilerstattung ist nie betragsgleich).
+
+### 2.3 Einnahmen in Fremdwährung (nur mit `fremdwaehrung_sperre`)
+
+Zusätzlich zu den Feldern von Stufe 1 (Hinweis "Fremdwährung: 50,00 USD, nicht in Euro umgerechnet, bitte prüfen." im `buchungstext`, `(USD)` im Namen):
+- `ust_unklar: true` (Boolean), `mwst_satz 'keine'`, **keine** `kategorie`, kein `sachkonto`, auch beim Kleinunternehmer.
+- Der Kern macht daraus UNBEKANNT mit Grund `steuerfall_nicht_gewaehlt`, Detail `ust_unklar_datev` (der Name nennt DATEV, ist aber hier nur ein Kennzeichen; in der App nicht anzeigen). Erkennen in der App am Buchungstext (`Fremdwährung:` und `nicht in Euro umgerechnet`), wie der DATEV-Export es tut.
+- Bereits geschriebene Belege (vor dem Einschalten) ändert der Worker nicht.
+
+## 3. Antworten der Sammelklärung (`POST /migration`, Aktionen `klaerung_beleg` und `klaerung`)
+
+Neue Codes je Beleg in `ergebnis` und `je_beleg[].code` (HTTP 200, nichts geschrieben), nur wenn der jeweilige Schalter an ist:
+
+| Code | Wann | Was die App zeigt |
+|---|---|---|
+| `fremdwaehrung` | Plattformbeleg mit Fremdwährungshinweis (Einnahme oder Erstattung), `fremdwaehrung_sperre` an | Einzelfall "Fremdwährung: wird umgerechnet, sobald der amtliche Monatskurs vorliegt", nie in einer Gruppe mit "19 %" anbieten (Fund F3) |
+| `erstattung` | Beleg mit `erstattung: true` und ohne `steuer`, `erstattung_korrektur` an | Einzelfall "Erstattung zuordnen", nie in der Gruppe "Plattformgebühren" (Fund F2) |
+
+Alle anderen Codes und das Verhalten bei beiden Schaltern aus sind unverändert.
+
+## 4. DATEV-Export (`POST /datev-export`)
+
+Nur mit `erstattung_korrektur` (und AGB, Kern an), sonst wie bisher:
+- Zugeordnete Erstattungen laufen über den Korrekturweg B-1: Gegenbuchung zum Original (Konto, Kunde, Text vom Original) mit Datum und Betrag der Rückzahlung, Satz aus dem Beleg, Textmarke `[Storno]`, Richtung umgekehrt.
+- Erstattungen ohne Steuerteil oder ohne buchbares Original: Ausgabe ohne Steuerschlüssel, Marke `[Erstattung ohne Bezug]`, **kein geratener Satz** mehr.
+- Kleinunternehmer unverändert.
+- `X-Datev-Warning` neu: "N Erstattung(en) ohne Bezug zu einem Verkauf stehen ohne Steuerschlüssel im Stapel (Buchungstext mit [Erstattung ohne Bezug], Satz nicht geraten): <Belegnummern>. …" und "Kontolux weist Erstattungen in der EÜR als Betriebsausgabe (Kz 183) aus, im Stapel als Erlösschmälerung. Der Gewinn ist gleich."
+
+## 5. Was die App tun muss (S5, nicht im Worker)
+
+1. Lader und Drehbuch wie in Abschnitt 1.
+2. Sammelklärung: Belege mit `erstattung === true` (Einzelfall) und mit Fremdwährungshinweis (Einzelfall) nicht gruppieren; Codes aus Abschnitt 3 anzeigen.
+3. Dialog "Erstattung zuordnen" für `erstattung_status 'ohne_bezug'` (Kandidaten wie in 2.2, Vorschau der Zahlenänderung, Bestätigung (j/n), Hinweis "Die Erstattung mindert deine Umsatzsteuer im Monat der Rückzahlung, nicht im Monat des Verkaufs."). Die Worker-Aktion dazu (`erstattung_zuordnen`) gibt es noch nicht; sie baut `steuer` mit `Steuerkern.migrationsPlan` und schreibt nur `steuer`, `schema_version`, `ursprung_id` (Muster `klaerung_beleg`).
+4. Belegarchiv: Änderungen der Steuerfelder (Betrag, Satz, Kategorie, Datum) an Belegen mit `steuer.migration.flags` ∋ `plattform_erstattung` sperren oder über den Beleg-Dialog führen. Ändert der Altpfad ein Altfeld, passt `legacy_hash` nicht mehr und der Kern bildet den Beleg neu (wieder UNBEKANNT).
+5. Anzeige: `erstattung_status`, `erstattung_grund`, am Korrekturbeleg "Rückzahlung vom [Datum], mindert die Umsatzsteuer im Zeitraum der Rückzahlung" und Verweis auf das Original (`ursprung_id`).
+6. Alte USt-Schätzung (`berechneUstSchaetzwert`) zieht Erstattungen schon ab: sie darf nicht mit der Kern-Minderung addiert werden.
