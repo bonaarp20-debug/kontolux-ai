@@ -6844,7 +6844,8 @@ async function handleAdminSpeicherUmzug(request, authHeader, env, cors = {}) {
   const trocken = body.trocken !== false; // nur ein ausdrückliches false schreibt wirklich
   try {
     const adminToken = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
-    const sammlungen = [...new Set([...ARCHIV_SAMMLUNGEN, 'messages', ...REGEL_UNTERSAMMLUNGEN])];
+    // Korrektur AT (N7): tagesbuchungen und klaerliste_kurs enthalten keine Speicher-URLs (nur Beträge, IDs, Zeiträume), der Umzug liest sie nicht (bis 20.000 Dokumente Last ohne Wirkung)
+    const sammlungen = [...new Set([...ARCHIV_SAMMLUNGEN.filter((c) => c !== 'tagesbuchungen' && c !== 'klaerliste_kurs'), 'messages', ...REGEL_UNTERSAMMLUNGEN])];
     const bericht = { trocken, dokumente_geprueft: 0, dokumente_geaendert: 0, felder_geaendert: 0, je_sammlung: {} };
     const schreibvorgaenge = [];
     for (const coll of sammlungen) {
