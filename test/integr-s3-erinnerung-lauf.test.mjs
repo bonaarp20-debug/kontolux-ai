@@ -270,12 +270,12 @@ test('Versand schlägt für ein Konto fehl: Merker zurückgenommen, die anderen 
   assert.equal(w.mails.filter((m) => m.uid === uidN(1)).length, 1);
 });
 
-test('Versand wirft: wie ein Fehlschlag behandelt, Merker zurück, Lauf wirft nicht', async () => {
+test('Versand wirft (mehrdeutig, AY B-N3): zählt als Fehler, der Merker BLEIBT stehen (kein Doppelversand am Folgetag), Lauf wirft nicht', async () => {
   const w = welt({ konten: 2 });
   w.sendeWirft.add(uidN(1));
   const e = await lauf(w);
   assert.equal(e.gesendet, 1); assert.equal(e.fehler, 1);
-  assert.equal(w.fs.lies(STATUS(uidN(1)))[MERKER], undefined);
+  assert.ok(w.fs.lies(STATUS(uidN(1)))[MERKER], 'Merker bleibt');
 });
 
 test('Massenfehler (Dienst down): nach grenzen.fehler Fehlversuchen Abbruch, kein Durchprobieren aller Konten', async () => {

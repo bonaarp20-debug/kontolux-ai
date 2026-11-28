@@ -1,12 +1,13 @@
 // Stufe 3, B13: Hilfsbausteine für die Tests der Erinnerungsmail (regel/plattformbericht-erinnerung.js). Kein Test, nur Werkzeug.
 // ALLES ERFUNDEN: Konten und Kennungen tragen TEST, Adressen nur @example.com. Es wird NIE eine echte Mail gesendet: `sende` ist eine Attrappe.
 import { fakeFirestore } from './regel-fake-firestore.mjs';
-import { erinnerungLauf } from '../regel/plattformbericht-erinnerung.js';
+import { erinnerungLauf, ANBIETER } from '../regel/plattformbericht-erinnerung.js';
 
 export const SCHLUESSEL = 'testschluessel-erinnerung-0123456789';
 export const JETZT = '2026-11-10T03:00:00.000Z';
 export const HEUTE = '2026-11-10'; // Berliner Datum: im Fenster 8. bis 14., Vormonat = 2026-10
 export const MONAT = '2026-10';
+export const TEST_ANBIETER = Object.freeze({ name: 'ERFUNDEN Beispielanbieter GmbH', anschrift: 'Musterstraße 1, 12345 Musterstadt', impressum: ANBIETER.impressum });
 export const MERKER = 'erinnerung_2026-10_am';
 export const FASSUNG = 'bericht-erinnerung-popup-v1';
 export const ZUSTIMMUNG = '2026-11-02T09:00:00.000Z';
@@ -48,7 +49,7 @@ export function welt({ config = CONFIG_AN, konten = 1, plattformen } = {}) {
 }
 
 export function lauf(w, extra = {}) {
-  return erinnerungLauf({ token: 'TESTTOKEN', fetchFn: w.fs.fetchFn, heute: HEUTE, jetzt: JETZT, adresse: w.adresse, sende: w.sende, schluessel: SCHLUESSEL, ...extra });
+  return erinnerungLauf({ token: 'TESTTOKEN', fetchFn: w.fs.fetchFn, heute: HEUTE, jetzt: JETZT, adresse: w.adresse, sende: w.sende, schluessel: SCHLUESSEL, anbieter: TEST_ANBIETER, ...extra });
 }
 
 // Zustand aller Dokumente als Text (für "byte-gleich")

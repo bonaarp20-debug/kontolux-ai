@@ -10,8 +10,9 @@
 //   2. Sammlungsgruppen-Abfrage plattformbericht_status mit erinnerung_mail == true (braucht das Feld-Override im Index, siehe Bericht), je Konto geprüft.
 //   3. Je Konto eine Mail für alle Plattformen: Einwilligung vollständig, Plattform verbunden (webhook_secrets/{plattform}.enabled), Vormonat nicht vollständig,
 //      kein Merker erinnerung_<JJJJ-MM>_am an irgendeiner Plattform des Kontos. Gesperrte Konten (keine Adresse) bekommen nichts.
-//   4. Merker VOR dem Versand (Vorbedingung updateTime, im selben commit wie der Audit-Eintrag): zwei gleichzeitige Läufe senden höchstens einmal. Scheitert der Versand,
-//      wird der Merker zurückgenommen (morgen wird nachgeholt); scheitert die Rücknahme oder bricht der Worker ab, bleibt der Merker stehen (bewusst at-most-once:
+//   4. Merker VOR dem Versand (Vorbedingung updateTime, im selben commit wie der Audit-Eintrag): zwei gleichzeitige Läufe senden höchstens einmal. Scheitert der Versand
+//      sicher (Resend lehnt ab, auch 429), wird der Merker zurückgenommen (morgen wird nachgeholt; 429 beendet den Lauf sauber, ohne Fehlerzählung); wirft der Versand (mehrdeutig, die Mail kann
+//      angenommen sein), bleibt der Merker stehen (AY B-N3); scheitert die Rücknahme oder bricht der Worker ab, bleibt der Merker stehen (bewusst at-most-once:
 //      lieber eine Erinnerung zu wenig als eine doppelte Mail). Ohne geschriebenen Merker wird nie gesendet.
 //   5. Grenzen je Lauf: Mails, Unteranfragen, Fehlversuche (kein Massenversand bei Fehler: nach grenzen.fehler Fehlern Abbruch), geprüfte Konten.
 // Wirft nie nach außen (der Cron fängt zusätzlich ab). Logs und Audit enthalten nie die Adresse, Namen, Beträge oder die Kennung des Kontos, nur Zähler und Fehlerklassen.
@@ -31,6 +32,13 @@ export const TOKEN_GUELTIG_TAGE = 400;
 export const ABMELDE_PFAD = '/bericht-erinnerung-abmelden';
 export const ABMELDE_BASIS = 'https://kontolux-main.jonadrews012.workers.dev';
 export const APP_URL = 'https://app.kontolux-ai.de';
+// B-M3 (AY, § 7 Abs. 2 Nr. 3 UWG, § 5 DDG): Anbieterkennzeichnung in der Mail. Name und ladungsfähige Anschrift legt der ANWALT fest (Frage 20); bis dahin stehen hier PLATZHALTER, die vor dem
+// Einschalten von bericht_erinnerung durch die echten Angaben zu ersetzen sind (die Mail trägt den Text dann unverändert). Der Impressum-Link ist die kanonische Seite der Landing.
+export const ANBIETER = Object.freeze({
+  name: 'PLATZHALTER Name des Anbieters (vom Anwalt festzulegen)',
+  anschrift: 'PLATZHALTER ladungsfähige Anschrift (vom Anwalt festzulegen)',
+  impressum: 'https://kontolux-ai.de/impressum',
+});
 // Grenzen je Lauf. Der Lauf teilt sich den Cron-Aufruf mit anderen Aufgaben (Löschläufe, Fristen, Kurse): 800 Unteranfragen sind gut 8 % des Limits (Paid: 10.000).
 // Je Mail rund 8 Unteranfragen (Liste, Verbindungsprüfung, Kopf, Merker-commit, Adresse, Versand; bei Fehlschlag Kopf und Rücknahme).
 export const GRENZEN = Object.freeze({ mails: 100, unteranfragen: 800, fehler: 5, konten: 300 });
@@ -91,19 +99,29 @@ export const abmeldeLink = async ({ uid, schluessel, jetzt, basis = ABMELDE_BASI
 // ── Mail ─────────────────────────────────────────────────────────────────────────────────────────────────
 // Sachlicher Text nach AM 11.2 (Anwalt prüft): nur Plattform und Monat, keine Beträge, keine Kundendaten, keine Tarif- oder Funktionshinweise.
 // huelle(vorschau, innen) ist der gemeinsame Mail-Rahmen des Workers (emailShell); ohne Angabe nur der Inhalt.
-export function erinnerungMail({ monat, plattformen, link, huelle = (v, h) => h }) {
+export function erinnerungMail({ monat, plattformen, link, huelle = (v, h) => h, anbieter = ANBIETER }) {
   const name = monatsName(monat);
   const liste = plattformen.map((p) => `<strong>${esc(plattformName(p))}</strong>`).join(', ');
   const betreff = `Dein Auszahlungsbericht für ${name} fehlt noch`;
   const html = huelle(esc(betreff), `
         <h1 style="font-size:19px;color:#0f1f2e;margin:0 0 16px">${esc(betreff)}</h1>
         <p style="font-size:14px;color:#0f1f2e;line-height:1.6;margin:0 0 16px">Hallo,</p>
-        <p style="font-size:14px;color:#0f1f2e;line-height:1.6;margin:0 0 24px">für ${esc(name)} hast du in Kontolux noch keinen Bericht für ${liste} hochgeladen. Du kannst ihn jederzeit in der App nachtragen.</p>
+        <p style="font-size:14px;color:#0f1f2e;line-height:1.6;margin:0 0 24px">für ${esc(name)} ist der Bericht für ${liste} in Kontolux noch nicht vollständig. Du kannst ihn jederzeit in der App nachtragen.</p>
         <a href="${APP_URL}" style="display:inline-block;background:#1d5d96;color:#ffffff;padding:13px 28px;border-radius:10px;text-decoration:none;font-weight:600;font-size:14px">Kontolux AI öffnen</a>
         <p style="font-size:12.5px;color:#5d6e7f;line-height:1.6;margin:24px 0 0">Du erhältst diese E-Mail, weil du der Erinnerung zugestimmt hast. <a href="${esc(link)}" style="color:#1d5d96">Abmelden</a></p>
-        <p style="font-size:12.5px;color:#5d6e7f;line-height:1.6;margin:8px 0 0">Absender: Kontolux AI, jona@kontolux-ai.de. Fragen oder Widerruf auch per E-Mail an info@kontolux-ai.de.</p>
+        <p style="font-size:12.5px;color:#5d6e7f;line-height:1.6;margin:8px 0 0">Anbieter: ${esc(anbieter.name)}, ${esc(anbieter.anschrift)}. Impressum: <a href="${esc(anbieter.impressum)}" style="color:#1d5d96">${esc(anbieter.impressum)}</a>. Fragen oder Widerruf auch per E-Mail an info@kontolux-ai.de.</p>
       `);
   return { betreff, html };
+}
+
+// ── Adresse (B-M4) ───────────────────────────────────────────────────────────────────────────────────────
+// user: Eintrag aus accounts:lookup (identitytoolkit). Gibt die Adresse zurück oder null (gesperrt, keine Adresse). Mit nurBestaetigt zusätzlich nur eine BESTÄTIGTE Adresse (Firebase emailVerified, oder ein
+// Google-Anbieter mit derselben Adresse wie das Konto, dieselbe Regel wie verifyFirebaseToken im Worker); sonst { grund: 'unbestaetigt' } (keine Mail, im Lauf gezählt). Ohne nurBestaetigt (Fristen-Erinnerung) unverändert.
+export function adresseFuerErinnerung(user, { nurBestaetigt = false } = {}) {
+  if (!istObjekt(user) || user.disabled || typeof user.email !== 'string' || !user.email) return null;
+  if (!nurBestaetigt) return user.email;
+  const google = (Array.isArray(user.providerUserInfo) ? user.providerUserInfo : []).some((p) => istObjekt(p) && p.providerId === 'google.com' && String(p.email || '').toLowerCase() === user.email.toLowerCase());
+  return user.emailVerified === true || google ? user.email : { grund: 'unbestaetigt' };
 }
 
 // ── Prüfung eines Statusdokuments ────────────────────────────────────────────────────────────────────────
@@ -140,9 +158,9 @@ async function commitMitAudit(fs, uid, writes, auditArgs, versuche = 2) {
 // ── Lauf ─────────────────────────────────────────────────────────────────────────────────────────────────
 // deps: token, fetchFn, heute (Berlin, JJJJ-MM-TT), jetzt (ISO), adresse(uid) -> Adresse | null (null = gesperrt oder keine), sende(an, betreff, html, headers) -> boolean,
 //       schluessel (Token-Schlüssel), huelle (Mail-Rahmen), basis (Link-Basis), grenzen (nur für Tests).
-export async function erinnerungLauf({ token, fetchFn, heute, jetzt, adresse, sende, schluessel, huelle, basis, grenzen = {} }) {
+export async function erinnerungLauf({ token, fetchFn, heute, jetzt, adresse, sende, schluessel, huelle, basis, anbieter = ANBIETER, grenzen = {} }) {
   const g = { ...GRENZEN, ...grenzen };
-  const ergebnis = { gesendet: 0, fehler: 0, uebersprungen: 0, geprueft: 0, abbruch: null };
+  const ergebnis = { gesendet: 0, fehler: 0, uebersprungen: 0, geprueft: 0, unbestaetigt: 0, unklar: 0, abbruch: null };
   const fenster = erinnerungFenster(heute);
   if (!fenster.imFenster) return { ...ergebnis, aussenFenster: true };
   const monat = fenster.monat;
@@ -182,18 +200,21 @@ export async function erinnerungLauf({ token, fetchFn, heute, jetzt, adresse, se
         console.error('Berichts-Erinnerung Fehler:', fehlerArt(e), e && e.klasse ? String(e.klasse).slice(0, 40) : '');
         continue;
       }
+      if (ausgang === 'rate') { ergebnis.abbruch = 'rate'; break; } // Resend 429: kein Fehler, der Lauf endet sauber, die übrigen Konten folgen morgen (der Merker dieses Kontos ist zurückgenommen)
       if (ausgang === 'gesendet') ergebnis.gesendet++;
       else if (ausgang === 'fehler') ergebnis.fehler++;
+      else if (ausgang === 'unklar') { ergebnis.fehler++; ergebnis.unklar++; }
+      else if (ausgang === 'unbestaetigt') { ergebnis.uebersprungen++; ergebnis.unbestaetigt++; }
       else ergebnis.uebersprungen++;
     }
   } catch (e) {
     if (e instanceof BudgetFehler) ergebnis.abbruch = 'budget';
     else { ergebnis.fehler++; ergebnis.abbruch = 'fehler'; console.error('Berichts-Erinnerung abgebrochen:', fehlerArt(e), e && e.klasse ? String(e.klasse).slice(0, 40) : ''); }
   }
-  console.log(`Berichts-Erinnerung: ${ergebnis.gesendet} gesendet, ${ergebnis.uebersprungen} übersprungen, ${ergebnis.fehler} Fehler${ergebnis.abbruch ? `, Abbruch ${ergebnis.abbruch}` : ''}`);
+  console.log(`Berichts-Erinnerung: ${ergebnis.gesendet} gesendet, ${ergebnis.uebersprungen} übersprungen, ${ergebnis.fehler} Fehler${ergebnis.unklar ? `, davon ${ergebnis.unklar} Versand unklar (Merker bleibt)` : ''}${ergebnis.unbestaetigt ? `, ${ergebnis.unbestaetigt} Adresse unbestätigt` : ''}${ergebnis.abbruch ? `, Abbruch ${ergebnis.abbruch}` : ''}`);
   return ergebnis;
 
-  // → 'gesendet' | 'fehler' | 'uebersprungen'
+  // → 'gesendet' | 'fehler' | 'unklar' | 'rate' | 'unbestaetigt' | 'uebersprungen'
   async function kontoVerarbeiten(uid) {
     // Frischer Stand aller Statusdokumente des Kontos (Widerruf seit der Abfrage zählt): ein Merker irgendwo sperrt das Konto für den Monat
     const liste = await fs.list(`users/${uid}/${STATUS_SAMMLUNG}`, { pageSize: 50 });
@@ -207,8 +228,9 @@ export async function erinnerungLauf({ token, fetchFn, heute, jetzt, adresse, se
     if (!ziele.length) return 'uebersprungen';
 
     extern++;
-    const an = await adresse(uid);
-    if (!an) return 'uebersprungen';
+    const a = await adresse(uid);
+    const an = typeof a === 'string' && a ? a : null;
+    if (!an) return a && a.grund === 'unbestaetigt' ? 'unbestaetigt' : 'uebersprungen'; // B-M4: unbestätigte Adresse: keine Mail, kein Merker, nur gezählt
 
     // Merker VOR dem Versand, mit Vorbedingung auf den gelesenen Stand jedes Statusdokuments, im selben commit wie der Audit-Eintrag
     const plattformen = ziele.map((d) => plattformAus(d.pfad));
@@ -217,21 +239,27 @@ export async function erinnerungLauf({ token, fetchFn, heute, jetzt, adresse, se
     const reserviert = await commitMitAudit(fs, uid, reservieren, { aktion: 'bericht_erinnerung', ziel: monat, zeit: jetztIso, details: { monat, plattformen: plattformen.length, stufe: 'reserviert' } });
     if (!reserviert) return 'uebersprungen'; // anderer Lauf war schneller oder ein Dokument hat sich geändert: heute nichts, morgen neu geprüft
 
-    let ok = false;
-    try {
-      const link = await abmeldeLink({ uid, schluessel, jetzt, basis });
-      const mail = erinnerungMail({ monat, plattformen, link, huelle });
+    // Mail bauen: scheitert das, ist sicher nichts gesendet (Merker zurück). Der Versand selbst: true = gesendet, 'rate' (Resend 429) und false = sicher NICHT gesendet (Merker zurück);
+    // eine Ausnahme beim Versand ist mehrdeutig (die Mail kann angenommen worden sein): der Merker bleibt stehen (höchstens eine Mail, nie ein Doppelversand).
+    let ausgang = 'fehler';
+    let mail = null; let link = null;
+    try { link = await abmeldeLink({ uid, schluessel, jetzt, basis }); mail = erinnerungMail({ monat, plattformen, link, huelle, anbieter }); } catch (e) { console.error('Berichts-Erinnerung Versand:', fehlerArt(e)); }
+    if (mail) {
       extern++;
-      ok = (await sende(an, mail.betreff, mail.html, { 'List-Unsubscribe': `<${link}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' })) === true;
-    } catch (e) { console.error('Berichts-Erinnerung Versand:', fehlerArt(e)); ok = false; }
-    if (ok) return 'gesendet';
+      try {
+        const r = await sende(an, mail.betreff, mail.html, { 'List-Unsubscribe': `<${link}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' });
+        ausgang = r === true ? 'gesendet' : (r === 'rate' ? 'rate' : 'fehler');
+      } catch (e) { console.error('Berichts-Erinnerung Versand unklar:', fehlerArt(e)); ausgang = 'unklar'; }
+    }
+    if (ausgang === 'gesendet') return 'gesendet';
+    if (ausgang === 'unklar') return 'unklar';
 
     // Fehlschlag: Merker zurücknehmen (nur wenn das Dokument noch existiert); misslingt das, bleibt er stehen (at-most-once, nie ein zweiter Versand)
     try {
       const zurueck = ziele.map((d) => schreibe.aendern(d.pfad, {}, [merker], { exists: true }));
       await commitMitAudit(fs, uid, zurueck, { aktion: 'bericht_erinnerung', ziel: monat, zeit: jetztIso, details: { monat, plattformen: plattformen.length, stufe: 'zurueckgenommen' } });
     } catch (e) { console.error('Berichts-Erinnerung: Merker nicht zurückgenommen:', fehlerArt(e)); }
-    return 'fehler';
+    return ausgang === 'rate' ? 'rate' : 'fehler';
   }
 }
 

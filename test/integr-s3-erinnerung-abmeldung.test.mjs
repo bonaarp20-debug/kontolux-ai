@@ -101,7 +101,7 @@ test('Nach der Abmeldung geht im Folgelauf keine Mail mehr hinaus (auch nicht im
 });
 
 // ── Worker: Route und Cron ───────────────────────────────────────────────────────────────────────────────
-async function workerWelt({ config = CONFIG_AN, jetzt = JETZT, gesperrt = false } = {}) {
+async function workerWelt({ config = CONFIG_AN, jetzt = JETZT, gesperrt = false, verifiziert = true } = {}) {
   const w = welt({ config, konten: 2 });
   const env = await erzeugeTestEnv({ TOKEN_ENCRYPTION_KEY: SCHLUESSEL });
   const resend = [];
@@ -111,7 +111,7 @@ async function workerWelt({ config = CONFIG_AN, jetzt = JETZT, gesperrt = false 
     if (url.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'test-access', expires_in: 3600 });
     if (url.startsWith('https://identitytoolkit.googleapis.com/v1/accounts:lookup')) {
       const uid = JSON.parse(init.body).localId?.[0];
-      return Response.json({ users: [{ localId: uid, email: mailVon(uid), disabled: gesperrt }] });
+      return Response.json({ users: [{ localId: uid, email: mailVon(uid), disabled: gesperrt, emailVerified: verifiziert }] });
     }
     if (url.startsWith('https://api.resend.com/emails')) { resend.push(JSON.parse(init.body)); return Response.json({ id: 'TEST' }); }
     if (url.startsWith('https://firestore.googleapis.com/')) return w.fs.fetchFn(input, init);

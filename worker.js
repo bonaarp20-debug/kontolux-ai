@@ -43,7 +43,7 @@ import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteu
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
 import { kodiereWert as kodiereFirestoreWert, kodiereFelder as kodiereFirestoreFelder, erzeugeSchicht as featuresSchicht, schreibe, zeitstempel } from './regel/firestore.js';
 import { fremdInfoVormerken, fremdPlattformVormerken, fremdAbflussVormerken, abflussAngaben, fremdFeldBauen, stripeBalanceTransaktionLaden, shopifyPresentment, istManagedMarkets, shopifyFremdFreigegeben, shopifyChannelLiable, shopifyGatewayUnbekannt } from './regel/fremd-feld.js'; // Stufe 2b-II W2: Feld fremd an Einnahmen in Fremdwährung
-import { erinnerungLauf, erinnerungAbmelden, abmeldeTokenPruefen, ABMELDE_PFAD } from './regel/plattformbericht-erinnerung.js'; // Stufe 3 B13: Erinnerung an fehlende Plattformberichte
+import { erinnerungLauf, erinnerungAbmelden, abmeldeTokenPruefen, adresseFuerErinnerung, ABMELDE_PFAD } from './regel/plattformbericht-erinnerung.js'; // Stufe 3 B13: Erinnerung an fehlende Plattformberichte
 import { kursNachtragFuerKonto, kursNachtragLauf, kursNachtragCron, kursOffenMerken, fremdwaehrungOptionen } from './regel/kurs-nachtrag.js'; // Stufe 2b-II W3: Kursnachtrag
 import { SIGFEHLER_HEADER, konfigAusEnv as integrationKonfigAusEnv, zaehleSignaturfehler, zaehleBeleg, leseBelegZaehler, werteAusFields as ueberwachungWerteAusFields, ueberwachungZustand } from './regel/integr-fundament.js'; // Integrationen Stufe 2a
 import { REGEL_SAMMLUNGEN, REGEL_UNTERSAMMLUNGEN, untersammlungenLoeschen, untersammlungenExport, untersammlungLesen, profilRestLoeschen } from './regel/archiv.js';
@@ -3839,9 +3839,13 @@ async function handleFrist(body, env, cors = {}, ctx) {
 
 // ── E-Mail senden via Resend ─────────────────────────────
 async function sendEmail(to, subject, html, env, from = 'Kontolux AI <jona@kontolux-ai.de>', headers = null) {
+  return (await sendEmailStatus(to, subject, html, env, from, headers)).ok;
+}
+// Wie sendEmail, liefert aber auch den HTTP-Status von Resend (0 = nicht gesendet, ohne Antwort), damit die Erinnerungsmail 429 vom Fehler unterscheiden kann. Eine Ausnahme von fetch wird nicht gefangen.
+async function sendEmailStatus(to, subject, html, env, from = 'Kontolux AI <jona@kontolux-ai.de>', headers = null) {
   if (!env.RESEND_API_KEY) {
     console.error('sendEmail: RESEND_API_KEY fehlt in env!');
-    return false;
+    return { ok: false, status: 0 };
   }
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
@@ -3863,7 +3867,7 @@ async function sendEmail(to, subject, html, env, from = 'Kontolux AI <jona@konto
     const zielMaske = String(to ?? '').replace(/^(.{1,2}).*(@.*)$/, '$1…$2');
     console.error('sendEmail Resend Error:', res.status, apiFehlerKlasse(errText), 'to=', zielMaske);
   }
-  return res.ok;
+  return { ok: res.ok, status: res.status };
 }
 
 // ── /kontakt Handler ─────────────────────────────────────
@@ -4038,14 +4042,15 @@ async function berichtErinnerungCron(env) {
   const token = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
   return erinnerungLauf({
     token, fetchFn: (...a) => fetch(...a), heute: heuteBerlinIso(), jetzt: new Date().toISOString(), schluessel: env.TOKEN_ENCRYPTION_KEY, huelle: emailShell,
-    adresse: (uid) => mailAdresseFuerErinnerung(uid, env), // gesperrte (deaktivierte) Konten: null, keine Mail
-    sende: (an, betreff, html, headers) => sendEmail(an, betreff, html, env, 'Kontolux AI <jona@kontolux-ai.de>', headers)
+    adresse: (uid) => mailAdresseFuerErinnerung(uid, env, { nurBestaetigt: true }), // gesperrte Konten: null; unbestätigte Adresse: { grund: 'unbestaetigt' } (AY B-M4), jeweils keine Mail
+    // true = gesendet, 'rate' = Resend 429 (Lauf endet sauber), false = abgelehnt; eine Ausnahme von fetch bleibt eine Ausnahme (mehrdeutig, der Merker bleibt)
+    sende: async (an, betreff, html, headers) => { const r = await sendEmailStatus(an, betreff, html, env, 'Kontolux AI <jona@kontolux-ai.de>', headers); return r.ok ? true : (r.status === 429 ? 'rate' : false); }
   });
 }
 const BERICHT_ERINNERUNG_ABMELDE_PFAD = ABMELDE_PFAD;
 async function handleBerichtErinnerungAbmelden(url, env, bestaetigt) {
   const kopf = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' };
-  const ungueltig = () => new Response('Ungültiger oder abgelaufener Link.', { status: 400, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
+  const ungueltig = () => new Response('Ungültiger oder abgelaufener Link. Du kannst die Erinnerung trotzdem jederzeit beenden: in Kontolux unter Einstellungen → Benachrichtigungen ausschalten oder per E-Mail an info@kontolux-ai.de widerrufen.', { status: 400, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
   const t = (url.searchParams.get('t') || '').slice(0, 400);
   const pruefung = await abmeldeTokenPruefen(t, { schluessel: env.TOKEN_ENCRYPTION_KEY, jetzt: new Date().toISOString() });
   if (!pruefung.ok) return ungueltig();
@@ -6458,7 +6463,7 @@ function heuteBerlinIso(jetzt = new Date()) {
 }
 
 // E-Mail-Adresse eines Kontos. Gesperrte (archivierte) Konten bekommen keine Erinnerung.
-async function mailAdresseFuerErinnerung(uid, env) {
+async function mailAdresseFuerErinnerung(uid, env, { nurBestaetigt = false } = {}) {
   const accessToken = await getGoogleAccessToken(env);
   const res = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup', {
     method: 'POST',
@@ -6467,8 +6472,7 @@ async function mailAdresseFuerErinnerung(uid, env) {
   });
   if (!res.ok) return null;
   const user = (await res.json().catch(() => ({}))).users?.[0];
-  if (!user || user.disabled || !user.email) return null;
-  return user.email;
+  return adresseFuerErinnerung(user, { nurBestaetigt });
 }
 
 // NL-G1: Zeitfenster statt genauem Tag. Eine Frist, deren Mail wegen der Grenzen (je Konto, je Lauf) oder eines Fehlers ausfiel, wird am nächsten Tag nachgeholt:
