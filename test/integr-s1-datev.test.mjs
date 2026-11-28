@@ -134,7 +134,8 @@ test('R-M4: Die Warnung zu Fremdwährungsbelegen verlangt nichts Unmögliches, n
   for (let i = 1; i <= 12; i++) belege[`fw${String(i).padStart(2, '0')}`] = plattformBeleg({ kategorie: S('Einnahmen steuerfrei'), buchungstext: S(FREMD) });
   const z = await exportiere(false, belege);
   assert.match(z.warnung, /12 Plattformbeleg\(e\) in Fremdwährung wurden NICHT exportiert/);
-  assert.match(z.warnung, /wird nicht exportiert, bis die Umrechnung im Kern kommt \(Stufe 2b\); bitte manuell in DATEV erfassen/);
+  assert.match(z.warnung, /nicht exportiert, bis die Umrechnung im Kern kommt \(Stufe 2b\); bitte manuell in DATEV erfassen/);
+  assert.match(z.warnung, /fw01 \(stripe, 2026-05-10, 50,00 USD\)/, 'U-N1: Plattform, Datum und Fremdbetrag je Beleg');
   assert.doesNotMatch(z.warnung, /in der App .*erfassen/);
   for (let i = 1; i <= 10; i++) assert.ok(z.warnung.includes(`fw${String(i).padStart(2, '0')}`), `ID ${i} genannt`);
   assert.ok(!z.warnung.includes('fw11'), 'nur die ersten zehn');

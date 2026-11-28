@@ -41,7 +41,12 @@ test("'nein' (Digistore24 weist keine USt aus, J4): der erhaltene Betrag ist bru
   assert.equal(w(b, 'kategorie'), 'Einnahmen 19%');
   assert.ok(!w(b, 'buchungstext').includes('unbestätigt'));
   assert.ok(!w(b, 'buchungstext').includes('kein Umsatzsteuersatz gewählt'));
-  for (const satz of ['7', 'offen']) {
+  zuruecksetzen(); cfg('7', 'nein');
+  await sende(zahlung());
+  b = belege('digistore24_webhook')[0];
+  assert.equal(w(b, 'betrag'), 51); assert.equal(w(b, 'mwst_satz'), '7'); assert.equal(w(b, 'kategorie'), 'Einnahmen 7%');
+  assert.equal(w(b, 'betrag_netto'), 47.66, 'U-N2: 51 / 1,07');
+  for (const satz of ['offen']) {
     zuruecksetzen(); cfg(satz, 'nein');
     await sende(zahlung());
     b = belege('digistore24_webhook')[0];
@@ -103,4 +108,15 @@ test('Einstellung: save speichert gutschriftMitUst, get liefert sie (Standard un
   assert.equal((await settings({ action: 'get', plattform: 'digistore24' })).body.gutschriftMitUst, 'ja', 'ungültiger Wert ändert nichts');
   // nur eine andere Plattform kennt das Feld nicht
   assert.equal((await settings({ action: 'get', plattform: 'stripe' })).body.gutschriftMitUst, undefined);
+});
+
+test('U-N2: Kleinunternehmer bekommen bei unbekannt keinen "unbestätigt"-Hinweis (sie weisen keine USt aus)', async () => {
+  zuruecksetzen(); cfg('keine');
+  await sende(zahlung());
+  const b = belege('digistore24_webhook')[0];
+  assert.equal(w(b, 'betrag'), 51);
+  assert.ok(!w(b, 'buchungstext').includes('unbestätigt'));
+  zuruecksetzen(); cfg('19');
+  await sende(zahlung());
+  assert.ok(w(belege('digistore24_webhook')[0], 'buchungstext').includes('unbestätigt'), 'Regelbesteuerte weiter mit Hinweis');
 });

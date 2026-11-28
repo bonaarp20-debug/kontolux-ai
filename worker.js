@@ -5795,7 +5795,14 @@ async function handleDatevExport(body, env, cors = {}) {
       if (UST_KATEGORIEN.includes(kategorie) && !mwstSatz) mwstSatz = 'keine';
       // Nach der Gegenlesung (H1, M1): Ein Plattformbeleg in Fremdwährung (Hinweis aus fremdwaehrungAnwenden) trägt den Fremdbetrag als Zahl. Unabhängig von
       // Satz und Kleinunternehmer-Status wird er nicht als Euro exportiert (Einnahme wie Erstattung), sondern ausgelassen und in der Warnung genannt, bis der Kern umrechnet.
-      if (DATEV_WEBHOOK_QUELLEN.includes(firestoreValue(fields.quelle) || '') && istFremdwaehrungsText(firestoreValue(fields.buchungstext))) { fremdwaehrungAusgelassen++; fremdwaehrungBelege.push(String(doc.name || '').split('/').pop() || '?'); continue; }
+      if (DATEV_WEBHOOK_QUELLEN.includes(firestoreValue(fields.quelle) || '') && istFremdwaehrungsText(firestoreValue(fields.buchungstext))) {
+        // Dritte Korrekturrunde (U-N1): je Beleg Kennung, Plattform, Zahlungstag und Fremdbetrag, damit der Kunde die Belege findet und in DATEV buchen kann
+        fremdwaehrungAusgelassen++;
+        const hinweisText = String(firestoreValue(fields.buchungstext) || '');
+        const fremdBetrag = (/Fremdwährung: (-?[\d.]+(?:,\d+)? [A-Z0-9]+)/.exec(hinweisText) || [])[1] || String(firestoreValue(fields.betrag) ?? '?');
+        fremdwaehrungBelege.push(`${String(doc.name || '').split('/').pop() || '?'} (${String(firestoreValue(fields.quelle) || '').replace(/_webhook$/, '')}, ${firestoreValue(fields.bezahlt_am) || firestoreValue(fields.datum) || '?'}, ${fremdBetrag})`);
+        continue;
+      }
 
       // KX-WC2 (BP-30): Beleg mit steuer.oss bei Kern-Option oss: Konto, Schlüssel, Bestimmungsland und Satz aus dem Fall des Kerns; offener Fall = nicht exportiert.
       const ossEintrag = ossPlan ? ossPlan.get(doc.name?.split('/').pop() || '') : null;
@@ -6007,7 +6014,7 @@ async function handleDatevExport(body, env, cors = {}) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${plattformOhneSatz} Plattform-Einnahme(n) ohne Steuersatz bzw. Kategorie (z. B. "Keine Angabe") wurden NICHT exportiert (der Satz wird nicht geraten). Bitte den Steuersatz bzw. die Kategorie in der App ergänzen und erneut exportieren.`;
     }
     if (fremdwaehrungAusgelassen > 0) {
-      datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${fremdwaehrungAusgelassen} Plattformbeleg(e) in Fremdwährung wurden NICHT exportiert (Belege: ${fremdwaehrungBelege.slice(0, 10).join(', ')}${fremdwaehrungBelege.length > 10 ? ` und ${fremdwaehrungBelege.length - 10} weitere` : ''}). Beleg in Fremdwährung: wird nicht exportiert, bis die Umrechnung im Kern kommt (Stufe 2b); bitte manuell in DATEV erfassen.`;
+      datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${fremdwaehrungAusgelassen} Plattformbeleg(e) in Fremdwährung wurden NICHT exportiert (Belege: ${fremdwaehrungBelege.slice(0, 10).join(', ')}${fremdwaehrungBelege.length > 10 ? ` und ${fremdwaehrungBelege.length - 10} weitere` : ''}). Die Belege werden nicht exportiert, bis die Umrechnung im Kern kommt (Stufe 2b); bitte manuell in DATEV erfassen.`;
     }
     if (ohneSatzMarkiert > 0) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${ohneSatzMarkiert} Ausgabe(n) ohne Steuersatz sind ohne Steuerschlüssel exportiert (Buchungstext mit [Steuersatz prüfen]). Bitte Steuersatz ergänzen oder beim Berater prüfen.`;
@@ -9724,7 +9731,7 @@ function digistore24EventToBeleg(fields, mwstSetting = null, istErstattung = fal
     ? plattformAnteilBrutto(vendorAnteil, gutschriftMitUst === 'nein' ? null : mwstSetting)
     : Math.abs(parseFloat(digistore24FieldValue(fields, 'transaction_amount', 'amount_brutto', 'amount')) || 0);
   // Hinweise statt stillem Raten: Rückfall auf den Kundenpreis, und USt auf der Gutschrift noch nicht bestätigt
-  const hinweise = [!hatAnteil ? HINWEIS_ANTEIL_FEHLT : '', gutschriftMitUst === 'unbekannt' ? HINWEIS_GUTSCHRIFT_UNBEKANNT : ''].filter(Boolean).join(' · ');
+  const hinweise = [!hatAnteil ? HINWEIS_ANTEIL_FEHLT : '', gutschriftMitUst === 'unbekannt' && mwstSetting !== 'keine' ? HINWEIS_GUTSCHRIFT_UNBEKANNT : ''].filter(Boolean).join(' · ');
 
   return {
     typ: istErstattung ? 'rechnung_eingehend' : 'rechnung_ausgehend',
@@ -9811,13 +9818,13 @@ async function handleDigistore24Webhook(request, url, env, cors) {
       // J4: Gutschrift ohne USt ('nein'): Kleinunternehmer ('keine') wie bisher steuerfrei, Regelbesteuerte mit offenem Satz (die steuerliche Behandlung ist unklar)
       // Zweite Korrekturrunde (R-M5, J4): 'nein' = Digistore24 weist keine USt aus (keine USt-IdNr. hinterlegt): der erhaltene Betrag ist brutto, die USt wird herausgerechnet
       // (Satz 19 gewählt: Beleg mit 19 %, Netto = Betrag / 1,19). Bei anderem Satz oder ohne Wahl bleibt der Satz offen, mit eigenem Hinweis (nicht "kein Satz gewählt").
-      const neinOffen = gutschriftMitUst === 'nein' && mwstSetting !== 'keine' && mwstSetting !== '19';
+      const neinOffen = gutschriftMitUst === 'nein' && mwstSetting !== 'keine' && mwstSetting !== '19' && mwstSetting !== '7'; // U-N2: 7 % wird wie 19 % herausgerechnet (7/107)
       let kategorie = mwstSettingAnwenden(belegData, neinOffen ? 'keine' : mwstSetting); // R2: ohne Wahl kein Satz (satz_offen)
       if (neinOffen) {
         belegData.mwst_satz = 'keine'; delete belegData.kategorie; kategorie = null;
         belegData.buchungstext = `${String(belegData.buchungstext || '').split(` · ${SATZ_OFFEN_HINWEIS}`).join('')} · ${SATZ_OFFEN_PRAEFIX} Gutschrift ohne USt (bei Digistore24 keine USt-IdNr. hinterlegt), Betrag ist brutto: bitte Satz im Beleg prüfen.`;
-      } else if (gutschriftMitUst === 'nein' && mwstSetting === '19') {
-        belegData.buchungstext = `${belegData.buchungstext || ''} · Gutschrift ohne USt (keine USt-IdNr. bei Digistore24): Betrag brutto, USt mit 19 % herausgerechnet.`;
+      } else if (gutschriftMitUst === 'nein' && (mwstSetting === '19' || mwstSetting === '7')) {
+        belegData.buchungstext = `${belegData.buchungstext || ''} · Gutschrift ohne USt (keine USt-IdNr. bei Digistore24): Betrag brutto, USt mit ${mwstSetting} % herausgerechnet.`;
       }
       if (fremdwaehrungAnwenden(belegData, waehrungDigi, mwstSetting)) kategorie = belegData.kategorie || null;
       try {
