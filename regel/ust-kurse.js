@@ -242,6 +242,11 @@ export async function ustKurseTagesLauf(deps) {
         let max = 0;
         let schlecht = null;
         const ezbWerte = {};
+        // Gegenlesung AR N1: Jede Währung der BMF-Liste, die in der CSV steht, muss in der EZB-Antwort vorkommen (sonst bliebe ein Parserfehler genau dieser Währung unentdeckt).
+        // Fehlt eine: der ganze Monat wird nicht übernommen (Alarm, nächster Lauf). Gespeichert werden nur geprüfte Währungen der Liste (RUB ist ausgesetzt und nicht in der Liste).
+        const luecke = Object.keys(kurse).find((w) => BMF_WAEHRUNGEN.includes(w) && mittel[w] === undefined);
+        if (luecke) { await alarmEinmalJeTag(deps, `ezbluecke_${m}`, 'ezb_luecke', { monat: m, waehrung: luecke }, heute); uebersprungen.push(m); continue; }
+        for (const w of Object.keys(kurse)) if (!BMF_WAEHRUNGEN.includes(w) || mittel[w] === undefined) delete kurse[w];
         for (const [w, k] of Object.entries(kurse)) {
           if (mittel[w] === undefined) continue;
           const bp = abweichungBp(k, mittel[w]);

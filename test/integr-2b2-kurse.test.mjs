@@ -247,3 +247,25 @@ test('W1 Endpunkt: Feature ust_kurse aus = 503 FEATURE_AUS; KV-Zwischenspeicher 
   assert.equal((await r2.json()).kurs, '1.1202');
   assert.equal(u.fs.log.anfragen - vorher, 1, 'nur die Feature-Prüfung (config/features), der Kurs kommt aus dem KV');
 });
+
+// Gegenlesung AR N1: eine Währung, die in der EZB-Antwort fehlt, wird nie ungeprüft gespeichert (Parserfehler genau dieser Währung bliebe sonst unentdeckt)
+test('N1 EZB-Antwort ohne eine Währung der BMF-Liste: der ganze Monat wird nicht übernommen, Alarm ezb_luecke, nächster Lauf versucht es erneut; mit vollständiger Antwort werden nur geprüfte Währungen gespeichert', async () => {
+  const kurseOkt = Object.keys(bmfMonate['2026-10']);
+  const fehlt = ['TRY', 'ZAR'].find((w) => kurseOkt.includes(w));
+  assert.ok(fehlt, 'Testdaten enthalten TRY oder ZAR');
+  const u = umgebung({ ezb: async (url) => { const m = /startPeriod=(\d{4}-\d{2})/.exec(String(url))[1]; return new Response(ezbAlle(m, 1, m === '2026-10' ? [fehlt] : []), { status: 200 }); } });
+  const r = await ustKurseTagesLauf(u.deps);
+  const d = u.fs.lies(ustKursPfad(2026));
+  assert.equal(d.monate['2026-10'], undefined, 'Oktober nicht gespeichert');
+  assert.ok(d.monate['2026-09'], 'ein vollständig geprüfter Monat wird gespeichert');
+  assert.ok(r.uebersprungen.includes('2026-10'));
+  const a = u.alarme.find((x) => x.code === 'ezb_luecke');
+  assert.ok(a, JSON.stringify(u.alarme));
+  assert.equal(a.details.monat, '2026-10');
+  assert.equal(a.details.waehrung, fehlt);
+  // vollständig: alle gespeicherten Währungen sind geprüft (stehen in pruefung.ezb_werte)
+  const v = umgebung();
+  await ustKurseTagesLauf(v.deps);
+  const okt = v.fs.lies(ustKursPfad(2026)).monate['2026-10'];
+  for (const w of Object.keys(okt.kurse)) assert.ok(okt.pruefung.ezb_werte[w] !== undefined, `${w} geprüft`);
+});
