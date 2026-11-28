@@ -36,6 +36,7 @@ import {
   snapshotFuer, vergleicheSnapshot, belegeHash, periodePruefen, legacySnapshot, legacyBelegIds, monatAusAbschlussId,
   zeileKannZeitraumBeruehren, legacyBelegRelevant, korrekturSchluessel, vorfilterFenster,
 } from './festschreibung-kern.js';
+import { belegIstServerGesperrt } from './beleg-echtheit.js';
 
 const ZEILEN_MAX = 120;
 const CENT_MAX = 10000000000000;
@@ -196,13 +197,22 @@ function leseAntwort(periodeId, lesen, cors) {
 // Abschluss-Commit: Zwischenstand mit löschen (ohne Vorbedingung; ein fehlendes Dokument zu löschen ist kein Fehler)
 const lesestandLoeschen = (uid, periodeId, aktion, lesen) => (lesen && lesen.lesestand ? [schreibe.loeschen(lesestandPfad(uid, periodeId, aktion))] : []);
 
-// Offene Sperren als Text 'id|updateTime' (Firestore-Listen dürfen keine Listen enthalten)
-const offenEintrag = (id, t) => `${id}|${t || ''}`;
+// Offene Sperren als Text 'id|updateTime' (Firestore-Listen dürfen keine Listen enthalten).
+// M2 (AZ): war der Beleg beim Lesen NICHT vom Server gesperrt (gesperrt !== true), steht ein '|u' dahinter ('id|updateTime|u'): gesperrt_durch wird dann NEU gesetzt
+// statt angehängt, denn der Client kann gesperrt_durch an ungesperrten Belegen frei schreiben (selbst gesetzte Werte wie 'plattformbericht' oder 'kasse' dürfen
+// nicht überleben). Einträge ohne '|u' (auch alle schon gespeicherten) verhalten sich wie zuvor. updateTime ist ein Zeitstempel und nie 'u'.
+const offenEintrag = (id, t, ungesperrt = false) => `${id}|${t || ''}${ungesperrt ? '|u' : ''}`;
 function offenZerlegen(s) {
-  const i = String(s).lastIndexOf('|');
-  return i < 0 ? { id: String(s), t: null } : { id: s.slice(0, i), t: s.slice(i + 1) || null };
+  let text = String(s);
+  let neu = false;
+  if (text.endsWith('|u')) { neu = true; text = text.slice(0, -2); }
+  const i = text.lastIndexOf('|');
+  return i < 0 ? { id: text, t: null, neu } : { id: text.slice(0, i), t: text.slice(i + 1) || null, neu };
 }
-const sperrtSchon = (daten, periodeId) => Array.isArray(daten?.gesperrt_durch) && daten.gesperrt_durch.includes(periodeId);
+// Schon durch diese Periode gesperrt: nur wenn der Server den Beleg gesperrt hat (gesperrt === true). gesperrt_durch allein beweist nichts (M2, Angriff
+// "gesperrt_durch [periodeId] ohne gesperrt: true": der Beleg wäre nie gesperrt worden).
+const sperrtSchon = (daten, periodeId) => belegIstServerGesperrt(daten) && Array.isArray(daten.gesperrt_durch) && daten.gesperrt_durch.includes(periodeId);
+const offenFuer = (id, z) => offenEintrag(id, z?.updateTime, !belegIstServerGesperrt(z?.daten));
 
 // ---------------------------------------------------------------------------------------------
 // Sperr- und Entsperrblöcke
@@ -229,9 +239,14 @@ async function sperrBloecke(fs, uid, periodeId, festDok, kopfDok, zeit) {
     if (fs.rest < 2) return { festDok: dok, fertig: false, gesperrt }; // eine Unteranfrage Reserve für den Abschluss
     const block = offen.slice(0, SPERR_BLOCK).map(offenZerlegen);
     const writes = block.map((b) => ({
-      update: { name: vollerName(dokPfad(uid, b.id)), fields: { gesperrt: { booleanValue: true } } },
-      updateMask: { fieldPaths: ['gesperrt'] },
-      updateTransforms: [{ fieldPath: 'gesperrt_durch', appendMissingElements: { values: [{ stringValue: periodeId }] } }],
+      // M2: Beleg war nicht server-gesperrt: gesperrt_durch NEU setzen ([periodeId], überschreibt Selbstgesetztes); sonst anhängen wie zuvor
+      ...(b.neu
+        ? { update: { name: vollerName(dokPfad(uid, b.id)), fields: { gesperrt: { booleanValue: true }, gesperrt_durch: { arrayValue: { values: [{ stringValue: periodeId }] } } } }, updateMask: { fieldPaths: ['gesperrt', 'gesperrt_durch'] } }
+        : {
+          update: { name: vollerName(dokPfad(uid, b.id)), fields: { gesperrt: { booleanValue: true } } },
+          updateMask: { fieldPaths: ['gesperrt'] },
+          updateTransforms: [{ fieldPath: 'gesperrt_durch', appendMissingElements: { values: [{ stringValue: periodeId }] } }],
+        }),
       // Lesestand der Prüfung: hat sich der Beleg seitdem geändert, passt der geprüfte Snapshot nicht mehr
       currentDocument: b.t ? { updateTime: b.t } : { exists: true },
     }));
@@ -387,7 +402,7 @@ export async function regelFestschreibung(body, env, cors = {}, deps = {}) {
       const nachId = new Map(zeilen.map((z) => [z.id, z]));
       const vorlaeufigKurs = snap.beleg_ids.filter((id) => { const f = nachId.get(id)?.daten?.fremd; return f && typeof f === 'object' && f.status === 'vorlaeufig_kurs_fehlt'; }).length;
       if (snap.ausgeschlossen_anzahl > 0 && body.unvollstaendig_bestaetigt !== true) return fehlerAntwort(400, 'UNVOLLSTAENDIG_NICHT_BESTAETIGT', cors, { ausgeschlossen_anzahl: snap.ausgeschlossen_anzahl, ...(vorlaeufigKurs ? { vorlaeufige_kurs_belege: vorlaeufigKurs } : {}) });
-      const offen = snap.beleg_ids.filter((id) => !sperrtSchon(nachId.get(id)?.daten, periodeId)).map((id) => offenEintrag(id, nachId.get(id)?.updateTime));
+      const offen = snap.beleg_ids.filter((id) => !sperrtSchon(nachId.get(id)?.daten, periodeId)).map((id) => offenFuer(id, nachId.get(id)));
       const neu = {
         art: periode.art, periode: periode.periode, status: 'sperre_laeuft', festgeschrieben_am: zeit, von: 'nutzer', quelle: 'nutzer',
         kern_version: Steuerkern.KERN_VERSION, kern_optionen: snap.kern_optionen, [`snapshot_${periode.art}`]: snap.zeilen, ausgeschlossen_anzahl: snap.ausgeschlossen_anzahl,
@@ -526,7 +541,7 @@ export async function regelFestschreibung(body, env, cors = {}, deps = {}) {
         ids = snap.beleg_ids;
       }
       const nachId = new Map(zeilen.map((z) => [z.id, z]));
-      const offen = ids.filter((id) => !sperrtSchon(nachId.get(id)?.daten, periodeId)).map((id) => offenEintrag(id, nachId.get(id)?.updateTime));
+      const offen = ids.filter((id) => !sperrtSchon(nachId.get(id)?.daten, periodeId)).map((id) => offenFuer(id, nachId.get(id)));
       const { pruefung: _altePruefung, ...altOhnePruefung } = alt; // ABSCHLUSS-FIX: die alte Prüfung gilt für den vorigen Belegstand nicht mehr
       const neu = { ...altOhnePruefung, status: 'sperre_laeuft', belege_hash: await belegeHash(zeilen, ids), belege_anzahl: ids.length, sperre: { offen, gesamt: ids.length, erledigt: ids.length - offen.length }, letzte_anfrage_id: body.anfrage_id };
       neu.audit_seq = naechsteSeq(kopfDok);

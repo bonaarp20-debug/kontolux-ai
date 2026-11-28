@@ -181,7 +181,8 @@ test('Sperre in Blöcken unter kleinem Budget: Wiederaufnahme mit sperren, nie m
 test('Beleg zwischen Prüfung und Sperre geändert: 409 BELEG_GEAENDERT, Abbruch entfernt die gesetzten Sperren, danach neu festschreibbar', async () => {
   const { fs, rufe, snapClient, audit } = umgebung();
   fs.haken.vorCommit = async (writes) => {
-    if (writes.some((w) => w.updateTransforms)) { fs.haken.vorCommit = null; fs.setze(D('b'), { ...B, notiz: 'geändert' }); }
+    // M2: Sperr-Schreibvorgang erkennen (ungesperrte Belege: gesperrt + gesperrt_durch neu gesetzt; server-gesperrte: Anhängen per Transform)
+    if (writes.some((w) => w.updateTransforms || (w.updateMask && w.updateMask.fieldPaths.includes('gesperrt')))) { fs.haken.vorCommit = null; fs.setze(D('b'), { ...B, notiz: 'geändert' }); }
   };
   const r = await rufe({ aktion: 'festschreiben', periode_id: 'ust-2026-Q3', snapshot: snapClient('ust-2026-Q3') });
   assert.equal(r.status, 409);
