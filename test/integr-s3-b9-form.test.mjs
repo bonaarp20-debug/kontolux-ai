@@ -307,3 +307,33 @@ test('Anfrage nachtrag, auszahlung_bank, monat_vollstaendig, zurueckziehen, eins
   assert.equal(anfrageFormPruefen({ ...e, plattform: 'stripe', konto_ref_liste: ['a', 'b', 'c', 'd', 'e', 'f'] }).fehler.feld, 'konto_ref_liste');
   assert.equal(ZEILEN_SCHLUESSEL.includes('extra'), false);
 });
+
+test('Testpflicht 4.6 Nr. 4: kein Kopf der Positivliste und keine Profilrolle trifft ein Verbotsmuster der Negativliste (Ausnahmen: ausser_immer, ausser je Muster, rollen_ausnahmen)', () => {
+  const mm = NEGATIVLISTE.muster_auf_normierten_kopf;
+  const immer = mm.ausser_immer.map((r) => new RegExp(r));
+  const muster = mm.verbotene_muster.map((m) => ({ name: m.name, norm: m.regex ? new RegExp(m.regex) : null, kompakt: m.regex_kompakt ? new RegExp(m.regex_kompakt) : null, ausser: (m.ausser || []).map((r) => new RegExp(r)) }));
+  const trifft = (kopf) => {
+    const kompakt = kopf.replace(/[^a-z0-9]/g, '');
+    if (immer.some((r) => r.test(kopf))) return null;
+    for (const m of muster) if (((m.norm && m.norm.test(kopf)) || (m.kompakt && m.kompakt.test(kompakt))) && !m.ausser.some((r) => r.test(kopf))) return m.name;
+    return null;
+  };
+  for (const [profil, p] of Object.entries(POSITIVLISTE.profile)) for (const kopf of Object.keys(p.spalten)) assert.equal(trifft(kopf), null, `${profil}: ${kopf}`);
+  // das Prüfwerkzeug schlägt an, wenn es soll
+  for (const kopf of ['customer_email', 'payer id', 'billing address', 'note', 'phone number']) assert.notEqual(trifft(kopf), null, kopf);
+});
+
+test('Testpflicht 4.6 Nr. 8b: 10.000 zufällige Plattform-IDs im Typ id werden nie verworfen; eine echte IBAN (ganzer Wert) schon', () => {
+  const ctx = { profil_id: 'stripe_payout_itemized', zusatz_version: 1 };
+  const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  let saat = 12345; const zufall = () => { saat = (saat * 1103515245 + 12345) & 0x7fffffff; return saat; };
+  let verworfen = 0;
+  for (let i = 0; i < 10000; i++) {
+    const laenge = 8 + (zufall() % 40);
+    let id = ['txn_', 'in_', 'sub_', 'ch_', 'acct_', 'po_'][zufall() % 6];
+    for (let k = 0; k < laenge; k++) id += alphabet[zufall() % alphabet.length];
+    if (!zeilenFormPruefen([{ ...zeile({ ref: 'txn_TEST_RND', brutto: 100 }), zusatz: { invoice_id: id } }], ctx).ok) verworfen++;
+  }
+  assert.equal(verworfen, 0);
+  assert.equal(zeilenFormPruefen([{ ...zeile({ ref: 'txn_TEST_RND', brutto: 100 }), zusatz: { invoice_id: 'GB82WEST12345698765432' } }], ctx).ok, false);
+});

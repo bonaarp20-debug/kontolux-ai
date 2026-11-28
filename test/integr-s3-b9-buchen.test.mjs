@@ -603,3 +603,36 @@ test('Router: /plattformbericht ist geschützt, hat ein Ratenlimit, verlangt au�
   assert.match(w, /storageMeta:/);
   assert.match(w, /url\.pathname === PLATTFORMBERICHT_PFAD && body\.aktion === 'einstellungen'/, 'einstellungen (Widerruf) braucht keine bestätigte E-Mail im Router; die Einwilligung prüft der Endpunkt');
 });
+
+test('PayPal buchen: Gebühr STEUERFREI_LAUT_ANBIETER, Beleg mit Namen PayPal und Quelle plattformbericht_paypal, Deckung über paypal:<Capture>, Anbieterland LU nur bei RC_13B_EU', async () => {
+  const fs = welt({ plattform: 'paypal', steuerart: 'STEUERFREI_LAUT_ANBIETER' });
+  fs.setze(P.beleg('beleg_webhook_PP_0001'), { typ: 'rechnung_ausgehend', betrag: 50, betrag_netto: 50, mwst_satz: 'keine', bezahlt: true, bezahlt_am: TAG, quelle: 'paypal_webhook', absender: 'Kunde', createdAt: '2026-10-14T09:00:00.000Z', plattform_ref: 'paypal:CAP_TEST_0001' });
+  const z = zeile({ ref: 'PAYPAL_TEST_0001', brutto: 5000, gebuehr: -150, bezug_ref: 'CAP_TEST_0001', saldo_wirkung: 'credit', art_roh: 't0006' }, 'paypal');
+  const best = { gebuehr_steuerart: { wert: 'STEUERFREI_LAUT_ANBIETER', hinweis_version: '2026-11-1', gebuehr_summe_cent: 150 } };
+  const r = await post(fs, anfrage('buchen', [z], { plattform: 'paypal', bestaetigungen: best }));
+  assert.equal(r.status, 200, JSON.stringify(r.j));
+  assert.equal(r.j.ergebnis, 'gebucht');
+  const d = fs.lies(P.beleg(r.j.belege[0].beleg_id));
+  assert.deepEqual([d.quelle, d.name, d.absender, d.gebuehr_steuerart, d.steuer.steuerfall, d.steuer.gegenpartei, d.steuer.summe.brutto_cent, d.buchungstext], ['plattformbericht_paypal', 'PayPal', 'PayPal', 'STEUERFREI_LAUT_ANBIETER', 'E_INLAND_OHNE_VORSTEUER', null, 150, 'PayPal Gebühren 14.10.2026, 1 Zahlungen']);
+  assert.equal(r.j.pakete[0].startsWith('pp_paypal_20261014_'), true);
+  assert.equal(fs.lies(P.index('paypal')).pakete.length, 1);
+  // RC_13B_EU bei PayPal: Anbieterland LU
+  const fs2 = welt({ plattform: 'paypal', steuerart: 'RC_13B_EU' });
+  fs2.setze(P.beleg('beleg_webhook_PP_0001'), fs.lies(P.beleg('beleg_webhook_PP_0001')));
+  const r2 = await post(fs2, anfrage('buchen', [z], { plattform: 'paypal', bestaetigungen: { gebuehr_steuerart: { wert: 'RC_13B_EU', hinweis_version: '2026-11-1', gebuehr_summe_cent: 150 } } }));
+  assert.equal(fs2.lies(P.beleg(r2.j.belege[0].beleg_id)).steuer.gegenpartei.land, 'LU');
+});
+
+test('Unteranfragen (Budget U, Vertrag 11): die tatsächlichen Anfragen eines Aufrufs bleiben unter der Formel U(Z, G, K) und weit unter 400, auch mit vielen Zeilen', async () => {
+  const fs = welt();
+  const zeilenListe = [];
+  for (let i = 0; i < 300; i++) zeilenListe.push(zeile({ ref: `txn_TEST_B${String(i).padStart(4, '0')}`, brutto: 1000 + i, gebuehr: -30, bezug_ref: `pi_TEST_B${i}` }));
+  fs.log.anfragen = 0;
+  const v = await post(fs, anfrage('vorschau', zeilenListe));
+  assert.equal(v.status, 200, JSON.stringify(v.j).slice(0, 300));
+  const Z = 300; const G = 300; const K = 0;
+  const u = 8 + 2 * Math.ceil(Z / 30) + Math.ceil(G / 50) + 10 + 3 * K;
+  assert.ok(fs.log.anfragen <= u, `Anfragen ${fs.log.anfragen} gegen U ${u}`);
+  assert.ok(fs.log.anfragen < 400);
+  assert.ok(JSON.stringify(v.j).length < 100 * 1024, 'Antwort höchstens 100 KB, beispiele höchstens 20 je Code');
+});
