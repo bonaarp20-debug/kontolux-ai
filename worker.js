@@ -8192,7 +8192,7 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         // R2: kein Standardwert mehr. null = noch nichts gewählt: die App zeigt "Bitte wählen", der Worker legt Belege
         // ohne Satz an (resolveMwstKategorie, satz_offen). Gespeicherte Werte werden unverändert geliefert.
         mwstSetting: firestoreValue(fields.mwst_setting) || null,
-        ...(plattform === 'ablefy' ? { verkaufsmodell: firestoreValue(fields.verkaufsmodell) || null } : {}),
+        ...(plattform === 'ablefy' ? { verkaufsmodell: firestoreValue(fields.verkaufsmodell) || null, nurBestellereignisse: !!firestoreValue(fields.ablefy_nur_bestellung) } : {}),
         // Digistore24: weist die Gutschrift Umsatzsteuer aus? 'ja' | 'nein' | 'unbekannt' (Standard bei Bestandsintegrationen)
         ...(plattform === 'digistore24' ? { gutschriftMitUst: gutschriftMitUstWert(firestoreValue(fields.gutschrift_mit_ust)) } : {}),
         letzterEmpfang: firestoreValue(fields.letzter_empfang)
@@ -10638,10 +10638,14 @@ const ABLEFY_PDF_HOSTS = ['ablefy.io', 'ablefy.com', 'myablefy.com', 'elopage.co
 // "Alle Raten bezahlt" (einmal am Ende, siehe Sektions-Kommentar): kein Ereignis je Zahlung
 const ABLEFY_ABSCHLUSS_EVENTS = new Set(['order.installment.paid', 'order.limited_subscription.paid']);
 
+const ABLEFY_HINWEIS_NUR_BESTELLUNG = 'Nur Bestellereignisse abonniert: Raten einzeln nicht erfasst, bitte payment.successful abonnieren.';
+
 const ABLEFY_BUCHEN_EVENTS = new Set([
   'order.one_time.paid', 'order.installment.paid', 'order.limited_subscription.paid', 'payment.successful'
 ]);
 // Rückbuchungen (Kartenzahlung zurückgebucht): Abfluss wie eine Erstattung, mit Hinweis. Die Gebühr der Rückbuchung steht nicht in der Nutzlast und wird nicht gebucht.
+// Rückbuchung aufgehoben (der Verkäufer gewinnt den Streitfall): das Geld ist wieder da, die gebuchte Rückbuchung wird gegengebucht (Einnahme mit Hinweis)
+const ABLEFY_AUFHEBUNG_EVENTS = new Set(['chargeback.canceled']);
 const ABLEFY_RUECKBUCHUNG_EVENTS = new Set([
   'chargeback.successful', 'order.one_time.chargebacked', 'order.installment.chargebacked', 'order.subscription.chargebacked', 'order.limited_subscription.chargebacked'
 ]);
@@ -10649,6 +10653,15 @@ const ABLEFY_REFUND_EVENTS = new Set([
   'order.one_time.refunded', 'order.installment.refunded', 'order.subscription.refunded',
   'order.limited_subscription.refunded', 'refund.successful'
 ]);
+
+// Bestellereignisse, die eine ganze Bestellung zusammenfassen ("alle Raten bezahlt", "vollständig erstattet", "vollständig zurückgebucht"): kein Ereignis je Zahlung.
+// Sie werden nicht gebucht, wenn zur Bestellung schon Einzelereignisse derselben Art gebucht sind (Art des Bestellmarkers: einnahme, erstattung, rueckbuchung).
+function ablefyBestellSammelArt(eventType) {
+  if (ABLEFY_ABSCHLUSS_EVENTS.has(eventType)) return 'einnahme';
+  if (ABLEFY_REFUND_EVENTS.has(eventType) && eventType.startsWith('order.')) return 'erstattung';
+  if (ABLEFY_RUECKBUCHUNG_EVENTS.has(eventType) && eventType.startsWith('order.')) return 'rueckbuchung';
+  return null;
+}
 
 /**
  * Baut einen stabilen, dateiname-/Firestore-ID-tauglichen Schlüssel aus order_id + Event-Typ +
@@ -10662,8 +10675,9 @@ const ABLEFY_REFUND_EVENTS = new Set([
  */
 function ablefyEventKey(orderId, eventType, payload) {
   const p = payload || {};
-  const zahlungId = p.id || p.transaction_id || p.payment_id || p.refunded_transfer_id;
-  const rest = zahlungId ? String(zahlungId) : `${p.success_date || p.created_date || p.created_at || ''}_${p.revenue || p.amount || ''}`;
+  // refunded_transfer_id bezeichnet die erstattete Ursprungszahlung (zwei Teilerstattungen teilen sie): nie allein als Schlüssel, nur mit Datum und Betrag
+  const zahlungId = p.id || p.transaction_id || p.payment_id;
+  const rest = zahlungId ? String(zahlungId) : `${p.refunded_transfer_id || ''}_${p.success_date || p.success_date_utc || p.created_date || p.created_at || ''}_${p.revenue || p.amount || ''}`;
   return `${orderId}_${eventType}_${rest}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
 }
 
@@ -10695,20 +10709,22 @@ async function ablefyFamilieBeanspruchen(userId, orderId, art, familie, zahlungs
   throw new Error(`Ablefy-Zahlungsmarker fehlgeschlagen (${res.status})`);
 }
 
-// Marker je Bestellung: "Zahlungen dieser Bestellung kommen über payment.successful". Lesefehler wirft (der Handler antwortet 503).
-async function ablefyBestellungMarkerPfad(userId, orderId) {
-  return `users/${userId}/webhook_processed/ablefy_bestellung_${(await sha256Hex(`${userId}|${orderId}`)).slice(0, 32)}`;
+// Marker je Bestellung und Art: "Einzelereignisse dieser Bestellung (Zahlung, Erstattung, Rückbuchung) kommen über payment.successful, refund.successful bzw.
+// chargeback.successful". Lesefehler wirft (der Handler antwortet 503).
+async function ablefyBestellungMarkerPfad(userId, orderId, art) {
+  return `users/${userId}/webhook_processed/ablefy_bestellung_${(await sha256Hex(`${userId}|${orderId}|${art}`)).slice(0, 32)}`;
 }
-async function ablefyBestellungMitZahlungen(userId, orderId, adminToken) {
-  return !!(await firestoreGetDoc(await ablefyBestellungMarkerPfad(userId, orderId), adminToken));
+async function ablefyBestellungMitEinzelereignissen(userId, orderId, art, adminToken) {
+  return !!(await firestoreGetDoc(await ablefyBestellungMarkerPfad(userId, orderId, art), adminToken));
 }
-async function ablefyBestellungMitZahlungenMerken(userId, orderId, adminToken) {
-  const res = await fetch(`https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${await ablefyBestellungMarkerPfad(userId, orderId)}`, {
+// Legt den Marker nur beim ersten Mal an (ein Schreibvorgang je Bestellung und Art, nicht je Zahlung); 409/412 = schon da.
+async function ablefyBestellungMitEinzelereignissenMerken(userId, orderId, art, adminToken) {
+  const res = await fetch(`https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${await ablefyBestellungMarkerPfad(userId, orderId, art)}?currentDocument.exists=false`, {
     method: 'PATCH',
     headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ fields: { processed_at: { timestampValue: new Date().toISOString() } } })
   });
-  if (!res.ok) throw new Error(`Ablefy-Bestellmarker fehlgeschlagen (${res.status})`);
+  if (!res.ok && res.status !== 409 && res.status !== 412) throw new Error(`Ablefy-Bestellmarker fehlgeschlagen (${res.status})`);
 }
 
 /**
@@ -10823,10 +10839,10 @@ function ablefyBuchungsbetrag(payload, modell, mwstSetting) {
   return netto > 0 ? plattformAnteilBrutto(netto, mwstSetting) : 0;
 }
 
-function ablefyEventToBeleg(payload, istRueckerstattung, modell = 'reseller', mwstSetting = null, istRueckbuchung = false) {
+function ablefyEventToBeleg(payload, istRueckerstattung, modell = 'reseller', mwstSetting = null, istRueckbuchung = false, istAufhebung = false) {
   const productName = payload.product?.name || null;
   const email = payload.payer?.email || payload.email || null;
-  const gueltigesDatum = parseAblefyDatum(payload.success_date || payload.created_date || payload.success_date_utc || payload.created_date_utc || payload.created_at); // ISO mit Zone vor dem Kaufdatum
+  const gueltigesDatum = parseAblefyDatum(payload.success_date || payload.success_date_utc || payload.created_date || payload.created_date_utc || payload.created_at); // Zahlungszeit (success_date, ISO mit Zone zuerst) vor dem Kaufdatum
   const monatJahr = BERLIN_MONAT_JAHR_FORMATTER.format(gueltigesDatum);
   const betrag = ablefyBuchungsbetrag(payload, modell, mwstSetting);
   const quelle = 'ablefy_webhook';
@@ -10863,8 +10879,8 @@ function ablefyEventToBeleg(payload, istRueckerstattung, modell = 'reseller', mw
     bezahlt_am: berlinDatumAlsString(gueltigesDatum),
     mwst_satz: 'keine',
     quelle,
-    name: productName ? `Ablefy: ${productName} ${monatJahr}` : `Ablefy-Zahlung ${monatJahr}`,
-    buchungstext: `Ablefy${reseller ? '-Gutschrift' : ''}${zusatz}${productName ? `: ${productName}` : ''}${email ? ` – ${email}` : ''}`
+    name: istAufhebung ? `Ablefy-Rückbuchung aufgehoben${productName ? `: ${productName}` : ''} ${monatJahr}` : (productName ? `Ablefy: ${productName} ${monatJahr}` : `Ablefy-Zahlung ${monatJahr}`),
+    buchungstext: `Ablefy${reseller ? '-Gutschrift' : ''}${zusatz}${productName ? `: ${productName}` : ''}${email ? ` – ${email}` : ''}${istAufhebung ? ' · Rückbuchung aufgehoben (chargeback.canceled): die gebuchte Rückbuchung wird gegengebucht.' : ''}`
   };
 }
 
@@ -10917,7 +10933,8 @@ async function handleAblefyWebhook(request, url, env, cors) {
 
     const istRueckbuchung = ABLEFY_RUECKBUCHUNG_EVENTS.has(eventType);
     const istRueckerstattung = ABLEFY_REFUND_EVENTS.has(eventType) || istRueckbuchung;
-    const istEinnahme = ABLEFY_BUCHEN_EVENTS.has(eventType);
+    const istAufhebung = ABLEFY_AUFHEBUNG_EVENTS.has(eventType);
+    const istEinnahme = ABLEFY_BUCHEN_EVENTS.has(eventType) || istAufhebung;
     if (!istEinnahme && !istRueckerstattung) {
       // z.B. order.created, order.cancelled, ... — trotzdem 200, sonst retryt Ablefy sinnlos ein
       // Event, das wir nie verarbeiten werden (analoges Muster zu handleStripeWebhook).
@@ -10927,7 +10944,7 @@ async function handleAblefyWebhook(request, url, env, cors) {
     }
 
     const ablefyModell = firestoreValue(configFields.verkaufsmodell) === 'eigener_name' ? 'eigener_name' : 'reseller';
-    const belegData = ablefyEventToBeleg(payload, istRueckerstattung, ablefyModell, firestoreValue(configFields.mwst_setting) || null, istRueckbuchung);
+    const belegData = ablefyEventToBeleg(payload, istRueckerstattung, ablefyModell, firestoreValue(configFields.mwst_setting) || null, istRueckbuchung, istAufhebung);
     if (!(belegData.betrag > 0)) {
       return new Response(JSON.stringify({ received: true, ignored: 'kein_betrag' }), {
         status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'ohne_betrag' }
@@ -10938,16 +10955,19 @@ async function handleAblefyWebhook(request, url, env, cors) {
     const familie = eventType.startsWith('order.') ? 'bestellung' : 'zahlung';
     // Schlüssel der Zahlung über beide Familien: Zahlungstag und Betrag (die Zahlungs-ID gibt es nur im Zahlungsereignis, nicht im Bestellereignis)
     const zahlungsSchluessel = `${belegData.bezahlt_am}|${Math.round(belegData.betrag * 100)}`;
-    let geltendeFamilie;
+    let geltendeFamilie, sammelArt = null, artMarker = 'einnahme';
     try {
-      // "Alle Raten bezahlt" (Abschlussereignis): wurden die Raten dieser Bestellung über payment.successful gebucht, gibt es nichts zu buchen
-      if (!istRueckerstattung && ABLEFY_ABSCHLUSS_EVENTS.has(eventType) && await ablefyBestellungMitZahlungen(userId, orderId, adminToken)) {
-        return new Response(JSON.stringify({ received: true, ignored: 'raten_ueber_zahlungsereignisse' }), {
+      // Sammelereignis der Bestellung ("alle Raten bezahlt", "vollständig erstattet", "vollständig zurückgebucht"): wurden die Einzelereignisse dieser Art
+      // zur Bestellung schon gebucht, gibt es nichts zu buchen (sonst wäre z. B. 3 × 40 € Erstattung plus 120 € Bestellereignis = 240 € statt 120 €)
+      sammelArt = ablefyBestellSammelArt(eventType);
+      if (sammelArt && await ablefyBestellungMitEinzelereignissen(userId, orderId, sammelArt, adminToken)) {
+        return new Response(JSON.stringify({ received: true, ignored: 'einzelereignisse_schon_gebucht' }), {
           status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'duplikat' }
         });
       }
-      geltendeFamilie = await ablefyFamilieBeanspruchen(userId, orderId, istRueckbuchung ? 'rueckbuchung' : (istRueckerstattung ? 'erstattung' : 'einnahme'), familie, zahlungsSchluessel, adminToken);
-      if (!istRueckerstattung && geltendeFamilie === 'zahlung' && familie === 'zahlung') await ablefyBestellungMitZahlungenMerken(userId, orderId, adminToken);
+      artMarker = istAufhebung ? 'rueckbuchung_aufgehoben' : (istRueckbuchung ? 'rueckbuchung' : (istRueckerstattung ? 'erstattung' : 'einnahme'));
+      geltendeFamilie = await ablefyFamilieBeanspruchen(userId, orderId, artMarker, familie, zahlungsSchluessel, adminToken);
+      if (geltendeFamilie === 'zahlung' && familie === 'zahlung' && !istAufhebung) await ablefyBestellungMitEinzelereignissenMerken(userId, orderId, artMarker, adminToken);
     } catch (e) {
       // Marker nicht lesbar oder nicht schreibbar: weder doppelt buchen noch verwerfen, Ablefy soll wiederholen
       console.error('Ablefy-Webhook: Zahlungsmarker nicht verfügbar, Wiederholung angefordert:', e.message, 'userId=', kurz(userId));
@@ -10958,6 +10978,11 @@ async function handleAblefyWebhook(request, url, env, cors) {
         status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'duplikat' }
       });
     }
+
+    // Zweite Korrekturrunde (R-M3): Ein Abschlussereignis ohne gebuchte Einzelzahlungen heißt, dass nur Bestellereignisse abonniert sind. Dann fehlen Raten 1 bis n−1
+    // und Abo-Zahlungen. Hinweis am Beleg; der Zustand steht in der Karte (get: nurBestellereignisse), bis eine Zahlung über payment.successful kommt.
+    const nurBestellung = sammelArt === 'einnahme';
+    if (nurBestellung) belegData.buchungstext = `${belegData.buchungstext || ''} · ${ABLEFY_HINWEIS_NUR_BESTELLUNG}`.replace(/^ · /, '');
 
     // ── MwSt-Setting + Sachkonto — nur für die Einnahme, nicht für die Rückerstattung, analog
     // zu handleStripeWebhook (charge.refunded bekommt dort ebenfalls keine Einnahmen-Kategorie).
@@ -11010,6 +11035,16 @@ async function handleAblefyWebhook(request, url, env, cors) {
     // bei den anderen Plattformen (siehe handleStripeWebhook für die ausführliche Begründung).
     await markAsProcessed(userId, eventKey, adminToken);
     await incrementWebhookBelegCount(userId, env);
+    // Zustand für die Karte (R-M3): setzen bei Abschlussereignis ohne Einzelzahlungen, löschen sobald eine Zahlung über payment.successful kommt (Schreiben nur bei Änderung)
+    const zustandGesetzt = !!firestoreValue(configFields.ablefy_nur_bestellung);
+    if (nurBestellung !== zustandGesetzt && (nurBestellung || (familie === 'zahlung' && !istRueckerstattung))) {
+      try {
+        await fetch(`https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/users/${userId}/webhook_secrets/ablefy?updateMask.fieldPaths=ablefy_nur_bestellung&currentDocument.exists=true`, {
+          method: 'PATCH', headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fields: nurBestellung ? { ablefy_nur_bestellung: { stringValue: new Date().toISOString() } } : {} })
+        });
+      } catch (e) { console.warn('Ablefy-Zustand nicht gespeichert:', e.message); }
+    }
 
     if (result.tagesbewegungWarnung) {
       console.error('Ablefy-Webhook:', result.tagesbewegungWarnung, 'docId=', result.docId, 'userId=', kurz(userId));

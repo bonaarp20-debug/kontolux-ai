@@ -1,7 +1,7 @@
 // Integrationen Stufe 1, Ablefy: Fehler 6 (Zeitzone), 7 (eine Ereignisfamilie je Zahlung), 8 (Zahlenformat), 9 (PDF nur von Ablefy-Hosts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { zuruecksetzen, config, post, belege, w, S, api } from './integr-s1-helfer.mjs';
+import { zuruecksetzen, config, post, settings, belege, w, S, api } from './integr-s1-helfer.mjs';
 
 const J = { 'Content-Type': 'application/json' };
 const zahlung = (extra = {}) => ({ event: 'order.one_time.paid', order_id: 'A-1', created_at: '25.06.2026 14:54', revenue: '119.00', currency: 'EUR', product: { name: 'Kurs' }, payer: { email: 'p@example.com' }, ...extra });
@@ -54,14 +54,14 @@ test('Ablefy: order.*.refunded und refund.successful zur selben Bestellung buche
   assert.equal(belege('ablefy_webhook').filter((b) => w(b, 'typ') === 'rechnung_eingehend').length, 1);
 });
 
-test('Ablefy: Raten derselben Bestellung (gleiche Familie, andere Zeit) buchen weiter einzeln, Wiederholung bleibt Duplikat, Zahlung und Erstattung stören sich nicht', async () => {
+test('Ablefy: Einzelzahlungen einer Bestellung (payment.successful je Rate, eigene success_date) buchen einzeln, Wiederholung bleibt Duplikat, ein Bestellereignis zur selben Zahlung und eine Erstattung stören sich nicht', async () => {
   zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
-  await sende(zahlung({ event: 'order.installment.paid', order_id: 'R-1', created_at: '01.06.2026 10:00' }));
-  await sende(zahlung({ event: 'order.installment.paid', order_id: 'R-1', created_at: '01.07.2026 10:00' }));
-  await sende(zahlung({ event: 'order.installment.paid', order_id: 'R-1', created_at: '01.07.2026 10:00' }));
-  await sende(zahlung({ event: 'payment.successful', order_id: 'R-1', created_at: '01.07.2026 10:00' }));
+  await sende(zahlung({ event: 'payment.successful', order_id: 'R-1', created_at: '01.06.2026 10:00', success_date: '2026-06-01T10:00Z', id: 'r1' }));
+  await sende(zahlung({ event: 'payment.successful', order_id: 'R-1', created_at: '01.06.2026 10:00', success_date: '2026-07-01T10:00Z', id: 'r2' }));
+  await sende(zahlung({ event: 'payment.successful', order_id: 'R-1', created_at: '01.06.2026 10:00', success_date: '2026-07-01T10:00Z', id: 'r2' })); // Wiederholung
+  await sende(zahlung({ event: 'order.one_time.paid', order_id: 'R-1', created_at: '01.06.2026 10:00', success_date: '2026-07-01T10:00Z' })); // dieselbe Zahlung über die andere Familie
   assert.equal(belege('ablefy_webhook').length, 2);
-  await sende(zahlung({ event: 'refund.successful', order_id: 'R-1', created_at: '02.07.2026 10:00' }));
+  await sende(zahlung({ event: 'refund.successful', order_id: 'R-1', created_at: '01.06.2026 10:00', success_date: '2026-07-02T10:00Z', id: 'f1' }));
   assert.equal(belege('ablefy_webhook').length, 3);
 });
 
@@ -188,4 +188,64 @@ test('Ablefy-Bericht W4: chargeback.successful und order.*.chargebacked buchen e
   // eine Erstattung derselben Zahlung schluckt die Rückbuchung nicht (eigene Art)
   await sende(zahlung({ event: 'refund.successful', order_id: 'CB-1', id: 'r1', success_date: '2026-06-20T10:00Z' }));
   assert.equal(belege('ablefy_webhook').filter((b) => w(b, 'typ') === 'rechnung_eingehend').length, 2);
+});
+
+// ── Zweite Korrekturrunde: R-M1, R-M2, R-M3, R-N1, R-N2 ──────────────────────────────────────────────────
+const summe = (liste) => Math.round(liste.reduce((a, b) => a + (w(b, 'betrag') || 0), 0) * 100) / 100;
+const abfluesse = () => belege('ablefy_webhook').filter((b) => w(b, 'typ') === 'rechnung_eingehend');
+
+test('R-M1: drei Teilerstattungen zu je 40 € und danach order.installment.refunded über 120 € ergeben 120 €, nicht 240 € (auch in der anderen Reihenfolge und bei Rückbuchungen)', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  for (const id of ['a', 'b', 'c']) await sende(zahlung({ event: 'refund.successful', order_id: 'RM1', revenue: '40.00', id, success_date: `2026-07-0${id === 'a' ? 1 : id === 'b' ? 2 : 3}T10:00Z` }));
+  await sende(zahlung({ event: 'order.installment.refunded', order_id: 'RM1', revenue: '120.00', success_date: '2026-07-04T10:00Z' }));
+  assert.equal(summe(abfluesse()), 120);
+  // umgekehrt: erst das Bestellereignis (vollständig erstattet), danach die gleiche Erstattung als Einzelereignis
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'order.one_time.refunded', order_id: 'RM1b', revenue: '120.00', success_date: '2026-07-04T10:00Z' }));
+  await sende(zahlung({ event: 'refund.successful', order_id: 'RM1b', revenue: '120.00', id: 'x', success_date: '2026-07-04T10:00Z' }));
+  assert.equal(summe(abfluesse()), 120);
+  // Rückbuchung
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'chargeback.successful', order_id: 'RM1c', revenue: '50.00', id: 'cb1', success_date: '2026-07-01T10:00Z' }));
+  await sende(zahlung({ event: 'order.installment.chargebacked', order_id: 'RM1c', revenue: '120.00', success_date: '2026-07-05T10:00Z' }));
+  assert.equal(summe(abfluesse()), 50);
+});
+
+test('R-M2: chargeback.canceled (Verkäufer gewinnt) bucht die Rückbuchung gegen (Einnahme mit Hinweis), einmal; Wiederholung bleibt Duplikat', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'payment.successful', order_id: 'CC-1', id: 'z1', success_date: '2026-06-01T10:00Z' }));
+  await sende(zahlung({ event: 'chargeback.successful', order_id: 'CC-1', id: 'c1', success_date: '2026-06-20T10:00Z' }));
+  const r = await sende(zahlung({ event: 'chargeback.canceled', order_id: 'CC-1', id: 'c1', success_date: '2026-07-05T10:00Z' }));
+  assert.equal(r.status, 200);
+  await sende(zahlung({ event: 'chargeback.canceled', order_id: 'CC-1', id: 'c1', success_date: '2026-07-05T10:00Z' }));
+  const einnahmen = belege('ablefy_webhook').filter((b) => w(b, 'typ') === 'rechnung_ausgehend');
+  assert.equal(einnahmen.length, 2);
+  assert.equal(abfluesse().length, 1);
+  const gegen = einnahmen.find((b) => /aufgehoben/.test(String(w(b, 'buchungstext'))));
+  assert.ok(gegen, 'Gegenbuchung mit Hinweis "Rückbuchung aufgehoben"');
+  assert.equal(w(gegen, 'betrag'), 119);
+});
+
+test('R-M3: Bestellabschluss ohne payment.successful (nur Bestellereignisse abonniert) bekommt einen Hinweis am Beleg und die Karte meldet den Zustand in get; payment.successful löscht ihn wieder', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'order.installment.paid', order_id: 'N-1', revenue: '120.00', success_date: '2026-08-01T10:00Z' }));
+  const b = belege('ablefy_webhook')[0];
+  assert.match(w(b, 'buchungstext'), /Nur Bestellereignisse abonniert: Raten einzeln nicht erfasst, bitte payment\.successful abonnieren/);
+  assert.equal((await settings({ action: 'get', plattform: 'ablefy' })).body.nurBestellereignisse, true);
+  await sende(zahlung({ event: 'payment.successful', order_id: 'N-2', revenue: '30.00', id: 'p1', success_date: '2026-08-02T10:00Z' }));
+  assert.equal((await settings({ action: 'get', plattform: 'ablefy' })).body.nurBestellereignisse, false);
+  assert.ok(!/Nur Bestellereignisse/.test(w(belege('ablefy_webhook').find((x) => w(x, 'betrag') === 30), 'buchungstext')));
+});
+
+test('R-N1: success_date_utc (Zahlungszeit) hat Vorrang vor created_date (Kaufdatum)', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'payment.successful', order_id: 'D-1', created_at: undefined, created_date: '2026-06-01T10:00Z', success_date_utc: '15.08.2026 10:00', id: 'd1', invoice_number: 'D-1' }));
+  assert.equal(w(beleg('D-1'), 'bezahlt_am'), '2026-08-15');
+});
+
+test('R-N2: zwei Teilerstattungen derselben Zahlung ohne eigene ID (nur refunded_transfer_id) werden beide gebucht', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'refund.successful', order_id: 'TR-1', refunded_transfer_id: 'T9', revenue: '20.00', success_date: '2026-08-01T10:00Z' }));
+  await sende(zahlung({ event: 'refund.successful', order_id: 'TR-1', refunded_transfer_id: 'T9', revenue: '30.00', success_date: '2026-08-05T10:00Z' }));
+  assert.equal(abfluesse().length, 2);
 });
