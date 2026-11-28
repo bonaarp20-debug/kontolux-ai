@@ -17,7 +17,7 @@ import { schreibe, kodiereFelder, FirestoreFehler, BudgetFehler } from './firest
 import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
 import { aktuellPfad } from './steuerprofil.js';
 import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
-import { korrekturBauen, istFremdwaehrungstext, PLATTFORM_QUELLEN, fremdErstattungAus, ersteFestePeriode, doppelteErstattungMitRef, GRUND_DUPLIKAT } from './erstattung-korrektur.js';
+import { korrekturBauen, istFremdwaehrungstext, PLATTFORM_QUELLEN, fremdErstattungAus, ersteFestePeriode, doppelteErstattungMitRef, GRUND_DUPLIKAT, GRUND_MOEGLICHES_DUPLIKAT, duplikatEntscheid } from './erstattung-korrektur.js';
 
 export const ZUORDNEN_AKTION = 'erstattung_zuordnen';
 const DOK_ID_MUSTER = /^[A-Za-z0-9_.-]{1,200}$/;
@@ -27,8 +27,9 @@ const istTag = (x) => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && 
 export function eingabeFehler(body) {
   if (body.aktion !== ZUORDNEN_AKTION) return 'AKTION_UNBEKANNT';
   // token setzt der Router bei jedem geschützten Pfad (wie bei klaerung_beleg, vierte Korrekturrunde H-1); es wird hier nicht verwendet
-  if (!nurSchluessel(body, ['aktion', 'anfrage_id', 'erstattung_id', 'ursprung_id', 'altfall_bestaetigt', 'userId', 'token'])) return 'SCHLUESSEL_UNBEKANNT';
+  if (!nurSchluessel(body, ['aktion', 'anfrage_id', 'erstattung_id', 'ursprung_id', 'altfall_bestaetigt', 'duplikat_bestaetigt', 'userId', 'token'])) return 'SCHLUESSEL_UNBEKANNT';
   if (Object.hasOwn(body, 'altfall_bestaetigt') && typeof body.altfall_bestaetigt !== 'boolean' && body.altfall_bestaetigt !== undefined) return 'ALTFALL_BESTAETIGUNG_UNGUELTIG';
+  if (Object.hasOwn(body, 'duplikat_bestaetigt') && typeof body.duplikat_bestaetigt !== 'boolean' && body.duplikat_bestaetigt !== undefined) return 'DUPLIKAT_BESTAETIGUNG_UNGUELTIG';
   if (!ANFRAGE_ID_MUSTER.test(String(body.anfrage_id || ''))) return 'ANFRAGE_ID_UNGUELTIG';
   for (const k of ['erstattung_id', 'ursprung_id']) if (typeof body[k] !== 'string' || !DOK_ID_MUSTER.test(body[k])) return 'BELEG_ID_UNGUELTIG';
   if (body.erstattung_id === body.ursprung_id) return 'BELEG_IDS_GLEICH';
@@ -126,14 +127,24 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     const art = e.korrektur_art === 'rueckbuchung' ? 'rueckbuchung' : 'erstattung';
     const basis = { erstattung: true, korrektur_art: art, ...(typeof e.plattform_ref === 'string' && e.plattform_ref ? { plattform_ref: e.plattform_ref } : {}), datum: tag };
     // AV-M2: dieselbe Erstattung (gleiche plattform_ref) ist schon einem Verkauf zugeordnet (auch einem anderen): nicht doppelt mindern. Gleiches Original: korrekturBauen (Grund duplikat_erstattung).
+    // A-1 / A-2: eine MÖGLICHE Doppelung (gleiche Referenz einer strengen Plattform mit gleichem Betrag und Tag, oder gleicher Betrag und Tag ohne Referenz, wie bei echten Altfällen) ist eine Rückfrage:
+    // 409 MOEGLICHES_DUPLIKAT; nur mit ausdrücklichem duplikat_bestaetigt: true wird zugeordnet. Dieselbe Erstattung bei Stripe/Mollie (gleiche re_...-Referenz) bleibt eine harte Ablehnung.
+    const duplikatModus = body.duplikat_bestaetigt === true ? 'bestaetigt' : 'rueckfrage';
     const duplikat = () => fehlerAntwort(409, 'DUPLIKAT_ERSTATTUNG', cors, { grund: GRUND_DUPLIKAT });
-    try { if (!fremdErst && await doppelteErstattungMitRef(fs, uid, { ref: e.plattform_ref, quelle: e.quelle, art, betragCent: cent, tag }, body.erstattung_id)) return duplikat(); } catch (err) { if (err instanceof BudgetFehler) throw err; return fehlerAntwort(503, 'LESEFEHLER', cors); }
+    const rueckfrage = () => fehlerAntwort(409, 'MOEGLICHES_DUPLIKAT', cors, { grund: GRUND_MOEGLICHES_DUPLIKAT });
+    const antwortDuplikat = (g) => (g === GRUND_DUPLIKAT ? duplikat() : rueckfrage());
+    try {
+      if (!fremdErst) {
+        const dup = duplikatEntscheid(await doppelteErstattungMitRef(fs, uid, { ref: e.plattform_ref, quelle: e.quelle, art, betragCent: cent, tag }, body.erstattung_id), duplikatModus);
+        if (dup) return antwortDuplikat(dup);
+      }
+    } catch (err) { if (err instanceof BudgetFehler) throw err; return fehlerAntwort(503, 'LESEFEHLER', cors); }
     const r = await korrekturBauen({
       fs, uid, profil, docId: body.erstattung_id, tag, cent, art, bezugRef: typeof o.plattform_ref === 'string' ? o.plattform_ref : null,
       orig: { id: body.ursprung_id, daten: o }, erst: { betrag: e.betrag, quelle: e.quelle, createdAt: e.createdAt, buchungstext: e.buchungstext, name: e.name, absender: e.absender },
-      felder: kodiereFelder(e), zeit, basis, optionen, fremdErst,
+      felder: kodiereFelder(e), zeit, basis, optionen, fremdErst, duplikatModus,
     });
-    if (r.grund === GRUND_DUPLIKAT) return duplikat();
+    if (r.grund === GRUND_DUPLIKAT || r.grund === GRUND_MOEGLICHES_DUPLIKAT) return antwortDuplikat(r.grund);
     if (r.grund) return r.grund === 'lesefehler' ? fehlerAntwort(503, 'LESEFEHLER', cors) : abgelehnt(r.grund, r.periode_id || null);
     const felder = { ...r.zusatz, steuer: r.steuer, schema_version: 2, ...(r.overrides ? { betrag: r.overrides.betrag, betrag_netto: r.overrides.betrag_netto, buchungstext: r.overrides.buchungstext } : {}) };
     const maske = [...Object.keys(felder), 'erstattung_grund', ...r.entfernen]; // erstattung_grund (und bei Fremdwährung ust_unklar) ohne Wert: Feld wird gelöscht

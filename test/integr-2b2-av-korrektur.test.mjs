@@ -190,7 +190,7 @@ test('AV-M2 Plattformen, deren Referenz die Zahlung bezeichnet (Digistore24): Du
   const alt = (extra = {}) => ALTFALL({ quelle: q, plattform_ref: 'digistore24:tx_1', buchungstext: 'Digistore24-Rückerstattung (Verkäuferanteil): Kurs', ...extra });
   const a = umgebung({ o1: o, a1: alt(), a2: alt(), a3: alt({ betrag: 10 }) });
   assert.equal((await a.rufe('a1', 'o1', { altfall_bestaetigt: true })).status, 200);
-  assert.equal(fehlerCode(await a.rufe('a2', 'o1', { altfall_bestaetigt: true })), 'DUPLIKAT_ERSTATTUNG', 'gleiche Referenz, Betrag und Tag');
+  assert.equal(fehlerCode(await a.rufe('a2', 'o1', { altfall_bestaetigt: true })), 'MOEGLICHES_DUPLIKAT', 'gleiche Referenz, Betrag und Tag: Rückfrage (AY A-2), mit duplikat_bestaetigt zuordenbar');
   assert.equal((await a.rufe('a3', 'o1', { altfall_bestaetigt: true })).status, 200, 'anderer Betrag: eine eigene Teilerstattung');
 });
 

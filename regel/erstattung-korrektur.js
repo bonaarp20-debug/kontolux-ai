@@ -170,18 +170,46 @@ async function fruehereErstattungen(fs, uid, origId, selbstId) {
 // bei den anderen Plattformen kann sie die Zahlung bezeichnen (Digistore24 und CopeCart: transaction_id für Erstattung und Rückbuchung), dort gilt zusätzlich gleicher Betrag und gleicher Zahltag.
 // Ohne plattform_ref gibt es keine sichere Erkennung (gleicher Betrag am selben Tag kann zwei echte Teilerstattungen sein).
 export const GRUND_DUPLIKAT = 'duplikat_erstattung';
-const REF_JE_ERSTATTUNG = Object.freeze(['stripe_webhook', 'mollie_webhook']);
-export function istDuplikatErstattung(ref, quelle, andere, { art, betragCent, tag }) {
-  if (typeof ref !== 'string' || !ref) return false;
+export const GRUND_MOEGLICHES_DUPLIKAT = 'moegliches_duplikat';
+// Entscheidung AZ (A-2): PayPal und Shopify gehören dazu. Ihre Webhooks schreiben als plattform_ref die ID der EINZELNEN Erstattung (PayPal: resource.id der Erstattung, worker.js refunds-Weg; Shopify:
+// refund_<id>), nicht die der Zahlung oder Bestellung. Dieselbe Referenz und Art heißt dort dieselbe Erstattung (auch bei abweichendem Tag oder Betrag). Digistore24 und CopeCart (transaction_id der
+// Zahlung für Erstattung und Rückbuchung), SumUp und Ablefy bleiben streng (Referenz plus Betrag plus Zahltag, mit Rückfrage als Ausweg).
+const REF_JE_ERSTATTUNG = Object.freeze(['stripe_webhook', 'mollie_webhook', 'paypal_webhook', 'shopify_webhook']);
+// Einstufung: 'sicher' (Stripe/Mollie, gleiche Referenz und Art: dieselbe Erstattung), 'gleiche_ref' (strenge Plattform: gleiche Referenz, Art, Betrag und Zahltag: wahrscheinlich dieselbe, aber auch
+// zwei echte gleich hohe Teilerstattungen derselben Zahlung möglich), 'ohne_ref' (A-1: eine der beiden ohne Referenz, gleiche Art, gleicher Betrag, gleicher Zahltag; nur bei früheren Erstattungen
+// desselben Originals, echte Altfälle haben keine plattform_ref). null: kein Verdacht. Der stärkste Befund gewinnt.
+export function einstufungDuplikat(ref, quelle, andere, { art, betragCent, tag, mitOhneRef = false }) {
+  const hatRef = typeof ref === 'string' && ref !== '';
   const streng = !REF_JE_ERSTATTUNG.includes(quelle);
-  return andere.some((d) => istObjekt(d) && d.plattform_ref === ref && (d.korrektur_art || 'erstattung') === art && (!streng || (eur(d.betrag) === betragCent && d.bezahlt_am === tag)));
+  const gleichArt = (d) => (d.korrektur_art || 'erstattung') === art;
+  const gleichBetragTag = (d) => eur(d.betrag) === betragCent && d.bezahlt_am === tag;
+  let ergebnis = null;
+  for (const d of andere) {
+    if (!istObjekt(d) || !gleichArt(d)) continue;
+    const dRef = typeof d.plattform_ref === 'string' && d.plattform_ref !== '';
+    if (hatRef && dRef && d.plattform_ref === ref) {
+      if (!streng) return 'sicher';
+      if (gleichBetragTag(d)) ergebnis = 'gleiche_ref';
+    } else if (mitOhneRef && (!hatRef || !dRef) && gleichBetragTag(d)) ergebnis = ergebnis || 'ohne_ref';
+  }
+  return ergebnis;
+}
+// Kompatibel: wahr bei jedem Verdacht (alte Signatur)
+export const istDuplikatErstattung = (ref, quelle, andere, opt) => einstufungDuplikat(ref, quelle, andere, opt) !== null;
+// Wirkung je Modus: 'hart' (Webhook und Nachbau: wie bisher, nur sichere und gleiche_ref-Fälle, ohne_ref wird ignoriert), 'rueckfrage' (Nutzeraktion ohne Bestätigung), 'bestaetigt' (duplikat_bestaetigt: true,
+// nur 'sicher' bleibt eine Ablehnung). Ergebnis: null | GRUND_DUPLIKAT | GRUND_MOEGLICHES_DUPLIKAT.
+export function duplikatEntscheid(einstufung, modus) {
+  if (einstufung === 'sicher') return GRUND_DUPLIKAT;
+  if (modus === 'hart') return einstufung === 'gleiche_ref' ? GRUND_DUPLIKAT : null;
+  if (modus === 'bestaetigt') return null;
+  return einstufung ? GRUND_MOEGLICHES_DUPLIKAT : null;
 }
 export async function doppelteErstattungMitRef(fs, uid, { ref, quelle, art, betragCent, tag }, selbstId) {
-  if (typeof ref !== 'string' || !ref) return false;
+  if (typeof ref !== 'string' || !ref) return null; // Einstufung (null = kein Verdacht)
   const l = await fs.runQuery(`users/${uid}`, abfrage('plattform_ref', ref, 20));
   const andere = l.filter((t) => String(t.pfad).startsWith(`users/${uid}/dokumente/`) && String(t.pfad).split('/').pop() !== selbstId && istObjekt(t.daten) && t.daten.typ === 'rechnung_eingehend' && nichtGeloescht(t.daten)
     && (typeof t.daten.ursprung_id === 'string' || (istObjekt(t.daten.steuer) && t.daten.steuer.beleg_art === 'gutschrift_erteilt'))).map((t) => t.daten);
-  return istDuplikatErstattung(ref, quelle, andere, { art, betragCent, tag });
+  return einstufungDuplikat(ref, quelle, andere, { art, betragCent, tag });
 }
 
 // Rückbuchung: Ausgang des Streits offen (Korrekturrunde, E3). Text im Buchungstext, bis der Kern einen Hinweis kennt (2b-II).
@@ -266,7 +294,7 @@ export async function kontoKern({ token, fetchFn, uid, fs: schicht = null }) {
 // Mit Option plattform_erstattung: Kleinunternehmer (Original und Rückzahlung im Status ku, Steuerfall A_KU, K10) statt Grund status_nicht_regel.
 // Mit Option fremdwaehrung und fremdErst: Erstattung in Fremdwährung gegen ein Original mit fremd.status 'endgueltig': Minderung = Ursprungsanteil (K8, der letzte Teil nimmt den Rest),
 // steuer.rueckzahlung.abfluss_cent = Abfluss laut Plattform (fehlt er: gleich dem Ursprungsanteil), Altfeld betrag = Abfluss (Y 2.3); overrides trägt die geänderten Altfelder.
-export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, bezugRef, orig, erst, felder, zeit, basis, optionen = {}, fremdErst = null }) {
+export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, bezugRef, orig, erst, felder, zeit, basis, optionen = {}, fremdErst = null, duplikatModus = 'hart' }) {
   const od = orig.daten;
   const opt = istObjekt(optionen) ? optionen : {};
   const kuErlaubt = istObjekt(opt.regeln) && opt.regeln.plattform_erstattung === true;
@@ -303,7 +331,10 @@ export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, b
   if (origCent === null || origCent <= 0) return { grund: 'original_satz_unklar' };
   const fruehere = await fruehereErstattungen(fs, uid, orig.id, docId);
   const eigeneRef = istObjekt(basis) && typeof basis.plattform_ref === 'string' && basis.plattform_ref ? basis.plattform_ref : null;
-  if (!fremdErst && istDuplikatErstattung(eigeneRef, erst.quelle, fruehere.map((f) => f.daten), { art, betragCent: cent, tag })) return { grund: GRUND_DUPLIKAT }; // AV-M2: dieselbe Erstattung nicht zweimal zuordnen
+  if (!fremdErst) { // AV-M2 / A-1: dieselbe Erstattung nicht zweimal zuordnen; ohne Referenz (echte Altfälle) nur als Rückfrage (Modus rueckfrage), Webhook und Nachbau bleiben streng wie bisher
+    const dup = duplikatEntscheid(einstufungDuplikat(eigeneRef, erst.quelle, fruehere.map((f) => f.daten), { art, betragCent: cent, tag, mitOhneRef: true }), duplikatModus);
+    if (dup) return { grund: dup };
+  }
   let betragCent = cent;
   let abflussGemeldet = false;
   let abflussCent = null;
