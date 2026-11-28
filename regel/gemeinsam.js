@@ -56,7 +56,8 @@ export const FEATURE_NAME_MUSTER = /^[a-z][a-z0-9_]{0,39}$/;
 export const FEATURES_MAX = 40;
 // Diese Funktionen hängen am Kern und gehen bei kern_max 'aus' mit aus
 // KASSE-P1b: auch das Kassenbuch (Tagesabschluss-Belege sind reine Kern-Belege v2, ohne Kern gäbe es keine Wirkung)
-const KERN_ABHAENGIG = ['migration', 'festschreibung', 'kasse', 'erstattung_korrektur']; // Stufe 2b-I: der Korrekturbeleg ist ein Kern-Beleg v2, kern_max 'aus' schaltet ihn mit ab
+// Stufe 2b-II (W6): auch fremdwaehrung (Umrechnung und Kursdifferenz sind Kern-Wirkungen K5 bis K8). ust_kurse (Kurstabelle) hängt nicht am Kern: sie hat keine Zahlenwirkung.
+const KERN_ABHAENGIG = ['migration', 'festschreibung', 'kasse', 'erstattung_korrektur', 'fremdwaehrung']; // Stufe 2b-I: der Korrekturbeleg ist ein Kern-Beleg v2, kern_max 'aus' schaltet ihn mit ab
 // Standard ohne lesbare Konfiguration: Schreibwege auf Belege und Perioden bleiben aus (tot geschaltet bis zur Freigabe,
 // migration-rollout.md 6.1 Schritt 3). Das Steuerprofil ist eine Nutzerangabe ohne Belegwirkung und bleibt an.
 const FEATURE_STANDARD = { steuerprofil: true, migration: false, festschreibung: false };
@@ -91,9 +92,10 @@ export const AGB_FASSUNG_RELEASE_C = '2026-11-15-2'; // E1 (G-RECHT-C): OSS brau
 // WORKER-C: mit fassungC (Standard AGB_FASSUNG_RELEASE_C) zusätzlich Release-C-Regeln nur mit zustimmungC.
 export function kernOptionenFuerKonto(config, zustimmungB, { zustimmungC = false, fassungC = AGB_FASSUNG_RELEASE_C } = {}) {
   const o = kernOptionenFuer(config);
-  if (zustimmungB !== true) for (const [regel, feature] of Object.entries(Steuerkern.KERN_OPTION_FEATURES)) if (FEATURES_AGB_RELEASE_B.includes(feature)) o.regeln[regel] = false;
+  if (zustimmungB !== true) for (const [regel, feature] of Object.entries(Steuerkern.KERN_OPTION_FEATURES)) if (FEATURES_AGB_RELEASE_B.includes(feature) || FEATURES_AGB_2B2.includes(feature)) o.regeln[regel] = false;
   // E-C (KERN-C2 H8): Release C über den Kern (KERN_FEATURES_AGB.C, optionenFuerZustimmung), gleich regel/loader.js der App. B wird durchgereicht
-  // (B: true), weil die Release-B-Bindung oben mit der Worker-Liste bleibt (kz39 ist dort Release-A-Regel, im Kern steht es unter B).
+  // (B: true), weil die Release-B-Bindung oben mit der Worker-Liste bleibt (kz39 ist dort Release-A-Regel, im Kern steht es unter B). Die Bindung der 2b-II-Regeln
+  // (FEATURES_AGB_2B2) steht schon oben und bleibt erhalten: optionenFuerZustimmung lässt eine ausgeschaltete Regel aus.
   if (fassungC) {
     if (typeof Steuerkern.optionenFuerZustimmung === 'function') return { ...o, regeln: Steuerkern.optionenFuerZustimmung(o, { B: true, C: zustimmungC === true }).regeln };
     if (zustimmungC !== true) for (const [regel, feature] of Object.entries(Steuerkern.KERN_OPTION_FEATURES)) if (FEATURES_AGB_RELEASE_C.includes(feature)) o.regeln[regel] = false;
@@ -218,6 +220,17 @@ export const FEATURE_ERSTATTUNG_KORREKTUR = 'erstattung_korrektur';
 export const FEATURE_FREMDWAEHRUNG_SPERRE = 'fremdwaehrung_sperre';
 export const FEATURES_INTEGRATIONEN_2B = Object.freeze([FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG_SPERRE]);
 export const FEATURES_AGB_ERSTATTUNG = Object.freeze([FEATURE_ERSTATTUNG_KORREKTUR]);
+// Integrationen Stufe 2b-II (Fremdwährung im Kern, Kursdifferenz, Erstattungen in Fremdwährung). Beide Namen: fehlt oder nicht lesbar = aus; in der App (Lader) gilt ein
+// fehlender Name als an, das Drehbuch setzt sie vor dem App-Deploy ausdrücklich auf 'aus'. Beide bleiben bis zur Freigabe AUS.
+//   fremdwaehrung: schreibt das Feld fremd an Einnahmen in Fremdwährung, trägt den BMF-Kurs nach (regel/kurs-nachtrag.js), Erstattungen in Fremdwährung als Korrekturbeleg,
+//     DATEV mit Kursdifferenz. Kern-Option fremdwaehrung. MIT AGB-Bindung (FEATURES_AGB_2B2, Fassung wie Release B, vorläufig bis zur AGB-Prüfung O8/J1). Hängt am Kern.
+//   ust_kurse: Kurstabelle config/ust_kurse_<JJJJ> (BMF-Monatskurse), Endpunkt POST /ust-kurs, Cron-Abruf. Ohne Zahlenwirkung: keine AGB-Bindung, kein Kern.
+export const FEATURE_FREMDWAEHRUNG = 'fremdwaehrung';
+export const FEATURE_UST_KURSE = 'ust_kurse';
+export const FEATURES_INTEGRATIONEN_2B2 = Object.freeze([FEATURE_FREMDWAEHRUNG, FEATURE_UST_KURSE]);
+// Funktionen mit Zahlenwirkung aus 2b-II, deren Kern-Regeln nur mit Zustimmung ab AGB_FASSUNG_RELEASE_B wirken (gleich Steuerkern.KERN_FEATURES_AGB.B, K12). Bewusst nicht in
+// FEATURES_AGB_RELEASE_B (diese Liste ist mit dem Lader der App paritätsgetestet; die App trägt beide Namen bei A1 selbst ein).
+export const FEATURES_AGB_2B2 = Object.freeze([FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG]);
 // KASSE-P1b (M15): Mindestfassung der Nutzungsbedingungen für das Kassenbuch (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS). P6-Fassungs-Commit
 // (23.11.2026): echte Fassung mit den Kassenbuch-Texten (Nutzungsbedingungen 2b/2c, Stand 25. November 2026), gleich App AGB_VERSION und Lader
 // AGB_MINDESTFASSUNG_KASSE (scripts/rollout-vorpruefung.mjs). Das Datum darf nicht nach dem Deploy-Tag liegen (agbZustimmungPruefen in worker.js lehnt
