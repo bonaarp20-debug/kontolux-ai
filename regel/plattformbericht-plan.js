@@ -1,11 +1,11 @@
 // regel/plattformbericht-plan.js: Stufe 3, B6 (Schritt S8): Plan-Modul für den Bericht-Import (Stripe, PayPal). REINE FUNKTION: kein Netz, kein Firestore, keine Uhr.
-// Wahrheit ist der Datenvertrag Version 2 (docs/plattformbericht-vertrag.md, Stand 28.11.2026). Der Endpunkt (B9) liest vorher, was der Plan braucht (Deckung,
+// Wahrheit ist der Datenvertrag Version 3 (docs/plattformbericht-vertrag.md). Korrektur nach Gegenlesung AW: Gebühr je Steuerart, fail-closed bei fehlendem Kontext, eindeutige Rechnungsnummer, Regel-Erstattungen im Budget, reihenfolgeunabhängige Saldenkette. Der Endpunkt (B9) liest vorher, was der Plan braucht (Deckung,
 // Altbestand, Tagesindex, Einstellungen, Festschreibung) und übergibt es als Parameter; der Plan liest nie selbst. Das Modul ist noch nicht verdrahtet:
 // kein Endpunkt, kein Eingriff in worker.js, kein Schalter. Mit allen Schaltern aus bleibt das Verhalten byte-gleich.
 //
 // EINGABE planBilden(e):
 //   e = { uid, plattform ('stripe'|'paypal'), konto_ref ('standard'), tag (Berliner Tag aller Zeilen), teil, teile, profil_id, profil_version, datei_sha256,
-//         zeilen[] (normalisierte Zeilen, Vertrag Abschnitt 2, in Dateireihenfolge), summen_app, auszahlungen[] ({ auszahlung_ref, datum, betrag_cent, waehrung }),
+//         zeilen[] (normalisierte Zeilen, Vertrag Abschnitt 2; die Reihenfolge ist ohne Bedeutung), summen_app (PFLICHT außer bei deckungBenoetigt), saldo_vor_cent (optional, { WAEHRUNG: Saldo vor der ersten Zeile }), auszahlungen[] ({ auszahlung_ref, datum, betrag_cent, waehrung }),
 //         bestaetigungen ({ gebuehr_steuerart, einnahme_fehlt, erstattung_tag, rueckbuchungen[] }), tage_ausnehmen[],
 //         kontext: { steuerstatus ('regel'|'ku'), regeln (Map regel_id -> Regel), deckung (Map z -> { ergebnis, quelle, beleg_id?, paket_id?, betrag_cent? }),
 //                    gebuehr_altbestand (Liste ref: Beleg stripe_fee_<ref> vorhanden), index ({ zeilen: Map z16 -> '<p>:<s>', pakete_anzahl }),
@@ -13,11 +13,12 @@
 //                    einstellungen ({ gebuehr_steuerart (Wert in profil/settings), ku_13b_hinweis_bestaetigt_am, ku_13b_goldentest_gruen, gebuehr_rueckgabe_moeglich }),
 //                    paket_zaehler_start (1), grenzen ({ paket_bytes, paket_zeilen, unteranfragen_max }) } }
 // AUSGABE: Plan (siehe planBilden): Klassen je Zeile, Belege (Sammelbelege), Pakete (ohne sig), Tagesindex-Einträge, Tagesbewegung, Vorschau-Teile (Vertrag 7.2),
+//   Pflicht-Kontext (sonst FORM mit feld 'kontext.*' bzw. 'summen_app', nichts wird geschrieben): index { zeilen, pakete_anzahl }, festschreibung { festgeschrieben }, steuerstatus, gebuehr_altbestand (Stripe).
 //   Fehler (FORM, SUMME_ABWEICHUNG, BUDGET_ERSCHOEPFT, FESTGESCHRIEBEN), Hinweise, Budgetformel U.
 // Abgrenzung: Kein "ignorieren" bei Saldowirkung, keine Teilbuchung unsicherer Zeilen, keine Beträge in Logs (der Plan loggt nie).
 import { kanonisch, sha256Hex } from './gemeinsam.js';
 
-export const PLAN_VERTRAG_VERSION = 2;
+export const PLAN_VERTRAG_VERSION = 3;
 export const UNTERANFRAGEN_MAX = 400; // PLATTFORMBERICHT_UNTERANFRAGEN_MAX (Vertrag Abschnitt 11)
 export const PAKET_BYTES_MAX = 700000;
 export const PAKET_ZEILEN_MAX = 2000;
@@ -38,7 +39,7 @@ export const STEUERARTEN = Object.freeze({
 });
 export const steuerartZuKern = (wert) => (Object.prototype.hasOwnProperty.call(STEUERARTEN, wert) ? STEUERARTEN[wert] : null);
 
-const DISPUTE_MUSTER = /dispute|chargeback|streit|rueckbuch|reversal/;
+const DISPUTE_MUSTER = /dispute|chargeback|streit|rueckbuch/; // ohne reversal: Stripe partial_capture_reversal ist keine Streitgebühr (AW N-B6-4)
 const REF_MUSTER = /^[A-Za-z0-9_-]{1,64}$/;
 const Z_MUSTER = /^[0-9a-f]{32}$/;
 const TAG_MUSTER = /^\d{4}-\d{2}-\d{2}$/;
@@ -100,7 +101,7 @@ const nullZeile = (z) => z.brutto_cent === 0 && z.gebuehr_cent === 0 && z.netto_
 const istFremd = (z) => istObj(z.fremd);
 
 // ── Formprüfung (nur, was der Plan zum Rechnen braucht; die Positivliste prüft der Endpunkt, B9) ───────────────────────────────────────
-function formFehler(e) {
+function formFehler(e, sammler) {
   const fe = (feld, zeile) => ({ code: 'FORM', feld, ...(zeile === undefined ? {} : { zeile }) });
   if (!istObj(e)) return fe('eingabe');
   if (typeof e.uid !== 'string' || !e.uid) return fe('uid');
@@ -113,7 +114,17 @@ function formFehler(e) {
   if (typeof e.datei_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(e.datei_sha256)) return fe('datei_sha256');
   if (!Array.isArray(e.zeilen)) return fe('zeilen');
   if (e.zeilen.length > ZEILEN_MAX) return fe('zeilen');
-  if (e.zeilen.filter((z) => istObj(z) && (z.art === 'erstattung' || z.art === 'rueckbuchung')).length > KORREKTUR_ZEILEN_MAX) return fe('zeilen');
+  if (e.saldo_vor_cent !== undefined && (!istObj(e.saldo_vor_cent) || Object.entries(e.saldo_vor_cent).some(([w, v]) => !/^[A-Z]{3}$/.test(w) || !ganz(v)))) return fe('saldo_vor_cent');
+  // Fail-closed (AW H-B6-2): fehlt ein Pflicht-Kontext, lehnt der Plan ab, statt die unsichere Variante zu buchen. deckungBenoetigt (sammler) läuft vor dem Lesen von
+  // deckung, Gebühr-Altbestand, Festschreibung und Steuerstatus und braucht nur den Tagesindex (er bestimmt, welche Zeilen gelesen werden).
+  const ctx = istObj(e.kontext) ? e.kontext : {};
+  const ix = ctx.index;
+  if (!istObj(ix) || !istObj(ix.zeilen) || !ganz(ix.pakete_anzahl) || ix.pakete_anzahl < 0) return fe('kontext.index');
+  if (!sammler) {
+    if (!istObj(ctx.festschreibung) || typeof ctx.festschreibung.festgeschrieben !== 'boolean') return fe('kontext.festschreibung');
+    if (!['regel', 'ku', 'kleinunternehmer'].includes(ctx.steuerstatus)) return fe('kontext.steuerstatus');
+    if (e.plattform === 'stripe' && !Array.isArray(ctx.gebuehr_altbestand)) return fe('kontext.gebuehr_altbestand');
+  }
   return null;
 }
 async function zeileFehler(z, i, e) {
@@ -127,6 +138,7 @@ async function zeileFehler(z, i, e) {
   if (typeof z.z !== 'string' || !Z_MUSTER.test(z.z) || z.z !== (await zeilenSchluessel({ plattform: e.plattform, konto_ref: e.konto_ref, ref: z.ref, waehrung: z.waehrung, brutto_cent: z.brutto_cent, netto_cent: z.netto_cent }))) return fe('z');
   if (!ARTEN.includes(z.art)) return fe('art');
   if (typeof z.art_roh !== 'string') return fe('art_roh');
+  if (z.pruefen === 'ART_UNBEKANNT' && z.art !== 'sonstiges') return fe('pruefen'); // widersprüchlich: keine Regel darf eine bekannte Art übersteuern (AW N-B6-1)
   if (berlinTag(z.zeit_utc) === null) return fe('zeit_utc');
   if (z.tag !== e.tag || berlinTag(z.zeit_utc) !== z.tag) return fe('tag');
   if (z.profil_id !== e.profil_id) return fe('profil_id');
@@ -161,8 +173,36 @@ function summenProbe(app, rechnerisch) {
 }
 
 // ── Dateiprobe (prüft die Datei, nicht nur die Übertragung; Vertrag Abschnitt 5, Prüfregel 2) ───────────────────────────────────────────
-// Stripe: netto der Auszahlungszeile = -betrag_cent der Auszahlung laut Datei. PayPal: Saldenkette je Währung in Dateireihenfolge (Memo-Zeilen ändern den Saldo nicht).
-function dateiProbe(zeilen, auszahlungen, plattform) {
+// Stripe: netto der Auszahlungszeile = -betrag_cent der Auszahlung laut Datei. PayPal: Saldenkette je Währung, UNABHÄNGIG von der Reihenfolge der Zeilen
+// (AW M-B6-4): Jede Zeile ist eine Kante "Saldo vor der Zeile -> Saldo nach der Zeile" (Memo-Zeilen ändern den Saldo nicht). Die Kette stimmt, wenn alle Kanten
+// einen zusammenhängenden Weg ergeben (Euler-Weg: Gradbedingung und Zusammenhang). Der Anfang des Weges hat keinen Vorgänger in diesem Aufruf: Seine Zeilen
+// gelten als unbelegt, außer saldo_vor_cent (Saldo vor der ersten Zeile je Währung, aus der Vorzeile der Datei) belegt den Anfang.
+function paypalKette(zeilen, saldoVor) {
+  const proWaehrung = {};
+  for (const z of zeilen) if (ganz(z.saldo_cent)) (proWaehrung[z.waehrung] ||= []).push(z);
+  let kette = true; const unbelegt = new Set();
+  for (const [w, liste] of Object.entries(proWaehrung)) {
+    const kanten = liste.map((z) => ({ z, von: z.saldo_cent - (z.saldo_wirkung === 'memo' ? 0 : z.netto_cent), nach: z.saldo_cent }));
+    const grad = new Map(); const elter = new Map();
+    const find = (x) => { while (elter.get(x) !== x) { elter.set(x, elter.get(elter.get(x))); x = elter.get(x); } return x; };
+    for (const k of kanten) {
+      for (const n of [k.von, k.nach]) { if (!grad.has(n)) { grad.set(n, 0); elter.set(n, n); } }
+      grad.set(k.von, grad.get(k.von) + 1); grad.set(k.nach, grad.get(k.nach) - 1); // Saldo aus (+1) minus ein (-1)
+      elter.set(find(k.von), find(k.nach));
+    }
+    const starts = [...grad].filter(([, g]) => g === 1).map(([n]) => n);
+    const enden = [...grad].filter(([, g]) => g === -1).length;
+    const abweichend = [...grad].filter(([, g]) => g !== 0 && g !== 1 && g !== -1).length;
+    const wurzeln = new Set([...grad.keys()].map(find));
+    let ok = abweichend === 0 && starts.length <= 1 && enden === starts.length && wurzeln.size === 1;
+    const vor = saldoVor[w];
+    if (ok && ganz(vor)) ok = starts.length ? vor === starts[0] : grad.has(vor);
+    if (!ok) { kette = false; continue; }
+    if (!ganz(vor)) for (const k of kanten) if (!starts.length || k.von === starts[0]) unbelegt.add(k.z);
+  }
+  return { kette, belegt: (z) => ganz(z.saldo_cent) && kette && !unbelegt.has(z) };
+}
+function dateiProbe(zeilen, auszahlungen, plattform, saldoVor) {
   const markiert = zeilen.some((z) => z.pruefen === 'SUMMENPROBE_ZEILE' || z.pruefen === 'SALDO_ABWEICHUNG');
   const liste = Array.isArray(auszahlungen) ? auszahlungen.filter(istObj) : [];
   const betragVon = (ref, waehrung) => { const a = liste.find((x) => x.auszahlung_ref === ref && (x.waehrung === undefined || x.waehrung === waehrung)); return a && ganz(a.betrag_cent) ? a.betrag_cent : null; };
@@ -172,18 +212,8 @@ function dateiProbe(zeilen, auszahlungen, plattform) {
     const global = !markiert && auszZeilen.every(zeileGruen);
     return { global, zeile: (z) => !markiert && zeileGruen(z) };
   }
-  // PayPal
-  const paarOk = new Map(); let kette = true;
-  const letzte = {};
-  for (const z of zeilen) {
-    const v = letzte[z.waehrung];
-    if (v && ganz(v.saldo_cent) && ganz(z.saldo_cent)) {
-      const ok = z.saldo_cent === v.saldo_cent + (z.saldo_wirkung === 'memo' ? 0 : z.netto_cent);
-      paarOk.set(z, ok); if (!ok) kette = false;
-    }
-    letzte[z.waehrung] = z;
-  }
-  return { global: !markiert && kette, zeile: (z) => !markiert && kette && paarOk.get(z) === true };
+  const k = paypalKette(zeilen, istObj(saldoVor) ? saldoVor : {});
+  return { global: !markiert && k.kette, zeile: (z) => !markiert && k.belegt(z) };
 }
 
 // ── Regel prüfen (Vertrag Abschnitt 5, Prüfregeln 1 bis 5) ────────────────────────────────────────────────────────────────────────────
@@ -225,7 +255,7 @@ const textBytes = (s) => new TextEncoder().encode(s).length;
  *   offene_wiedergutschriften[], hinweise[], budget, konsistenz }
  */
 export async function planBilden(e, sammler = null) {
-  const f0 = formFehler(e);
+  const f0 = formFehler(e, sammler);
   if (f0) return frueh([f0]);
   const plattform = e.plattform; const konto_ref = e.konto_ref; const tag = e.tag; const uid = e.uid;
   const ctx = istObj(e.kontext) ? e.kontext : {};
@@ -250,10 +280,33 @@ export async function planBilden(e, sammler = null) {
   for (const r of rb) if (istObj(r) && typeof r.z === 'string' && (r.bestritten === true || r.bestritten === false || r.bestritten === null)) rueckAntwort.set(r.z, r.bestritten);
   if (best.gebuehr_steuerart !== undefined && (!istObj(best.gebuehr_steuerart) || steuerartZuKern(best.gebuehr_steuerart.wert) === null)) return frueh([{ code: 'FORM', feld: 'bestaetigungen.gebuehr_steuerart' }]);
 
-  // 2. Budget vorab (vor dem ersten Lesen des Endpunkts)
+  // 2. Regeln für ART_UNBEKANNT früh auflösen (Vertrag 5): Grenze der Korrekturzeilen und Budget zählen die Art NACH der Regel (AW M-B6-2)
+  const regeln = istObj(ctx.regeln) ? ctx.regeln : {};
+  const istUnbekannt = (z) => z.art === 'sonstiges' || z.pruefen === 'ART_UNBEKANNT';
+  const regelCache = new Map();
+  for (const z of rohZeilen) {
+    if ((z.pruefen && z.pruefen !== 'ART_UNBEKANNT') || !istUnbekannt(z)) continue;
+    const id = await regelId({ plattform, profil_id: e.profil_id, profil_version: z.profil_version, art_roh: z.art_roh, netto_cent: z.netto_cent });
+    const r = Object.prototype.hasOwnProperty.call(regeln, id) ? regeln[id] : null;
+    const gueltig = istObj(r) && REGEL_ZIELE.includes(r.ziel) && r.profil_id === e.profil_id && r.profil_version === z.profil_version && r.art_roh === z.art_roh && r.vorzeichen === vorzeichenRegel(z.netto_cent);
+    if (gueltig) regelCache.set(z, { id, regel: r });
+  }
+  // wirksame Art für die Zählung: eine gültige Regel mit passendem Vorzeichen (sonst bleibt die Zeile unter Prüfen und bucht nichts)
+  const artZaehlung = (z) => {
+    const t = regelCache.get(z);
+    if (!t) return z.art;
+    if (t.regel.ziel === 'erstattung') return z.brutto_cent < 0 ? 'erstattung' : z.art;
+    if (t.regel.ziel === 'gebuehr') return z.netto_cent < 0 ? 'gebuehr' : z.art;
+    return z.art;
+  };
   const Z = rohZeilen.length;
-  const G = rohZeilen.filter((z) => z.art === 'gebuehr' || z.gebuehr_cent !== 0).length;
-  const K = rohZeilen.filter((z) => z.art === 'erstattung' || z.art === 'rueckbuchung').length;
+  const G = rohZeilen.filter((z) => artZaehlung(z) === 'gebuehr' || z.gebuehr_cent !== 0).length;
+  const K = rohZeilen.filter((z) => { const a = artZaehlung(z); return a === 'erstattung' || a === 'rueckbuchung'; }).length;
+  if (K > KORREKTUR_ZEILEN_MAX) return frueh([{ code: 'FORM', feld: 'zeilen' }]);
+  // Übertragungsprobe ist Pflicht (Vertrag 7.2, AW M-B6-3); deckungBenoetigt läuft vor der Übertragung der Summen
+  if (!sammler && !istObj(e.summen_app)) return frueh([{ code: 'FORM', feld: 'summen_app' }]);
+
+  // 2b. Budget vorab (vor dem ersten Lesen des Endpunkts)
   const u = unteranfragenBudget(Z, G, K);
   const budget = { u, max: budgetMax, ok: u <= budgetMax };
   if (!budget.ok) return frueh([{ code: 'BUDGET_ERSCHOEPFT' }], { budget, tag, plattform, konto_ref });
@@ -270,7 +323,8 @@ export async function planBilden(e, sammler = null) {
   const gruppen16 = new Map();
   for (const z of rohZeilen) { const k = z.z.slice(0, 16); if (!gruppen16.has(k)) gruppen16.set(k, []); gruppen16.get(k).push(z); }
   const zeilen = []; const mehrdeutig = new Set(); const gesehen = new Set(); let dubletten = 0;
-  const gleich = (a, b) => a.z === b.z && a.art === b.art && a.waehrung === b.waehrung && a.ref === b.ref && a.brutto_cent === b.brutto_cent && a.gebuehr_cent === b.gebuehr_cent && a.netto_cent === b.netto_cent;
+  const gleich = (a, b) => a.z === b.z && a.art === b.art && a.waehrung === b.waehrung && a.ref === b.ref && a.brutto_cent === b.brutto_cent && a.gebuehr_cent === b.gebuehr_cent && a.netto_cent === b.netto_cent
+    && (a.pruefen ?? null) === (b.pruefen ?? null) && a.zeit_utc === b.zeit_utc && a.art_roh === b.art_roh && (a.saldo_cent ?? null) === (b.saldo_cent ?? null); // wie in der App (AW N-B6-2)
   for (const z of rohZeilen) {
     const g = gruppen16.get(z.z.slice(0, 16));
     if (g.every((x) => gleich(x, g[0]))) {
@@ -289,19 +343,11 @@ export async function planBilden(e, sammler = null) {
   const neuListe = []; let schonGebucht = 0;
   for (const z of zeilen) { const s = prior(z); if (s === 'g' || s === 'o') schonGebucht += 1; else neuListe.push(z); }
 
-  // 6. Regeln für ART_UNBEKANNT (Vertrag 5): nur genau passende Regel, nur diese Kennung
-  const probe = dateiProbe(zeilen, e.auszahlungen, plattform);
+  // 6. Regeln für ART_UNBEKANNT (Vertrag 5): nur genau passende Regel, nur diese Kennung (früh aufgelöst, siehe 2.)
+  const probe = dateiProbe(zeilen, e.auszahlungen, plattform, e.saldo_vor_cent);
   const uebertragungOk = summenprobe.ok && summenprobe.geprueft !== false;
-  const regeln = istObj(ctx.regeln) ? ctx.regeln : {};
-  const istUnbekannt = (z) => z.art === 'sonstiges' || z.pruefen === 'ART_UNBEKANNT';
   const regelTreffer = new Map();
-  for (const z of neuListe) {
-    if (mehrdeutig.has(z) || (z.pruefen && z.pruefen !== 'ART_UNBEKANNT') || !istUnbekannt(z)) continue;
-    const id = await regelId({ plattform, profil_id: e.profil_id, profil_version: z.profil_version, art_roh: z.art_roh, netto_cent: z.netto_cent });
-    const r = Object.prototype.hasOwnProperty.call(regeln, id) ? regeln[id] : null;
-    const gueltig = istObj(r) && REGEL_ZIELE.includes(r.ziel) && r.profil_id === e.profil_id && r.profil_version === z.profil_version && r.art_roh === z.art_roh && r.vorzeichen === vorzeichenRegel(z.netto_cent);
-    if (gueltig) regelTreffer.set(z, { id, regel: r });
-  }
+  for (const z of neuListe) if (!mehrdeutig.has(z) && regelCache.has(z)) regelTreffer.set(z, regelCache.get(z));
 
   // 7. Klassifizieren
   const deckungMap = istObj(ctx.deckung) ? ctx.deckung : {};
@@ -521,17 +567,18 @@ export async function planBilden(e, sammler = null) {
 
   // 12. Belege (Felder nach Vertrag Abschnitt 8)
   const name = PLATTFORMEN[plattform];
-  const belege = tatsaechlich.map((g, i) => {
+  const belege = tatsaechlich.map((g) => {
     const pids = pakete.filter((p) => p.beleg_ids.includes(g.beleg_id)).map((p) => p.id);
     const b = {
       beleg_id: g.beleg_id, bericht_art: g.bericht_art, gebuehr_art: g.gebuehr_art, gebuehr_steuerart: g.bericht_art === 'gebuehr' ? steuerart : null, steuerschluessel: g.steuerschluessel, land: g.land, waehrung: 'EUR',
       anzahl: g.anzahl, summe_cent: g.summe_cent, zeilen_z: g.zs, quelle: `plattformbericht_${plattform}`, name, absender: name, bezahlt_am: tag, aufbewahrung_bis: aufbewahrungBis,
-      rechnungsnr: `PB-${datumKurz}-${importIdWert.slice(0, 6)}-${i + 1}`,
+      rechnungsnr: `PB-${datumKurz}-${importIdWert.slice(0, 6)}-${g.beleg_id.slice(9, 21)}`, // laufender Teil aus der Beleg-ID: eindeutig über Teil- und Folgeaufrufe (AW M-B6-1)
       bericht: { import_id: importIdWert, paket_ids: pids, zeilen_anzahl: g.anzahl, sha256: null },
       bewegung: { richtung: g.bericht_art === 'einnahme' ? 'einnahme' : 'ausgabe', cent: g.summe_cent },
     };
     if (g.bericht_art === 'gebuehr') {
-      const k = steuerartZuKern(steuerart); b.kern = { steuerwahl: k.steuerwahl, steuerfall: k.steuerfall, netto_cent: g.summe_cent };
+      // Nur bei RC_13B_EU ist Netto = Gebühr (Vertrag 8). Sonst ist die Berichtsgebühr der Bruttobetrag (bei DE_UST_AUSGEWIESEN rechnet der Kern 19/119 heraus, AW H-B6-1).
+      const k = steuerartZuKern(steuerart); b.kern = { steuerwahl: k.steuerwahl, steuerfall: k.steuerfall, ...(steuerart === 'RC_13B_EU' ? { netto_cent: g.summe_cent } : { brutto_cent: g.summe_cent }) };
       const t = { transaktion: 'Gebühren', sonstige: 'sonstige Gebühren', streit: 'Streitgebühren', rueckgabe: 'Gebührenrückgaben' }[g.gebuehr_art];
       b.buchungstext = `${name} ${t} ${datumDe(tag)}, ${g.anzahl} ${g.gebuehr_art === 'transaktion' ? 'Zahlungen' : 'Zeilen'}`;
     } else if (g.bericht_art === 'einnahme') {

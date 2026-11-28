@@ -302,7 +302,7 @@ test('Datenschutz: Vorschau-Teile des Plans enthalten keine Personenangaben (art
   assert.ok(JSON.stringify(pakete).includes('ERFUNDEN Beispiel Kurs'));
   for (const b of p.belege) assert.ok(!/@/.test(b.buchungstext) && ['Stripe', 'PayPal'].includes(b.name));
   const einn = p.belege.find((b) => b.bericht_art === 'einnahme');
-  assert.match(einn.rechnungsnr, /^PB-20261014-[0-9a-f]{6}-\d+$/);
+  assert.match(einn.rechnungsnr, /^PB-20261014-[0-9a-f]{6}-[0-9a-f]{12}$/);
   assert.ok(einn.rechnungsnr.length <= 36);
 });
 

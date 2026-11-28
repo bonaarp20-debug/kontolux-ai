@@ -109,7 +109,7 @@ test('M-B6-1 rechnungsnr: eindeutig über Teilaufrufe und spätere Aufrufe derse
   const b = zeile({ ref: 'txn_TEST_N002', brutto: 2000, gebuehr: -60 });
   const dk = { [a.z]: GEDECKT(), [b.z]: NICHT_GEDECKT };
   // Aufruf 1: nur a (Gebührenbeleg). Aufruf 2 (später, a steht im Index): b mit Einnahme und Gebühr.
-  const e1 = eingabe([a, b], { kontext: { deckung: dk }, bestaetigungen: BEST_RC(114) });
+  const e1 = eingabe([a, b], { kontext: { deckung: dk }, bestaetigungen: BEST_RC(174) }); // Summe der Bestätigung zählt alle neuen Gebühren (114 + 60), b wartet als ganze Zeile
   const p1 = await planBilden(e1);
   const idx = { zeilen: p1.index_eintraege, pakete_anzahl: p1.index_pakete.length };
   const e2 = eingabe([a, b], { kontext: { deckung: dk, index: idx }, bestaetigungen: { ...BEST_RC(60), einnahme_fehlt: true } });
@@ -223,6 +223,17 @@ test('M-B6-4 saldo_vor_cent (Saldo vor der ersten Zeile, je Währung): die Abbuc
   assert.equal(p.dateiprobe.gruen, true);
   const e2 = { ...e, saldo_vor_cent: { EUR: 100 } };
   assert.equal((await planBilden(e2)).dateiprobe.gruen, false, 'Kette beginnt bei 0, nicht bei 100');
+});
+
+test('M-B6-4 getrennte Kreise (zwei Ketten ohne Verbindung) ergeben keine Kette, auch wenn jeder Saldo für sich aufgeht', async () => {
+  const mk = (ref, brutto, saldo, zeit) => zeile({ ref, art: 'verkauf', art_roh: 't0006', brutto, saldo_wirkung: brutto > 0 ? 'credit' : 'debit', saldo_cent: saldo, zeit, bezug_ref: `CAP_${ref}` }, 'paypal');
+  const kreisA = [mk('TXN_TEST_KA1', 100, 100, '2026-10-14T08:00:00Z'), mk('TXN_TEST_KA2', -100, 0, '2026-10-14T08:01:00Z')];
+  const kreisB = [mk('TXN_TEST_KB1', 600, 1100, '2026-10-14T09:00:00Z'), mk('TXN_TEST_KB2', -600, 500, '2026-10-14T09:01:00Z')];
+  const dk = Object.fromEntries([...kreisA, ...kreisB].map((z) => [z.z, GEDECKT()]));
+  const nur = await planBilden(eingabe(kreisA, { plattform: 'paypal', kontext: { deckung: dk }, einstellungen: ppEinst }));
+  assert.equal(nur.dateiprobe.gruen, true);
+  const beide = await planBilden(eingabe([...kreisA, ...kreisB], { plattform: 'paypal', kontext: { deckung: dk }, einstellungen: ppEinst }));
+  assert.equal(beide.dateiprobe.gruen, false);
 });
 
 // ── Niedrige Befunde ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────

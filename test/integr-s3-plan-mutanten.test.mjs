@@ -13,7 +13,7 @@ const quelle = readFileSync(join(wurzel, 'regel', 'plattformbericht-plan.js'), '
 const dir = mkdtempSync(join(tmpdir(), 's3plan-mut-'));
 cpSync(join(wurzel, 'regel'), join(dir, 'regel'), { recursive: true });
 cpSync(join(wurzel, 'steuerkern'), join(dir, 'steuerkern'), { recursive: true });
-const TESTS = ['gold', 'regeln', 'pakete'].map((n) => join(wurzel, 'test', `integr-s3-plan-${n}.test.mjs`));
+const TESTS = ['gold', 'regeln', 'pakete', 'korrektur'].map((n) => join(wurzel, 'test', `integr-s3-plan-${n}.test.mjs`));
 
 function laufMit(name, text) {
   const pfad = join(dir, 'regel', `plattformbericht-plan.${name}.js`);
@@ -58,13 +58,32 @@ const MUTANTEN = [
   ['M23 Gebührensumme der Bestätigung wird nicht geprüft', 'if (bs.gebuehr_summe_cent !== erwartet.gebuehr_summe_cent)', 'if (false)'],
   ['M24 Auszahlungszeilen zählen in die Summe', "c.main === 'auszahlung' || z.art === 'auszahlung' || z.art === 'auszahlung_zurueck' ||", ''],
   ['M25 Wiedergutschrift mit Status p statt w', "return pr('WIEDERGUTSCHRIFT', 'w');", "return pr('WIEDERGUTSCHRIFT');"],
-  ['M26 Streitgebühr nicht erkannt', 'const DISPUTE_MUSTER = /dispute|chargeback|streit|rueckbuch|reversal/;', 'const DISPUTE_MUSTER = /^$nomatch/;'],
+  ['M26 Streitgebühr nicht erkannt', 'const DISPUTE_MUSTER = /dispute|chargeback|streit|rueckbuch/;', 'const DISPUTE_MUSTER = /^$nomatch/;'],
   ['M27 Teilung nach Bytes fehlt', 'akt.bytes + b > paketBytesMax ||', 'false ||'],
   ['M28 Einnahme ohne Bestätigung wird gebucht', "if (c.main === 'einnahme' && !einnahmeOk) return 'BESTAETIGUNG_FEHLT';", ''],
   ['M29 Erstattung ohne Tagesbestätigung wird gebucht', "if (c.main === 'korrektur' && c.art === 'erstattung' && !erstattungOk) return 'BESTAETIGUNG_FEHLT';", ''],
   ['M30 Objekt-Ref fehlt: Zeile wird als offen gebucht', "if (korrekturArt && !z.objekt_ref) { zaehlDeckung.moeglicherweise_gedeckt += 1; return pr('OBJEKT_REF_FEHLT'); }", ''],
   ['M31 Beleg-ID hängt an der Antwort bestritten', "land: g.land, waehrung: 'EUR', zs: g.zs });", "land: g.land, waehrung: 'EUR', zs: g.bericht_art === 'korrektur' ? [...g.zs, String(g.comps[0].c.bestritten)] : g.zs });"],
   ['M32 Index ohne Paketposition', 'index_eintraege[g.o.z.slice(0, 16)] = `${g.c.paketPos}:${g.c.s}`;', 'index_eintraege[g.o.z.slice(0, 16)] = `0:${g.c.s}`;'],
+  // Korrektur nach Gegenlesung AW (Baustein C)
+  ['M33 Gebühr geht bei allen Steuerarten als netto_cent an den Kern', "...(steuerart === 'RC_13B_EU' ? { netto_cent: g.summe_cent } : { brutto_cent: g.summe_cent })", '...{ netto_cent: g.summe_cent }'],
+  ['M34 Tagesindex fehlt ohne Folge', "if (!istObj(ix) || !istObj(ix.zeilen) || !ganz(ix.pakete_anzahl) || ix.pakete_anzahl < 0) return fe('kontext.index');", ''],
+  ['M35 Festschreibung fehlt ohne Folge', "if (!istObj(ctx.festschreibung) || typeof ctx.festschreibung.festgeschrieben !== 'boolean') return fe('kontext.festschreibung');", ''],
+  ['M36 Steuerstatus fehlt ohne Folge', "if (!['regel', 'ku', 'kleinunternehmer'].includes(ctx.steuerstatus)) return fe('kontext.steuerstatus');", ''],
+  ['M37 Gebühr-Altbestand fehlt ohne Folge', "if (e.plattform === 'stripe' && !Array.isArray(ctx.gebuehr_altbestand)) return fe('kontext.gebuehr_altbestand');", ''],
+  ['M38 summen_app fehlt ohne Folge', "if (!sammler && !istObj(e.summen_app)) return frueh([{ code: 'FORM', feld: 'summen_app' }]);", ''],
+  ['M39 Rechnungsnummer mit Zähler ab 1 je Aufruf', 'rechnungsnr: `PB-${datumKurz}-${importIdWert.slice(0, 6)}-${g.beleg_id.slice(9, 21)}`,', 'rechnungsnr: `PB-${datumKurz}-${importIdWert.slice(0, 6)}-${tatsaechlich.indexOf(g) + 1}`,'],
+  ['M40 Regel-Erstattungen zählen nicht für Grenze und K', 'const K = rohZeilen.filter((z) => { const a = artZaehlung(z);', 'const K = rohZeilen.filter((z) => { const a = z.art;'],
+  ['M41 Regel-Gebühren zählen nicht für G', "const G = rohZeilen.filter((z) => artZaehlung(z) === 'gebuehr' ||", "const G = rohZeilen.filter((z) => z.art === 'gebuehr' ||"],
+  ['M42 Saldenkette ohne Zusammenhangsprüfung', ' && wurzeln.size === 1;', ';'],
+  ['M43 saldo_vor_cent wird ignoriert', 'if (ok && ganz(vor)) ok =', 'if (false) ok ='],
+  ['M44 Anfang der Kette gilt als belegt', 'if (!ganz(vor)) for (const k of kanten) if (!starts.length || k.von === starts[0]) unbelegt.add(k.z);', ''],
+  ['M45 saldo_vor_cent belegt den Anfang nicht', 'if (!ganz(vor)) for (const k of kanten)', 'for (const k of kanten)'],
+  ['M46 Dublette ignoriert abweichendes pruefen', '&& (a.pruefen ?? null) === (b.pruefen ?? null) &&', '&&'],
+  ['M47 widersprüchliches pruefen wird nicht abgelehnt', "if (z.pruefen === 'ART_UNBEKANNT' && z.art !== 'sonstiges') return fe('pruefen');", ''],
+  ['M48 Verkauf ohne Saldowirkung wird gebucht (X02)', "    if (z.saldo_wirkung === 'memo' || nullZeile(z)) return pr('OHNE_SALDOWIRKUNG');\n", ''],
+  ['M49 Regel ohne_wirkung ohne Dateiprobe (X15)', '&& probe.global && uebertragungOk ? null : \'REGEL_VORZEICHEN\'', "&& uebertragungOk ? null : 'REGEL_VORZEICHEN'"],
+  ['M50 reversal gilt wieder als Streit', 'rueckbuch/; // ohne reversal', 'rueckbuch|reversal/; // ohne reversal'],
 ];
 
 for (const [name, anker, ersatz] of MUTANTEN) {
