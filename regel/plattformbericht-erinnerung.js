@@ -1,5 +1,8 @@
 // regel/plattformbericht-erinnerung.js: Stufe 3, B13 (Bauplan Z, Schritt S17): monatliche Erinnerungsmail "Dein Auszahlungsbericht für <Monat> fehlt noch".
 //
+// STAND Version 4 (Vertrag 6.1a, AY B-M2, Entscheidung Jona): Einwilligung, Schalter und Merker gelten KONTOWEIT im Kontodokument users/{uid}/plattformbericht_status/_konto (ein Schalter, auch für später
+// verbundene Plattformen); die Plattformdokumente tragen keine Einwilligung mehr und werden nur für die Markierung vollstaendig gelesen. Die Fassung muss aus der festen Liste stammen.
+//
 // ENTSCHEIDUNG Jona: die Erinnerung ist für ALLE Konten standardmäßig AUS. Nur eine ausdrückliche Einwilligung (Schalter in Einstellungen → Benachrichtigungen oder Ja im
 // einmaligen Hinweisfenster) gilt; ohne Handlung bleibt sie aus; jederzeit widerrufbar (App, Abmeldelink, E-Mail). Die Einwilligung setzt nur der Worker (Aktion einstellungen,
 // Datenvertrag v3 Abschnitt 6.1): erinnerung_mail = true, erinnerung_mail_zustimmung_am (Zeitpunkt der ersten Zustimmung) und erinnerung_hinweis_version (gesehene Textfassung).
@@ -22,6 +25,7 @@
 import { erzeugeSchicht, schreibe, FirestoreFehler, BudgetFehler } from './firestore.js';
 import { CONFIG_PFAD, UID_MUSTER, configBereinigen, configFuerKonto, featureAktiv, istObjekt } from './gemeinsam.js';
 import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
+import { ERINNERUNG_FASSUNGEN } from './plattformbericht-form.js'; // feste Liste der Fassungen (Vertrag 6.1a), dieselbe wie die Aktion einstellungen
 
 export const FEATURE_BERICHT_ERINNERUNG = 'bericht_erinnerung';
 export const FEATURE_BERICHT_IMPORT = 'bericht_import';
@@ -45,12 +49,12 @@ export const anbieterVollstaendig = (a) => !!a && nichtLeer(a.name) && nichtLeer
 export const GRENZEN = Object.freeze({ mails: 100, unteranfragen: 800, fehler: 5, konten: 300 });
 const KOSTEN_JE_KONTO = 10;
 const ABFRAGE_LIMIT = 2000;
-const FASSUNG_MUSTER = /^[A-Za-z0-9._-]{1,40}$/;
-const PLATTFORM_MUSTER = /^[a-z0-9_]{2,30}$/;
+const PLATTFORMEN = Object.freeze(['paypal', 'stripe']); // die Plattformen des Bericht-Imports (Vertrag 1), alphabetisch; verbunden heißt webhook_secrets/{plattform}.enabled
 const MONAT_MUSTER = /^\d{4}-\d{2}$/;
 const MONATSNAMEN = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
 const PLATTFORM_NAMEN = { stripe: 'Stripe', paypal: 'PayPal', shopify: 'Shopify', mollie: 'Mollie', sumup: 'SumUp', digistore24: 'Digistore24', copecart: 'CopeCart', ablefy: 'Ablefy' };
 
+export const KONTO_DOKUMENT = '_konto';
 export const merkerFeld = (monat) => `erinnerung_${monat}_am`;
 export const monatsName = (monat) => `${MONATSNAMEN[Number(monat.slice(5, 7)) - 1]} ${monat.slice(0, 4)}`;
 export const plattformName = (p) => PLATTFORM_NAMEN[p] || (p.charAt(0).toUpperCase() + p.slice(1));
@@ -130,12 +134,12 @@ const nichtLeer = (t) => typeof t === 'string' && t.trim() !== '';
 // Einwilligung vollständig: Schalter ausdrücklich true (nur Boolean), Zeitpunkt der Zustimmung UND Textfassung gespeichert.
 export function einwilligungVollstaendig(d) {
   return istObjekt(d) && d.erinnerung_mail === true && nichtLeer(d.erinnerung_mail_zustimmung_am)
-    && typeof d.erinnerung_hinweis_version === 'string' && FASSUNG_MUSTER.test(d.erinnerung_hinweis_version);
+    && typeof d.erinnerung_hinweis_version === 'string' && Object.hasOwn(ERINNERUNG_FASSUNGEN, d.erinnerung_hinweis_version); // nur Fassungen der festen Liste (AY B-M1)
 }
 const monatVollstaendig = (d, monat) => istObjekt(d.monate) && istObjekt(d.monate[monat]) && d.monate[monat].vollstaendig === true;
-const plattformAus = (pfad) => String(pfad).split('/').pop();
 const uidAus = (pfad) => String(pfad).split('/')[1];
-const gueltigerPfad = (pfad) => { const t = String(pfad).split('/'); return t.length === 4 && t[0] === 'users' && t[2] === STATUS_SAMMLUNG && UID_MUSTER.test(t[1]) && PLATTFORM_MUSTER.test(t[3]); };
+// Pfad des Kontodokuments eines Kontos: users/{uid}/plattformbericht_status/_konto (nur dieses zählt; Plattformdokumente sind nie Kandidaten)
+const gueltigerPfad = (pfad) => { const t = String(pfad).split('/'); return t.length === 4 && t[0] === 'users' && t[2] === STATUS_SAMMLUNG && UID_MUSTER.test(t[1]) && t[3] === KONTO_DOKUMENT; };
 
 function abfrage() {
   return {
@@ -219,15 +223,17 @@ export async function erinnerungLauf({ token, fetchFn, heute, jetzt, adresse, se
 
   // → 'gesendet' | 'fehler' | 'unklar' | 'rate' | 'unbestaetigt' | 'uebersprungen'
   async function kontoVerarbeiten(uid) {
-    // Frischer Stand aller Statusdokumente des Kontos (Widerruf seit der Abfrage zählt): ein Merker irgendwo sperrt das Konto für den Monat
-    const liste = await fs.list(`users/${uid}/${STATUS_SAMMLUNG}`, { pageSize: 50 });
-    const docs = liste.dokumente.filter((d) => gueltigerPfad(d.pfad));
-    if (docs.some((d) => d.daten[merker] !== undefined)) return 'uebersprungen';
-    const berechtigt = docs.filter((d) => einwilligungVollstaendig(d.daten) && !monatVollstaendig(d.daten, monat));
-    if (!berechtigt.length) return 'uebersprungen';
-    const geheim = await fs.batchGet(berechtigt.map((d) => `users/${uid}/webhook_secrets/${plattformAus(d.pfad)}`));
-    const ziele = berechtigt.filter((d) => { const s = geheim.get(`users/${uid}/webhook_secrets/${plattformAus(d.pfad)}`); return s && istObjekt(s.daten) && s.daten.enabled === true; })
-      .sort((a, b) => (a.pfad < b.pfad ? -1 : 1));
+    // Frischer Stand in EINER Anfrage (Widerruf seit der Abfrage zählt): Kontodokument, Statusdokumente und Verbindungen der Plattformen
+    const kPfad = `users/${uid}/${STATUS_SAMMLUNG}/${KONTO_DOKUMENT}`;
+    const sPfad = (p) => `users/${uid}/${STATUS_SAMMLUNG}/${p}`; const gPfad = (p) => `users/${uid}/webhook_secrets/${p}`;
+    const docs = await fs.batchGet([kPfad, ...PLATTFORMEN.map(sPfad), ...PLATTFORMEN.map(gPfad)]);
+    const kd = docs.get(kPfad);
+    if (!kd || !istObjekt(kd.daten) || kd.daten[merker] !== undefined) return 'uebersprungen'; // ein Merker dieses Monats sperrt das Konto
+    if (!einwilligungVollstaendig(kd.daten)) return 'uebersprungen';
+    const ziele = PLATTFORMEN.filter((p) => {
+      const s = docs.get(gPfad(p)); const st = docs.get(sPfad(p));
+      return s && istObjekt(s.daten) && s.daten.enabled === true && !(st && istObjekt(st.daten) && monatVollstaendig(st.daten, monat));
+    });
     if (!ziele.length) return 'uebersprungen';
 
     extern++;
@@ -235,12 +241,12 @@ export async function erinnerungLauf({ token, fetchFn, heute, jetzt, adresse, se
     const an = typeof a === 'string' && a ? a : null;
     if (!an) return a && a.grund === 'unbestaetigt' ? 'unbestaetigt' : 'uebersprungen'; // B-M4: unbestätigte Adresse: keine Mail, kein Merker, nur gezählt
 
-    // Merker VOR dem Versand, mit Vorbedingung auf den gelesenen Stand jedes Statusdokuments, im selben commit wie der Audit-Eintrag
-    const plattformen = ziele.map((d) => plattformAus(d.pfad));
+    // Merker VOR dem Versand, mit Vorbedingung auf den gelesenen Stand des Kontodokuments, im selben commit wie der Audit-Eintrag
+    const plattformen = ziele;
     const jetztIso = new Date(jetzt).toISOString();
-    const reservieren = ziele.map((d) => schreibe.aendern(d.pfad, { [merker]: jetztIso }, [merker], d.updateTime ? { updateTime: d.updateTime } : { exists: true }));
+    const reservieren = [schreibe.aendern(kPfad, { [merker]: jetztIso }, [merker], kd.updateTime ? { updateTime: kd.updateTime } : { exists: true })];
     const reserviert = await commitMitAudit(fs, uid, reservieren, { aktion: 'bericht_erinnerung', ziel: monat, zeit: jetztIso, details: { monat, plattformen: plattformen.length, stufe: 'reserviert' } });
-    if (!reserviert) return 'uebersprungen'; // anderer Lauf war schneller oder ein Dokument hat sich geändert: heute nichts, morgen neu geprüft
+    if (!reserviert) return 'uebersprungen'; // anderer Lauf war schneller oder das Dokument hat sich geändert: heute nichts, morgen neu geprüft
 
     // Mail bauen: scheitert das, ist sicher nichts gesendet (Merker zurück). Der Versand selbst: true = gesendet, 'rate' (Resend 429) und false = sicher NICHT gesendet (Merker zurück);
     // eine Ausnahme beim Versand ist mehrdeutig (die Mail kann angenommen worden sein): der Merker bleibt stehen (höchstens eine Mail, nie ein Doppelversand).
@@ -259,25 +265,25 @@ export async function erinnerungLauf({ token, fetchFn, heute, jetzt, adresse, se
 
     // Fehlschlag: Merker zurücknehmen (nur wenn das Dokument noch existiert); misslingt das, bleibt er stehen (at-most-once, nie ein zweiter Versand)
     try {
-      const zurueck = ziele.map((d) => schreibe.aendern(d.pfad, {}, [merker], { exists: true }));
+      const zurueck = [schreibe.aendern(kPfad, {}, [merker], { exists: true })];
       await commitMitAudit(fs, uid, zurueck, { aktion: 'bericht_erinnerung', ziel: monat, zeit: jetztIso, details: { monat, plattformen: plattformen.length, stufe: 'zurueckgenommen' } });
     } catch (e) { console.error('Berichts-Erinnerung: Merker nicht zurückgenommen:', fehlerArt(e)); }
     return ausgang === 'rate' ? 'rate' : 'fehler';
   }
 }
 
-// ── Abmelden ─────────────────────────────────────────────────────────────────────────────────────────────
-// Wirkt für das ganze Konto (alle Plattformen): erinnerung_mail = false, Zustimmung gelöscht (Vertrag 6.1); Fassung und Merker bleiben. Idempotent. Wirft bei Firestore-Fehlern
+// ── Abmelden ────────────────────────────────────────────────────────────────────────────────�
+// Wirkt kontoweit: erinnerung_mail = false im Kontodokument, Zustimmung gelöscht (Vertrag 6.1a); Fassung und Merker bleiben. Idempotent. Wirft bei Firestore-Fehlern
 // (der Aufrufer antwortet dann mit 503, der Link bleibt gültig).
 export async function erinnerungAbmelden({ token, fetchFn, uid, jetzt }) {
   if (!UID_MUSTER.test(String(uid || ''))) return { ok: false, geaendert: 0 };
   const fs = erzeugeSchicht({ token, fetchFn, budget: 8 });
-  const liste = await fs.list(`users/${uid}/${STATUS_SAMMLUNG}`, { pageSize: 50 });
-  const ziele = liste.dokumente.filter((d) => gueltigerPfad(d.pfad) && (d.daten.erinnerung_mail === true || d.daten.erinnerung_mail_zustimmung_am !== undefined));
-  if (!ziele.length) return { ok: true, geaendert: 0 };
-  const writes = ziele.map((d) => schreibe.aendern(d.pfad, { erinnerung_mail: false }, ['erinnerung_mail', 'erinnerung_mail_zustimmung_am'], { exists: true }));
+  const pfad = `users/${uid}/${STATUS_SAMMLUNG}/${KONTO_DOKUMENT}`;
+  const kd = await fs.get(pfad);
+  if (!kd || !istObjekt(kd.daten) || !(kd.daten.erinnerung_mail === true || kd.daten.erinnerung_mail_zustimmung_am !== undefined)) return { ok: true, geaendert: 0 };
+  const writes = [schreibe.aendern(pfad, { erinnerung_mail: false }, ['erinnerung_mail', 'erinnerung_mail_zustimmung_am'], { updateTime: kd.updateTime })];
   const zeit = new Date(jetzt).toISOString();
-  const ok = await commitMitAudit(fs, uid, writes, { aktion: 'bericht_erinnerung_abmeldung', ziel: 'abmeldelink', zeit, details: { weg: 'link', plattformen: ziele.length } }, 3);
+  const ok = await commitMitAudit(fs, uid, writes, { aktion: 'bericht_erinnerung_abmeldung', ziel: 'abmeldelink', zeit, details: { weg: 'link', konten: 1 } }, 3);
   if (!ok) throw new Error('Abmeldung nicht gespeichert');
-  return { ok: true, geaendert: ziele.length };
+  return { ok: true, geaendert: 1 };
 }

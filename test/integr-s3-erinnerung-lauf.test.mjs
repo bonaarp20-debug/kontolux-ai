@@ -144,7 +144,7 @@ test('Einmal je Monat und Konto: zweiter Lauf am selben Tag und an den Folgetage
   const e = await lauf(w, { heute: '2026-12-09', jetzt: '2026-12-09T03:00:00.000Z' });
   assert.equal(e.gesendet, 1);
   assert.equal(w.mails.length, 2);
-  assert.ok(w.fs.lies(STATUS(uidN(1)))['erinnerung_2026-11_am']);
+  assert.ok(w.fs.lies(KONTO(uidN(1)))['erinnerung_2026-11_am']);
   assert.match(w.mails[1].betreff, /November 2026/);
 });
 
