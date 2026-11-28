@@ -8,6 +8,7 @@ import * as K from '../steuerkern/index.js';
 import { kodiereFelder, dekodiereFelder } from '../regel/firestore.js';
 import { fremdFeldBauen, plattformAngaben, kundenbetragCent, fremdInfoVormerken, shopifyPresentment, istManagedMarkets, kategorieFuerSatz } from '../regel/fremd-feld.js';
 import { nachtragVorpruefung, nachtragBerechnen, buchungstextNachUmrechnung, kursNachtragLauf, kursNachtragFuerKonto, KURSOFFEN_PRAEFIX, KLAERLISTE } from '../regel/kurs-nachtrag.js';
+import { plattformCacheLeeren } from '../regel/plattform.js';
 import { zuruecksetzen, config, post, S, stripeSigniert, shopifySigniert, api, docs, USER, featureSetzen, kvMap, env } from './integr-s1-helfer.mjs';
 
 const SS = 'whsec_integrationstest_123456';
@@ -26,6 +27,7 @@ const TABELLE = (monate = ['2026-09', '2026-10']) => ({
 });
 function bereit({ features = ['fremdwaehrung'], kern = 'an', agb = true, profil = PROFIL(), tabelle = TABELLE(), setting = '19', konto = 'stripe' } = {}) {
   zuruecksetzen();
+  plattformCacheLeeren();
   delete env.SHOPIFY_FREMD_FREIGABE;
   featureSetzen(features, 'an', kern);
   if (agb) setze(`users/${USER}/agb_zustimmung/z1`, { version: '2026-11-15-1' });
@@ -400,7 +402,7 @@ test('W2 Ablefy USD und Shopify-Shop in USD: gleicher Weg', async () => {
 
 const DE = { shipping_address: { country_code: 'DE' }, billing_address: { country_code: 'DE' }, payment_gateway_names: ['shopify_payments'] }; // Gegenlesung AR: V5 nur für Inlandskunden mit bekanntem Gateway
 test('W2 Shopify V5: Shop in EUR, Kunde zahlt in USD (presentment_money): fremd mit dem USD-Betrag, shop_money als Plattform-Gutschrift, Euro-Betrag zum BMF-Kurs; ohne presentment_money wie heute', async () => {
-  bereit({ konto: null });
+  bereit({ konto: null, features: ['plattform', 'fremdwaehrung'] }); // Gegenlesung AT (N5): V5 nur mit Feature plattform
   env.SHOPIFY_FREMD_FREIGABE = 'an'; // Gegenlesung AR M2: Freigabe O1/O2 (sonst kein rechnender Shopify-Zweig)
   config('shopify', { webhook_secret: S(SH) }, '19');
   const mit = shopifySigniert('orders/paid', { id: 5001, name: '#5', total_price: '36.50', currency: 'EUR', presentment_currency: 'USD', total_price_set: { shop_money: { amount: '36.50', currency_code: 'EUR' }, presentment_money: { amount: '40.00', currency_code: 'USD' } }, email: 'k@example.com', processed_at: '2026-10-15T12:00:00+02:00', line_items: [{ title: 'Tasse' }], ...DE }, SH);
@@ -423,10 +425,10 @@ test('W2 Shopify V5: Shop in EUR, Kunde zahlt in USD (presentment_money): fremd 
 });
 
 test('W2 Shopify Managed Markets (Global-e): Klärung, nie gerechnet', async () => {
-  bereit({ konto: null });
+  bereit({ konto: null, features: ['plattform', 'fremdwaehrung'] });
   env.SHOPIFY_FREMD_FREIGABE = 'an';
   config('shopify', { webhook_secret: S(SH) }, '19');
-  const m = shopifySigniert('orders/paid', { id: 5003, name: '#7', total_price: '36.50', currency: 'EUR', presentment_currency: 'USD', payment_gateway_names: ['Global-e'], total_price_set: { shop_money: { amount: '36.50', currency_code: 'EUR' }, presentment_money: { amount: '40.00', currency_code: 'USD' } }, email: 'k@example.com', processed_at: '2026-10-15T12:00:00+02:00', line_items: [{ title: 'Tasse' }] }, SH);
+  const m = shopifySigniert('orders/paid', { id: 5003, name: '#7', total_price: '36.50', currency: 'EUR', presentment_currency: 'USD', payment_gateway_names: ['Global-e'], total_price_set: { shop_money: { amount: '36.50', currency_code: 'EUR' }, presentment_money: { amount: '40.00', currency_code: 'USD' } }, email: 'k@example.com', processed_at: '2026-10-15T12:00:00+02:00', line_items: [{ title: 'Tasse' }], shipping_address: { country_code: 'DE' }, billing_address: { country_code: 'DE' } }, SH);
   await post('shopify', m.body, m.headers);
   const a = einnahmen('shopify_webhook')[0].d;
   assert.equal(a.fremd.status, 'klaerung_managed_markets');

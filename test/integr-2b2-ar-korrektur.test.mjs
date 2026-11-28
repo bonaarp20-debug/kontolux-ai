@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { dekodiereFelder, kodiereFelder } from '../regel/firestore.js';
 import { kursNachtragLauf, kursNachtragFuerKonto, KURSOFFEN_PRAEFIX, KLAERLISTE } from '../regel/kurs-nachtrag.js';
+import { plattformCacheLeeren } from '../regel/plattform.js';
 import { zuruecksetzen, config, post, S, stripeSigniert, shopifySigniert, docs, USER, featureSetzen, kvMap, env, api } from './integr-s1-helfer.mjs';
 
 const SS = 'whsec_integrationstest_123456';
@@ -17,6 +18,7 @@ const TABELLE = (monate = ['2026-09', '2026-10']) => ({
 });
 function bereit({ features = ['fremdwaehrung'], tabelle = TABELLE(), konto = null, freigabe = false } = {}) {
   zuruecksetzen();
+  plattformCacheLeeren();
   delete env.SHOPIFY_FREMD_FREIGABE;
   if (freigabe) env.SHOPIFY_FREMD_FREIGABE = 'an';
   featureSetzen(features, 'an', 'an');
@@ -80,16 +82,21 @@ test('M2 ohne Freigabe (O1/O2 nicht bestätigt): kein rechnender Shopify-Zweig. 
   assert.equal(usd.ust_unklar, true);
 });
 
-test('M2 mit Freigabe: Positivliste der Gateways, unbekanntes oder fehlendes Gateway = Klärung statt rechnen; Global-e = Klärung', async () => {
-  for (const gw of [['klarna'], [], ['shopify_payments', 'klarna'], ['Global-e']]) {
+test('M2 mit Freigabe: Positivliste der Gateways; unbekanntes oder fehlendes Gateway wird nicht gerechnet (Gegenlesung AT M3: heutiges Verhalten, keine Klärung ohne Weg); erkanntes Global-e = Klärung', async () => {
+  for (const gw of [['klarna'], [], ['shopify_payments', 'klarna']]) {
     bereit({ features: PF, konto: 'shopify', freigabe: true });
     const o = bestellung(7020, { payment_gateway_names: gw, ...kunde('DE') });
     if (!gw.length) delete o.payment_gateway_names;
     const d = await shopify(o);
-    assert.equal(d.fremd.status, 'klaerung_managed_markets', JSON.stringify(gw));
-    assert.equal(d.ust_unklar, true);
+    assert.equal(d.fremd, undefined, JSON.stringify(gw));
     assert.equal(d.betrag, 50, 'nicht umgerechnet');
+    assert.ok(!String(d.buchungstext).includes('nicht in Euro umgerechnet'), 'kein Fremdwährungstext ohne fremd');
   }
+  bereit({ features: PF, konto: 'shopify', freigabe: true });
+  const mm = await shopify(bestellung(7022, { payment_gateway_names: ['Global-e'], ...kunde('DE') }));
+  assert.equal(mm.fremd.status, 'klaerung_managed_markets');
+  assert.equal(mm.ust_unklar, true);
+  assert.equal(mm.betrag, 50, 'nicht umgerechnet');
   for (const gw of [['shopify_payments'], ['paypal'], ['manual'], ['Shopify Payments']]) {
     bereit({ features: PF, konto: 'shopify', freigabe: true });
     const d = await shopify(bestellung(7021, { payment_gateway_names: gw, ...kunde('DE') }));
@@ -97,20 +104,20 @@ test('M2 mit Freigabe: Positivliste der Gateways, unbekanntes oder fehlendes Gat
   }
 });
 
-test('M2 channel_liable steht an tax_lines[] (Bestellung, Positionen, Versand): true = kein fremd (Klärung), auch ohne Feature plattform; alle false = gerechnet', async () => {
+test('M2 channel_liable steht an tax_lines[] (Bestellung, Positionen, Versand): true = kein fremd und kein neuer Fremdwährungstext (Gegenlesung AT M3); alle false = gerechnet (mit Feature plattform)', async () => {
   const stellen = [
     { tax_lines: [{ rate: 0.19, price: '9.50', channel_liable: true }] },
     { line_items: [{ title: 'Tasse', tax_lines: [{ rate: 0.19, price: '9.50', channel_liable: true }] }] },
     { shipping_lines: [{ title: 'Versand', tax_lines: [{ rate: 0.19, price: '1.00', channel_liable: true }] }] },
   ];
   for (const extra of stellen) {
-    bereit({ features: ['fremdwaehrung', 'fremdwaehrung_sperre'], konto: 'shopify', freigabe: true });
+    bereit({ features: PF, konto: 'shopify', freigabe: true });
     const d = await shopify(bestellung(7030, { ...kunde('DE'), ...extra }));
     assert.equal(d.fremd, undefined, JSON.stringify(extra));
-    assert.equal(d.ust_unklar, true, 'bleibt in der Klärung ' + JSON.stringify(extra));
-    assert.ok(String(d.buchungstext).includes('nicht in Euro umgerechnet'));
+    assert.ok(!String(d.buchungstext).includes('nicht in Euro umgerechnet'), 'kein Fremdwährungstext ohne fremd ' + JSON.stringify(extra));
+    assert.equal(d.betrag, 50);
   }
-  bereit({ features: ['fremdwaehrung'], konto: 'shopify', freigabe: true });
+  bereit({ features: PF, konto: 'shopify', freigabe: true });
   const d = await shopify(bestellung(7031, { ...kunde('DE'), tax_lines: [{ rate: 0.19, price: '9.50', channel_liable: false }] }));
   assert.equal(d.fremd.status, 'endgueltig');
 });
@@ -294,9 +301,9 @@ test('N5 Merker: kommt während des Laufs ein neuer Beleg in Fremdwährung (Merk
   zuruecksetzen();
   const name = `${KURSOFFEN_PRAEFIX}${USER}`;
   kvMap.set(name, JSON.stringify({ seit: '2026-10-01T00:00:00.000Z', geprueft_monat: null }));
-  await kursNachtragLauf(deps({ kontoFn: async ({ uid }) => { await kursOffenMerken(env.PROFIL_KV, uid); return { geschrieben: 0, klaerliste: 0, offen: 0, warten: 0, verbraucht: 3 }; } }));
+  await kursNachtragLauf(deps({ kontoFn: async ({ uid }) => { await kursOffenMerken(env.PROFIL_KV, uid); return { geschrieben: 0, klaerliste: 0, offen: 0, warten: 0, endGeprueft: true, verbraucht: 3 }; } }));
   assert.ok(kvMap.has(name), 'Merker bleibt, der neue Beleg wird beim nächsten Lauf geprüft');
   // ohne Zwischenfall wird er weiter entfernt
-  await kursNachtragLauf(deps({ heute: '2026-11-04', kontoFn: async () => ({ geschrieben: 0, klaerliste: 0, offen: 0, warten: 0, verbraucht: 3 }) }));
+  await kursNachtragLauf(deps({ heute: '2026-11-04', kontoFn: async () => ({ geschrieben: 0, klaerliste: 0, offen: 0, warten: 0, endGeprueft: true, verbraucht: 3 }) }));
   assert.ok(!kvMap.has(name), 'nichts offen und nichts Neues: Merker entfernt');
 });

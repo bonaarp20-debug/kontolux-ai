@@ -11710,18 +11710,22 @@ async function handleShopifyWebhook(request, url, env, cors) {
       // Gegenlesung AR (M2): rechnen nur mit bestätigter Freigabe (O1/O2); sonst gilt der Stand von Stufe 1 bzw. das heutige Verhalten. Im Zweifel klären: unbekanntes Gateway = Managed-Markets-Klärung,
       // channel_liable aus tax_lines[] (nicht auf Bestellebene) = kein fremd, Beleg bleibt in der Klärung.
       const shopFrei = shopifyFremdFreigegeben(env);
-      const shopExtra = () => ({ managed_markets: istManagedMarkets(payload) || shopifyGatewayUnbekannt(payload), channel_liable: shopifyChannelLiable(payload) === true });
+      // Korrektur nach Gegenlesung AT (M3): Wo es keinen Weg gibt, wird nicht gerechnet und kein neuer Zustand erzeugt. channel_liable und ein unbekanntes Gateway (Klarna, Geschenkkarte, ...), das
+      // nicht als Managed Markets erkannt ist, behalten das heutige Verhalten (kein fremd, kein neuer Fremdwährungstext im V5-Zweig). klaerung_managed_markets entsteht nur bei erkanntem Global-e/Managed Markets.
+      const shopMm = istManagedMarkets(payload);
+      const shopRechnen = shopFrei && shopifyChannelLiable(payload) !== true && (shopMm || !shopifyGatewayUnbekannt(payload));
+      const shopExtra = () => ({ managed_markets: shopMm, channel_liable: false });
       if (fremdwaehrungAnwenden(belegData, waehrungShopify, firestoreValue(configFields.mwst_setting))) {
         kategorie = belegData.kategorie || null;
-        if (shopFrei) fremdPlattformVormerken(belegData, 'shopify', { payload }, shopExtra()); else delete belegData.fremdInfo;
+        if (shopRechnen) fremdPlattformVormerken(belegData, 'shopify', { payload }, shopExtra()); else delete belegData.fremdInfo;
       }
-      else if (topic === 'orders/paid' && shopFrei) {
+      else if (topic === 'orders/paid' && shopRechnen) {
         // Stufe 2b-II W2 (V5): Shop in EUR, Kunde zahlt in einer Fremdwährung (total_price_set.presentment_money): Entgelt ist der vom Kunden gezahlte Betrag. Nur mit eingeschaltetem
         // Schalter fremdwaehrung; der Euro-Betrag des Shops (shop_money) wird zur Plattform-Gutschrift. Ohne presentment_money in der Payload (O1) gilt das heutige Verhalten.
-        // Gegenlesung AR (M1): nur für Inlandskunden (oder ohne Plattform-Daten). Kunden im Ausland, ohne Land oder Wiederverkäufer behalten den heutigen Weg (Euro-Betrag des Shops, Klärung):
-        // der OSS-Weg (oss_ezb) hat keinen Aufrufer, ein Fremdwährungstext ohne fremd hätte keinen Weg mehr.
+        // Gegenlesung AR (M1), AT (N5): nur für Inlandskunden MIT Plattform-Daten (Feature plattform an). Kunden im Ausland, ohne Land, Wiederverkäufer und Konten ohne Feature plattform behalten den heutigen Weg
+        // (Euro-Betrag des Shops, Klärung): der OSS-Weg (oss_ezb) hat keinen Aufrufer, ein Fremdwährungstext ohne fremd hätte keinen Weg mehr.
         const fallV5 = belegData.plattform_daten && belegData.plattform_daten.fall;
-        const pres = (fallV5 === undefined || fallV5 === null || fallV5 === 'inland') ? shopifyPresentment(payload, null) : null;
+        const pres = fallV5 === 'inland' ? shopifyPresentment(payload, null) : null;
         if (pres && await fremdwaehrungOptionen({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) {
           const shopBetrag = belegData.betrag;
           belegData.betrag = pres.betrag;
