@@ -128,7 +128,10 @@ globalThis.fetch = async (input, init = {}) => {
     if (sq.from?.[0]?.collectionId !== 'dokumente' || !f || f.op !== 'EQUAL') return json(200, [{ readTime: new Date().toISOString() }]);
     const feld = f.field.fieldPath.split('.');
     const wert = f.value.stringValue;
-    const treffer = [...docs.entries()].filter(([pfad]) => pfad.startsWith(eltern + '/dokumente/')).filter(([, fl]) => {
+    // Korrektur AR (M3): orderBy __name__ aufsteigend und startAt (Cursor) wie Firestore
+    const nachNamen = (sq.orderBy || []).some((o) => o.field?.fieldPath === '__name__');
+    const nach = sq.startAt?.values?.[0]?.referenceValue || null;
+    const treffer = [...docs.entries()].filter(([pfad]) => pfad.startsWith(eltern + '/dokumente/')).sort(([a], [b]) => (nachNamen ? (a < b ? -1 : a > b ? 1 : 0) : 0)).filter(([pfad]) => !nach || `projects/kontolux-ai/databases/(default)/documents/${pfad}` > nach).filter(([, fl]) => {
       let x = fl;
       for (let i = 0; i < feld.length; i++) { x = i === 0 ? x[feld[i]] : x?.mapValue?.fields?.[feld[i]]; if (!x) return false; }
       return x.stringValue === wert;

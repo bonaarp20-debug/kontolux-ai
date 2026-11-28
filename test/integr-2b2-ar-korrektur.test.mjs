@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { dekodiereFelder, kodiereFelder } from '../regel/firestore.js';
-import { kursNachtragLauf, kursNachtragFuerKonto, KURSOFFEN_PRAEFIX, KURSOFFEN_CURSOR, KLAERLISTE } from '../regel/kurs-nachtrag.js';
+import { kursNachtragLauf, kursNachtragFuerKonto, KURSOFFEN_PRAEFIX, KLAERLISTE } from '../regel/kurs-nachtrag.js';
 import { zuruecksetzen, config, post, S, stripeSigniert, shopifySigniert, docs, USER, featureSetzen, kvMap, env, api } from './integr-s1-helfer.mjs';
 
 const SS = 'whsec_integrationstest_123456';
@@ -128,4 +128,98 @@ test('N2 Mutante Shopify-Gate: V5 mit allem aus (Freigabe an, aber Schalter frem
   const roh = await shopify(bestellung(7041, kunde('DE')));
   assert.equal(roh.fremd, undefined);
   assert.equal(roh.betrag, 50);
+});
+
+// ── M3: Arbeitsliste des Kursnachtrags verstopft nicht ──────────────────────────────────────────────────
+const fremdDok = (extra = {}, fremd = {}) => ({
+  typ: 'rechnung_ausgehend', betrag: 59.5, betrag_netto: 50, mwst_satz: 'keine', ust_unklar: true, bezahlt: true, bezahlt_am: '2026-09-15', createdAt: '2026-09-15T10:00:00Z', quelle: 'stripe_webhook',
+  name: 'Stripe: Kurs (USD)', absender: 'Stripe-Kunde', rechnungsnr: '',
+  buchungstext: 'pi_1 · Fremdwährung: 59,50 USD, nicht in Euro umgerechnet, bitte prüfen. · Steuersatz offen: Betrag in Fremdwährung, Satz und Euro-Betrag folgen mit der Umrechnung (nicht im Beleg änderbar). · Einnahme in USD: nicht in Euro umgerechnet. Der Beleg zählt vorerst nicht in Gewinn und Umsatz, bis die Umrechnung verfügbar ist.',
+  fremd: { version: 1, waehrung: 'USD', betrag_cent: 5950, art: 'brutto', satz_bp: 1900, kurs: null, kurs_quelle: 'bmf_monat', status: 'vorlaeufig_kurs_fehlt', ...fremd }, ...extra,
+});
+const kontoVorbereiten = () => {
+  bereit({ features: ['fremdwaehrung'], tabelle: TABELLE(['2026-09', '2026-10']) });
+  for (const id of ['ust-2026-Q3', 'ust-2026-09', 'euer-2026-09']) setze(`users/${USER}/festschreibung/${id}`, { status: 'festgeschrieben' });
+  kvMap.set(`${KURSOFFEN_PRAEFIX}${USER}`, JSON.stringify({ seit: '2026-10-01T00:00:00Z', geprueft_monat: null }));
+};
+const dokStatus = (id) => dekodiereFelder(docs.get(`users/${USER}/dokumente/${id}`)).fremd?.status;
+
+test('M3 Arbeitsliste: 42 vorläufige Belege in festgeschriebenem Q3 verstopfen die Abfrage nicht, der Oktober-Beleg bekommt seinen Kurs (mehrere Läufe, Klärliste nur einmal geschrieben)', async () => {
+  kontoVorbereiten();
+  for (let i = 1; i <= 42; i++) setze(`users/${USER}/dokumente/a${String(i).padStart(2, '0')}`, fremdDok({ bezahlt_am: `2026-09-${String(1 + (i % 28)).padStart(2, '0')}` }));
+  setze(`users/${USER}/dokumente/z99`, fremdDok({ bezahlt_am: '2026-10-20', createdAt: '2026-10-20T10:00:00Z' }));
+  const r1 = await kursNachtragLauf(deps({ seite: 40 }));
+  assert.equal(dokStatus('z99'), 'endgueltig', `Oktober-Beleg im ersten Lauf nachgetragen (${JSON.stringify(r1)})`);
+  assert.equal(r1.klaerliste, 42);
+  const klaerBeleg = (i) => dekodiereFelder(docs.get(KLAERLISTE(USER, `a${String(i).padStart(2, '0')}`)));
+  assert.equal(klaerBeleg(1).grund, 'zeitraum_festgeschrieben');
+  assert.equal(klaerBeleg(42).grund, 'zeitraum_festgeschrieben', 'alle 42, nicht nur 20 eingetragen');
+  const erkannt = klaerBeleg(1).erkannt_am;
+  const r2 = await kursNachtragLauf(deps({ seite: 40, jetzt: '2026-11-04T03:00:00.000Z', heute: '2026-11-04' }));
+  const r3 = await kursNachtragLauf(deps({ seite: 40, jetzt: '2026-11-05T03:00:00.000Z', heute: '2026-11-05' }));
+  assert.equal(r2.klaerliste, 0, 'zurückgestellte Fälle werden nicht erneut eingetragen');
+  assert.equal(r3.klaerliste, 0);
+  assert.equal(klaerBeleg(1).erkannt_am, erkannt, 'erkannt_am bleibt der Tag der ersten Erkennung');
+  assert.equal(dokStatus('a01'), 'vorlaeufig_kurs_fehlt', 'festgeschriebene Belege bleiben unverändert');
+  assert.ok(kvMap.has(`${KURSOFFEN_PRAEFIX}${USER}`), 'Merker bleibt, solange zurückgestellte Fälle da sind');
+});
+
+test('M3 abgelehnte Belege (Kern lehnt ab, Satz offen) verstopfen ebenfalls nicht: neuer Beleg dahinter wird nachgetragen', async () => {
+  kontoVorbereiten();
+  for (let i = 1; i <= 45; i++) setze(`users/${USER}/dokumente/a${String(i).padStart(2, '0')}`, fremdDok({ bezahlt_am: '2026-10-05' }, { satz_bp: null }));
+  setze(`users/${USER}/dokumente/z99`, fremdDok({ bezahlt_am: '2026-10-20' }));
+  await kursNachtragLauf(deps({ seite: 40 }));
+  assert.equal(dokStatus('z99'), 'endgueltig');
+  assert.equal(dokStatus('a01'), 'vorlaeufig_kurs_fehlt');
+});
+
+test('M3 Seitenweise mit Cursor: bricht der Lauf mitten in der Liste ab (Budget), meldet er den Cursor und der nächste Lauf liest dahinter weiter', async () => {
+  kontoVorbereiten();
+  for (let i = 1; i <= 12; i++) setze(`users/${USER}/dokumente/b${String(i).padStart(2, '0')}`, fremdDok({ bezahlt_am: '2026-10-05' }));
+  const r1 = await kursNachtragFuerKonto({ uid: USER, deps: deps({ seite: 5, schreibMax: 5 }) });
+  assert.equal(r1.geschrieben, 5);
+  assert.ok(r1.weiter, 'Cursor gemeldet');
+  const r2 = await kursNachtragFuerKonto({ uid: USER, deps: deps({ seite: 5, schreibMax: 5 }), startNach: r1.weiter });
+  assert.equal(r2.geschrieben, 5);
+  const r3 = await kursNachtragFuerKonto({ uid: USER, deps: deps({ seite: 5, schreibMax: 5 }), startNach: r2.weiter });
+  assert.equal(r3.geschrieben, 2);
+  assert.equal(r3.weiter, null);
+  for (let i = 1; i <= 12; i++) assert.equal(dokStatus(`b${String(i).padStart(2, '0')}`), 'endgueltig', `b${i}`);
+});
+
+// ── M4: Durchsatz, Gesamtobergrenze, Rotation ohne Cursor im KV ───────────────────────────────────────
+const kvMitKonten = (n) => { for (let i = 0; i < n; i++) kvMap.set(`${KURSOFFEN_PRAEFIX}u${String(i).padStart(4, '0')}abcdefgh`, JSON.stringify({ seit: 'x', geprueft_monat: null })); };
+
+test('M4 Rotation robust: scheitert kv.put (auch der des Cursors) immer, kommen trotzdem alle Konten innerhalb weniger Tage dran', async () => {
+  zuruecksetzen();
+  kvMitKonten(70);
+  const drangekommen = new Set();
+  const kvKaputt = { ...env.PROFIL_KV, put: async () => { throw new Error('kv put'); }, delete: async () => { throw new Error('kv delete'); } };
+  for (let tag = 1; tag <= 3; tag++) {
+    await kursNachtragLauf(deps({ kv: kvKaputt, heute: `2026-11-0${tag}`, kontoFn: async ({ uid }) => { drangekommen.add(uid); return { geschrieben: 0, klaerliste: 0, offen: 1, verbraucht: 5 }; } }));
+  }
+  assert.equal(drangekommen.size, 70, 'nach drei Tagen alle 70 Konten (30 je Lauf)');
+});
+
+test('M4 Gesamtobergrenze je Lauf: verbraucht ein Konto viel, werden weniger Konten begonnen (nie über die Grenze), Rest über die Rotation an den Folgetagen', async () => {
+  zuruecksetzen();
+  kvMitKonten(30);
+  const gesehen = [];
+  const r = await kursNachtragLauf(deps({ gesamtBudget: 200, kontoFn: async ({ uid }) => { gesehen.push(uid); return { geschrieben: 0, klaerliste: 0, offen: 1, verbraucht: 60 }; } }));
+  assert.ok(gesehen.length <= 4 && gesehen.length >= 1, `Konten begonnen: ${gesehen.length}`);
+  assert.equal(r.konten, gesehen.length);
+  assert.ok(r.verbraucht <= 240, 'Obergrenze plus höchstens ein Konto');
+});
+
+test('M4 Budget innerhalb eines Kontos: geht den Unteranfragen die Luft aus, wird abgebrochen UND geschrieben (kein Verlust des ganzen Laufs durch BudgetFehler)', async () => {
+  kontoVorbereiten();
+  for (let i = 1; i <= 30; i++) setze(`users/${USER}/dokumente/c${String(i).padStart(2, '0')}`, fremdDok({ bezahlt_am: '2026-10-05' }));
+  const r = await kursNachtragFuerKonto({ uid: USER, deps: deps({ budget: 14, v2Neu: async () => null }) });
+  assert.equal(r.fehler, undefined, 'kein Fehler, Abbruch mit Cursor');
+  assert.ok(r.geschrieben >= 1, 'Beleg(e) geschrieben');
+  const n = alleDok('stripe_webhook').length;
+  assert.equal(n, 30);
+  const endg = alleDok().filter((x) => x.d.fremd?.status === 'endgueltig').length;
+  assert.equal(endg, r.geschrieben);
+  assert.ok(r.verbraucht > 0 && r.verbraucht <= 14, `verbraucht ${r.verbraucht}`);
 });
