@@ -80,18 +80,26 @@ test('(b) pending gebuchte Erstattung scheitert: genau eine Gegenbuchung (Einnah
   assert.equal(belege('stripe_webhook').filter((b) => w(b, 'typ') === 'rechnung_ausgehend').length, 1, 'nach refund.updated immer noch eine');
 });
 
-test('(b) ohne gebuchte pending-Erstattung (nie gebucht, oder succeeded) entsteht keine Gegenbuchung; refund.updated mit succeeded bucht nichts', async () => {
+test('(b) ohne gebuchte Erstattung (nie gebucht) entsteht keine Gegenbuchung; refund.updated mit succeeded bucht nichts', async () => {
   zuruecksetzen(); config('stripe', { stripe_signing_secret: S(SS) }, '19');
   let r = await stripe(stripeEvt('evt_x1', refund({ id: 're_9', status: 'failed' }), 'refund.failed'));
   assert.equal(r.status, 200); assert.equal(JSON.parse(r.text).ignored, 'erstattung_nicht_gebucht');
-  await stripe(stripeEvt('evt_rc2', refund({ id: 're_8', status: 'succeeded' }), 'refund.created'));
-  assert.ok(!docs.has(`users/${USER}/webhook_processed/stripe_refund_pending_re_8`), 'succeeded: kein pending-Marker');
-  r = await stripe(stripeEvt('evt_x2', refund({ id: 're_8', status: 'failed' }), 'refund.failed'));
-  assert.equal(JSON.parse(r.text).ignored, 'erstattung_nicht_gebucht');
+  assert.equal(belege('stripe_webhook').length, 0);
   r = await stripe(stripeEvt('evt_x3', refund({ id: 're_8', status: 'succeeded' }), 'refund.updated'));
   assert.equal(r.status, 200);
-  assert.equal(belege('stripe_webhook').filter((b) => w(b, 'typ') === 'rechnung_ausgehend').length, 0);
-  assert.equal(belege('stripe_webhook').length, 1, 'nur die succeeded-Erstattung selbst');
+  assert.equal(belege('stripe_webhook').length, 0, 'refund.updated bucht keine Erstattung');
+});
+
+test('U-M4: Eine als succeeded gebuchte Erstattung, die später scheitert (refund.failed, refund.updated), wird genau einmal gegengebucht', async () => {
+  zuruecksetzen(); config('stripe', { stripe_signing_secret: S(SS) }, '19');
+  await stripe(stripeEvt('evt_rc2', refund({ id: 're_8', status: 'succeeded' }), 'refund.created'));
+  assert.ok(docs.has(`users/${USER}/webhook_processed/stripe_refund_pending_re_8`), 'Marker für jede gebuchte Erstattung');
+  await stripe(stripeEvt('evt_x2', refund({ id: 're_8', status: 'failed' }), 'refund.failed'));
+  await stripe(stripeEvt('evt_x4', refund({ id: 're_8', status: 'failed' }), 'refund.updated'));
+  const gegen = belege('stripe_webhook').filter((b) => w(b, 'typ') === 'rechnung_ausgehend');
+  assert.equal(gegen.length, 1);
+  assert.equal(w(gegen[0], 'betrag'), 30);
+  assert.equal(belege('stripe_webhook').length, 2, 'Erstattung und eine Gegenbuchung');
 });
 
 test('(b) Kleinunternehmer-Konto: Gegenbuchung ohne Satz-Kategorie (Satz keine gewählt)', async () => {
@@ -104,11 +112,10 @@ test('(b) Kleinunternehmer-Konto: Gegenbuchung ohne Satz-Kategorie (Satz keine g
 });
 
 // ── (d) Stripe: Zahlungstag statt Anlage des PaymentIntent ──────────────────────────────────────────────────
-test('(d) Stripe: reine Funktion: Reihenfolge expandierte Charge, charges.data, Ereigniszeit, Anlage', () => {
-  assert.equal(stripeZahlungszeitpunkt({ created: 300 }, { created: 100, latest_charge: { created: 500 } }), 500);
-  assert.equal(stripeZahlungszeitpunkt({ created: 300 }, { created: 100, latest_charge: 'ch_1', charges: { data: [{ created: 400 }] } }), 400);
-  assert.equal(stripeZahlungszeitpunkt({ created: 300 }, { created: 100, latest_charge: 'ch_1' }), 300);
-  assert.equal(stripeZahlungszeitpunkt({}, { created: 100 }), 100);
+test('(d) Stripe: reine Funktion: Reihenfolge Ereigniszeit, Anlage (Charge-Zeitpunkte zählen nicht: bei SEPA ist die Charge schon Tage vor dem Erfolg angelegt)', () => {
+  assert.equal(stripeZahlungszeitpunkt({ created: 300 }, { created: 100, latest_charge: { created: 500 } }), 300);
+  assert.equal(stripeZahlungszeitpunkt({ created: 300 }, { created: 100, latest_charge: 'ch_1', charges: { data: [{ created: 400 }] } }), 300, 'U-M5: event.created vor charges.data[0].created');
+  assert.equal(stripeZahlungszeitpunkt({}, { created: 100, charges: { data: [{ created: 400 }] } }), 100);
   assert.equal(stripeZahlungszeitpunkt({}, {}), 0);
 });
 

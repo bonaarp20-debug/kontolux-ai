@@ -8809,12 +8809,13 @@ async function archiveInvoicePdf(userId, platformPrefix, fileNameSuffix, pdfUrl,
 /**
  * Stufe 2a (d): Zahlungszeitpunkt (Unix-Sekunden) eines payment_intent.succeeded. Vorher galt obj.created, die ANLAGE des PaymentIntent: bei verzögerten Zahlungen
  * (SEPA, Überweisung) liegt sie Tage vor dem Zahlungstag, über eine Monats- oder Jahresgrenze hinweg im falschen Zeitraum. Reihenfolge, soweit im Payload vorhanden:
- * 1. latest_charge als Objekt (expandiert) mit created, 2. charges.data[0].created (API-Versionen bis 2022-11), 3. event.created (Zeitpunkt des Ereignisses
- * "Zahlung erfolgreich", bei Wiederholungen der Zustellung unverändert), 4. obj.created. Der Webhook liefert latest_charge nur als ID, deshalb ist meist event.created der Treffer.
+ * 1. event.created (Zeitpunkt des Ereignisses "Zahlung erfolgreich", bei Wiederholungen der Zustellung unverändert), 2. obj.created. Die Charge-Zeitpunkte
+ * (latest_charge.created, charges.data[0].created bei API-Versionen bis 2022-11) gelten bewusst NICHT: eine Charge wird beim Bestätigen angelegt, bei SEPA also Tage
+ * vor dem Erfolg, und brächte den Fehler zurück (dritte Korrekturrunde, U-M5).
  */
 export function stripeZahlungszeitpunkt(event, obj) {
   const ok = (n) => (Number.isFinite(n) && n > 0 ? n : null);
-  return ok(obj?.latest_charge?.created) || ok(obj?.charges?.data?.[0]?.created) || ok(event?.created) || ok(obj?.created) || 0;
+  return ok(event?.created) || ok(obj?.created) || 0;
 }
 
 /**
@@ -9231,8 +9232,8 @@ async function handleStripeWebhook(request, url, env, cors) {
     // Beleg (sichtbar/korrigierbar im Belegarchiv) — das ist das kleinere Risiko gegenüber
     // einem fälschlich VORHER gesetzten Marker, der einen echten Beleg dauerhaft verschluckt.
     await markAsProcessed(userId, event.id, adminToken);
-    // Stufe 2a (b): Marker für das Scheitern: eine als "pending" gebuchte Erstattung merken (nur dann kann sie später gegengebucht werden); eine gegengebuchte merken
-    if (event.type === 'refund.created' && event.data?.object?.status === 'pending' && event.data.object.id && !result.skipped) {
+    // Stufe 2a (b): Marker für das Scheitern: jede gebuchte Erstattung (pending und succeeded) merken (nur dann kann sie später gegengebucht werden); eine gegengebuchte merken
+    if (event.type === 'refund.created' && (event.data?.object?.status === 'pending' || event.data?.object?.status === 'succeeded') && event.data.object.id && !result.skipped) { // U-M4: jede gebuchte Erstattung (auch succeeded) kann später scheitern
       try { await markAsProcessed(userId, `stripe_refund_pending_${event.data.object.id}`, adminToken); } catch (e) { console.warn('Stripe: Erstattungs-Marker nicht gesetzt:', e.message); }
     }
     if (gescheitertId) await markAsProcessed(userId, `stripe_refund_failed_${gescheitertId}`, adminToken);
