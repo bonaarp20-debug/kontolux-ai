@@ -196,6 +196,18 @@ test('Plattform nicht (mehr) verbunden (kein webhook_secrets-Dokument): keine Ma
   assert.equal(v.fs.lies(STATUS(uidN(2), 'paypal'))[MERKER], undefined);
 });
 
+test('Plattform ausgeschaltet (enabled false) oder Schalter nur bei einer von zwei Plattformen: nur die berechtigte Plattform steht in der Mail', async () => {
+  const w = welt({ konten: 0 });
+  konto(w.fs, uidN(1), { plattformen: { stripe: {}, paypal: {}, shopify: { erinnerung_mail: undefined } } });
+  w.fs.setze(GEHEIM(uidN(1), 'paypal'), { enabled: false });
+  w.adressen.set(uidN(1), mailVon(uidN(1)));
+  await lauf(w);
+  assert.equal(w.mails.length, 1);
+  assert.match(w.mails[0].html, /Stripe/); assert.doesNotMatch(w.mails[0].html, /PayPal|Shopify/);
+  assert.equal(w.fs.lies(STATUS(uidN(1), 'shopify'))[MERKER], undefined);
+  assert.equal(w.fs.lies(STATUS(uidN(1), 'paypal'))[MERKER], undefined);
+});
+
 test('Gesperrtes oder gelöschtes Konto (keine Adresse): keine Mail, kein Merker, kein Schreibzugriff', async () => {
   const w = welt({ konten: 2 });
   w.adressen.delete(uidN(1));

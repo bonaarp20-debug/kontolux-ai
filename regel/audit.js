@@ -27,7 +27,9 @@ export const AUDIT_AKTIONEN = ['steuerprofil_anlegen', 'steuerprofil_eintrag', '
   // O8 N1: ELSTER-Protokoll an eine bestehende Meldung nachgereicht (einmalig, details nur mit der ID)
   'kassenmeldung_protokoll',
   // Stufe 2b-II (W3): automatischer Kursnachtrag für Einnahmen in Fremdwährung (details nur mit Zählern, Monaten und IDs, keine Beträge)
-  'kurs_nachtrag'];
+  'kurs_nachtrag',
+  // Stufe 3 (B13): Erinnerungsmail zum Bericht-Import: Merker gesetzt oder zurückgenommen, Abmeldung über den Link (details nur Monat, Zähler, Weg; nie Adresse)
+  'bericht_erinnerung', 'bericht_erinnerung_abmeldung'];
 
 export function kopfPfad(uid) {
   return `users/${uid}/audit_v2/_kopf`;
