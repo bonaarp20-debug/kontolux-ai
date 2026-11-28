@@ -1,3 +1,16 @@
+# ZWISCHENBERICHT, Stand für den Neustart (29.11.2026, Code-Commit 0a4311b)
+
+Alle Aktionen sind gebaut und getestet; es fehlen nur die Abschlussläufe und der Feinschliff (unten). Arbeitsbaum sauber, nichts offen, kein Patch nötig.
+
+**Testzahlen letzter grüner Stand:** `node --test test/*.test.mjs` 1939 von 1939 grün (mit um 3 Stunden zurückgesetzter Uhr, weil `integr-2b2-rueckfall*` zwischen 00:00 und 01:00 MEZ wegen UTC-Maske rot sind, auch ohne B9). Auf der sauberen `git archive`-Kopie (Stand vor den letzten kleinen Commits): Zeitraum-Lauf 149/149, Testskripte 18 ok, `test-integrationen-lokal.mjs` 86 bestanden (auch `TZ=UTC`); `wrangler deploy --dry-run` bündelt fehlerfrei.
+
+**Fertig:** vorschau, buchen, nachtrag, auszahlung_bank, monat_vollstaendig, zurueckziehen (mit Einschränkung, Befund 1), einstellungen; Schalter, Pilotlisten, Archiv-/Lösch-/Export-/Aufbewahrungslisten, Prüfer-Ordner, Signaturprüfung, Erinnerungslauf kontoweit, PLAN_VERTRAG_VERSION 5.
+**Begonnen:** nichts Halbfertiges.
+**Fehlt (Restaufwand ca. 3 Teilschritte, rund 2 bis 3 Stunden):** (a) Abschlussläufe nach 01:00 MEZ auf sauberer `git archive HEAD`-Kopie inkl. `deploy-check` (Nachbar `Kontolux`) und Zahlen in Abschnitt 8 eintragen; (b) Antworten auf die Fragen 1 bis 13 einarbeiten (v. a. Storno-Kern, Frage 1); (c) optional `audit_log`-Eintrag (Frage 7) und Archiv-Prüfsumme (Frage 11).
+**Nächste drei Schritte:** 1. `npm test`, Zeitraum-Lauf, Testskripte, `test-integrationen-lokal` (auch TZ=UTC), `deploy-check` auf sauberer Kopie nach 01:00 MEZ; 2. Zahlen in Abschnitt 8 eintragen, committen; 3. Entscheidung Jona zu Befund 1 (Kern-Storno für § 13b) einholen.
+
+---
+
 # Stufe 3, B9: Worker-Endpunkt POST /plattformbericht, Tagesbewegung, Schalter, Listen (S9, S10, S13 Worker-Teil, S18)
 
 Stand 29.11.2026, Zweig `integrationen` im Worker-Worktree (`/Users/jona/Desktop/integr-wt/KontoluxWorker`). Maßstab ist der Datenvertrag Version 5 (`docs/plattformbericht-vertrag.md`, Commit `124cf7a`, **nicht geändert**). Nichts deployt, gepusht oder getaggt. `steuerkern/`, `wrangler.toml`, `firestore.rules` und `config/features` sind unverändert. Das ist keine Steuer- oder Rechtsberatung.
