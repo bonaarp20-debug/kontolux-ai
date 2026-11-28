@@ -22,15 +22,21 @@ export const KURSOFFEN_PRAEFIX = 'kursoffen:v1:';
 export const KLAERLISTE = (uid, id) => `users/${uid}/klaerliste_kurs/${id}`;
 const dokPfad = (uid, id) => `users/${uid}/dokumente/${id}`;
 const NAME_PRAEFIX = 'projects/kontolux-ai/databases/(default)/documents/';
-// Grenzen (Korrektur nach Gegenlesung AR, M3/M4). Alle Werte sind für Workers Paid bemessen (1.000 Unteranfragen je Aufruf), der Cron-Lauf teilt sich den Aufruf mit anderen Aufgaben.
+// Grenzen (Korrektur nach Gegenlesung AR, M3/M4; AT-M1/AT-M2). Alle Werte sind für Workers Paid bemessen (10.000 Unteranfragen je Aufruf), der Cron-Lauf teilt sich den Aufruf mit anderen Aufgaben.
+// Bemessung des Kontobudgets (AT-M1): 50 Belege je Lauf (SCHREIB_MAX) mit je 3 Unteranfragen für ein neues steuer (V2NEU_KOSTEN, siehe dort) = 150, dazu etwa 10 Lesungen und RESERVE: 200.
+// Gesamtgrenze je Lauf 2.000 (20 % des Limits), damit der Rest des Cron-Aufrufs (Löschläufe, KV) Platz behält; im ungünstigsten Fall wären das etwa 10 Konten mit je 50 Belegen.
 const SEITE = 100;                 // Belege je Abfrage (eine Unteranfrage); weitere Seiten im selben Lauf, solange das Budget reicht
 const SCHREIB_MAX = 50;            // Belege, die ein Konto je Lauf nachträgt (ein commit, höchstens 500 Schreibvorgänge)
 const MAX_KONTEN_JE_LAUF = 30;     // Konten je Lauf (Fenster der Rotation)
-const BUDGET_JE_KONTO = 40;        // harte Grenze der Firestore-Unteranfragen je Konto (Schicht), zugleich weiche Grenze samt geschätzter v2Neu-Kosten
-const V2NEU_KOSTEN = 6;            // geschätzte Unteranfragen je v2Neu (Schreibweg V2 hat ein eigenes Budget, das hier nicht zählt)
+const BUDGET_JE_KONTO = 200;       // harte Grenze der Firestore-Unteranfragen je Konto (Schicht), zugleich weiche Grenze samt geschätzter v2Neu-Kosten
+// Unteranfragen je v2Neu (Schreibweg V2: v2Vorbereiten, regel/schreibweg-v2.js): eine eigene Schicht mit Budget 3 (batchGet Konfiguration und Profil, Liste der Festschreibungen, Kern-Optionen),
+// das ist zugleich die harte Obergrenze je Aufruf (ein vierter Zugriff wirft BudgetFehler, der Aufruf ergibt dann null). Gemessen wird nicht, die Schicht zählt auf ihre eigene Grenze (Gate B15 prüft sie mit Last).
+const V2NEU_KOSTEN = 3;
 const RESERVE = 4;                 // bleibt für den commit der Belege, der Klärliste und das Audit
-const GESAMT_JE_LAUF = 500;        // Obergrenze der (geschätzten) Unteranfragen über alle Konten eines Laufs
+const GESAMT_JE_LAUF = 2000;       // Obergrenze der (geschätzten) Unteranfragen über alle Konten eines Laufs
 const KV_SEITEN_MAX = 10;          // KV-Liste der vorgemerkten Konten: höchstens 10 Seiten à 1.000
+export const FORTSCHRITT_KEY = 'kursoffen-fortschritt:v1'; // KV: bis zu welchem Konto die Rotation gekommen ist (beginnt nicht mit KURSOFFEN_PRAEFIX, taucht in der Kontenliste nicht auf)
+const AUS_TAGE = 14;               // Konten, für die der Nachtrag so lange ausgeschaltet ist (aus), verlieren ihren Merker
 
 const komma = (kurs) => String(kurs).replace('.', ',');
 const MONATSNAMEN = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
@@ -139,26 +145,26 @@ async function kursEintrag(fs, cache, monat, waehrung) {
 }
 
 // Nachtrag für ein Konto. deps: { token, fetchFn, sachkonto(uid, kategorie) -> Promise<Text>, v2Neu(uid, dokId, dok) -> Promise<{steuer, schema_version}|null>, jetzt, heute, budget, seite, schreibMax }
-// opt: { nurId } (ein Beleg direkt nach dem Schreiben), { mitEndgueltig } (Prüfung der schon endgültigen Belege auf geänderten Kursmonat), { startNach } (Cursor: Belege hinter dieser ID).
+// opt: { nurId } (ein Beleg direkt nach dem Schreiben), { mitEndgueltig } (Prüfung der schon endgültigen Belege auf geänderten Kursmonat, seitenweise mit eigenem Cursor endNach), { startNach } (Cursor: Belege hinter dieser ID).
 // Die Liste der vorläufigen Belege wird seitenweise nach ID gelesen (SEITE je Abfrage) und im selben Lauf durchgegangen, solange das Budget reicht: hängende Fälle (festgeschriebener Zeitraum,
 // vom Kern abgelehnt, Satz offen) halten keinen neuen Beleg auf (AR M3). Fälle, die schon in der Klärliste stehen und deren Zeiträume noch festgeschrieben sind, gelten als zurückgestellt
 // (kein erneuter Eintrag, kein Beleg-Schreiben). Reicht das Budget nicht bis zum Ende der Liste, steht in weiter die ID des letzten geprüften Belegs (der nächste Lauf liest dahinter weiter).
-// Ergebnis { aus?, geschrieben, klaerliste, warten, offen, weiter, verbraucht, fehler? }
-export async function kursNachtragFuerKonto({ uid, deps, nurId = null, mitEndgueltig = false, startNach = null }) {
-  const aus = { geschrieben: 0, klaerliste: 0, warten: 0, offen: 0, weiter: null, verbraucht: 0 };
+// Ergebnis { aus?, geschrieben, klaerliste, warten, offen, weiter, endGeprueft, endWeiter, verbraucht, fehler? }: endGeprueft = die Prüfung der endgültigen Belege lief bis zum Ende der Liste (AT-N1), endWeiter = Cursor, falls nicht.
+export async function kursNachtragFuerKonto({ uid, deps, nurId = null, mitEndgueltig = false, startNach = null, endNach = null }) {
+  const aus = { geschrieben: 0, klaerliste: 0, warten: 0, offen: 0, weiter: null, endGeprueft: false, endWeiter: null, verbraucht: 0 };
   let fs = null;
   let v2n = 0;
   const verbraucht = () => (fs ? fs.unteranfragen : 0) + v2n * V2NEU_KOSTEN;
   try {
-    if (!UID_MUSTER.test(String(uid || ''))) return { ...aus, aus: true };
+    if (!UID_MUSTER.test(String(uid || ''))) return { ...aus, aus: true, verbraucht: 1 };
     const budget = deps.budget || BUDGET_JE_KONTO;
     fs = erzeugeSchicht({ token: deps.token, fetchFn: deps.fetchFn, budget });
     const platz = (bedarf) => verbraucht() + bedarf + RESERVE <= budget; // weiche Grenze (zählt v2Neu mit), vor jedem Beleg und jeder Abfrage
     const docs = await fs.batchGet([CONFIG_PFAD, `users/${uid}/steuerprofil/aktuell`, kopfPfad(uid)]);
     const config = configFuerKonto(configBereinigen(docs.get(CONFIG_PFAD) ? docs.get(CONFIG_PFAD).daten : null), uid);
-    if (!featureAktiv(config, FEATURE_FREMDWAEHRUNG)) return { ...aus, aus: true };
+    if (!featureAktiv(config, FEATURE_FREMDWAEHRUNG)) return { ...aus, aus: true, verbraucht: verbraucht() };
     const optionen = await kernOptionenFuerKontoLaden(uid, config, { fs });
-    if (!optionen.regeln.fremdwaehrung) return { ...aus, aus: true, grund: 'agb' };
+    if (!optionen.regeln.fremdwaehrung) return { ...aus, aus: true, grund: 'agb', verbraucht: verbraucht() }; // AT-M2: der echte Verbrauch (klein), nicht das Kontobudget
     const profilRoh = docs.get(`users/${uid}/steuerprofil/aktuell`) ? docs.get(`users/${uid}/steuerprofil/aktuell`).daten : null;
     const profil = istObjekt(profilRoh) && Array.isArray(profilRoh.status_verlauf) ? profilRoh : null;
     if (!profilBereit(profil)) return { ...aus, offen: 1, grund: 'profil', verbraucht: verbraucht() };
@@ -174,12 +180,20 @@ export async function kursNachtragFuerKonto({ uid, deps, nurId = null, mitEndgue
       fest = new Set(l.dokumente.filter((d) => ['festgeschrieben', 'sperre_laeuft'].includes(d.daten && d.daten.status)).map((d) => String(d.pfad).split('/').pop()));
       return fest;
     };
-    let klaerBestand = null; // Beleg-ID -> perioden der bestehenden Klärliste-Einträge
-    const klaerLaden = async () => {
-      if (klaerBestand) return klaerBestand;
-      const l = await listeAlle(fs, `users/${uid}/klaerliste_kurs`);
-      klaerBestand = new Map(l.dokumente.map((d) => [String(d.pfad).split('/').pop(), Array.isArray(d.daten && d.daten.perioden) ? d.daten.perioden : []]));
-      return klaerBestand;
+    // Klärliste je Seite gezielt lesen (AT-N2): nur die Einträge der Belege der Seite (eine Unteranfrage je 100 Belege), nie die ganze Sammlung
+    const klaerBestand = new Map(); // Beleg-ID -> { perioden, erkannt_am } der bestehenden Klärliste-Einträge
+    const klaerGeladen = new Set();
+    const klaerLaden = async (ids) => {
+      const fehlt = ids.filter((i) => !klaerGeladen.has(i));
+      for (let a = 0; a < fehlt.length; a += 100) {
+        const teil = fehlt.slice(a, a + 100);
+        const m = await fs.batchGet(teil.map((i) => KLAERLISTE(uid, i)));
+        for (const i of teil) {
+          klaerGeladen.add(i);
+          const d = m.get(KLAERLISTE(uid, i));
+          if (d && istObjekt(d.daten)) klaerBestand.set(i, { perioden: Array.isArray(d.daten.perioden) ? d.daten.perioden : [], erkannt_am: typeof d.daten.erkannt_am === 'string' ? d.daten.erkannt_am : null });
+        }
+      }
     };
     const kursCache = new Map();
     const writes = [];
@@ -212,7 +226,9 @@ export async function kursNachtragFuerKonto({ uid, deps, nurId = null, mitEndgue
         return writes.length >= schreibMax ? 'ende' : 'weiter';
       }
       if (r.aktion === 'klaerliste') {
-        klaer.push(schreibe.setzen(KLAERLISTE(uid, id), { beleg_id: id, grund: r.grund, perioden: r.perioden, waehrung: dok.fremd.waehrung, kurs_monat: v.km.monat, euro_cent: r.fremd.euro_cent, erkannt_am: deps.jetzt || new Date().toISOString() }));
+        const bestand = klaerBestand.get(id);
+        if (bestand && JSON.stringify(bestand.perioden) === JSON.stringify(r.perioden)) { ergebnis.offen++; return 'weiter'; } // AT-N3: unveränderter Eintrag, nicht noch einmal schreiben
+        klaer.push(schreibe.setzen(KLAERLISTE(uid, id), { beleg_id: id, grund: r.grund, perioden: r.perioden, waehrung: dok.fremd.waehrung, kurs_monat: v.km.monat, euro_cent: r.fremd.euro_cent, erkannt_am: (bestand && bestand.erkannt_am) || deps.jetzt || new Date().toISOString() })); // erkannt_am bleibt der Tag der ersten Erkennung
         ergebnis.klaerliste++;
         return klaer.length >= 400 ? 'ende' : 'weiter';
       }
@@ -234,53 +250,69 @@ export async function kursNachtragFuerKonto({ uid, deps, nurId = null, mitEndgue
       w.update.fields.betrag = { doubleValue: felder.betrag }; // Beträge wie die Webhooks als doubleValue (auch bei ganzen Euro)
       w.update.fields.betrag_netto = { doubleValue: felder.betrag_netto };
       writes.push(w);
-      if (klaerBestand && klaerBestand.has(id)) writes.push(schreibe.loeschen(KLAERLISTE(uid, id))); // der Zeitraum ist nicht mehr festgeschrieben: der Eintrag ist erledigt
+      if (klaerBestand.has(id)) writes.push(schreibe.loeschen(KLAERLISTE(uid, id))); // der Zeitraum ist nicht mehr festgeschrieben: der Eintrag ist erledigt
       belege.push({ id, alt: dok.fremd.status, neu: 'endgueltig', monat: v.km.monat });
       ergebnis.geschrieben++;
       return writes.length >= schreibMax ? 'ende' : 'weiter';
     };
 
-    // Durchgehen der Kandidaten einer Seite; false = Lauf beenden (Budget oder Schreibgrenze)
-    const seiteVerarbeiten = async (kandidaten, zurueckstellen) => {
+    // Durchgehen der Kandidaten einer Seite; false = Lauf beenden (Budget oder Schreibgrenze). zurueckstellen: Fälle der Klärliste mit weiter festgeschriebenen Zeiträumen überspringen;
+    // klaerPruefen: Einträge der Klärliste für diese Seite lesen (Zurückstellen, Löschen nach dem Nachtrag, erkannt_am); merke: Cursor der Seite weitergeben
+    const seiteVerarbeiten = async (kandidaten, zurueckstellen, klaerPruefen, merke) => {
+      if (klaerPruefen && kandidaten.length) {
+        if (!platz(3)) { gestoppt = true; return false; }
+        await klaerLaden(kandidaten.map((k) => String(k.pfad).split('/').pop()));
+      }
       for (const k of kandidaten) {
         const id = String(k.pfad).split('/').pop();
-        if (zurueckstellen) {
-          const kb = await klaerLaden();
-          if (kb.has(id)) {
-            const f = await festLaden();
-            const p = kb.get(id);
-            if (p.length && p.every((x) => f.has(x))) { ergebnis.offen++; letzteId = id; continue; } // zurückgestellt (V7): weiter festgeschrieben, nichts zu tun
-          }
+        if (zurueckstellen && klaerBestand.has(id)) {
+          const f = await festLaden();
+          const p = klaerBestand.get(id).perioden;
+          if (p.length && p.every((x) => f.has(x))) { ergebnis.offen++; merke(id); continue; } // zurückgestellt (V7): weiter festgeschrieben, nichts zu tun
         }
         if (!platz(3)) { gestoppt = true; return false; }
         const r = await einzeln(k);
-        letzteId = id;
+        merke(id);
         if (r === 'ende') { gestoppt = true; return false; }
       }
       return true;
     };
+    const merkeVorl = (id) => { letzteId = id; };
+    let letzteEnd = endNach || null;
+    const merkeEnd = (id) => { letzteEnd = id; };
 
     if (nurId) {
       const d = await fs.get(dokPfad(uid, nurId));
       const liste = (d ? [{ pfad: dokPfad(uid, nurId), daten: d.daten, updateTime: d.updateTime }] : []).filter(nutzbar);
-      await seiteVerarbeiten(liste, false);
+      await seiteVerarbeiten(liste, false, false, merkeVorl);
     } else {
       let nachId = startNach || null;
       for (;;) {
         if (!platz(2)) { gestoppt = true; break; }
         const roh = await fs.runQuery(`users/${uid}`, abfrage('fremd.status', 'vorlaeufig_kurs_fehlt', seite, uid, nachId));
         const weiterLesen = roh.length >= seite;
-        const ok = await seiteVerarbeiten(roh.filter(nutzbar), true);
+        const ok = await seiteVerarbeiten(roh.filter(nutzbar), true, true, merkeVorl);
         if (!ok) break;
         if (!weiterLesen) break;
         nachId = String(roh[roh.length - 1].pfad).split('/').pop();
         letzteId = nachId;
       }
-      if (!gestoppt && mitEndgueltig && platz(2)) {
-        const end = (await fs.runQuery(`users/${uid}`, abfrage('fremd.status', 'endgueltig', 80, uid, null))).filter(nutzbar);
-        await seiteVerarbeiten(end, false);
-      }
       ergebnis.weiter = gestoppt ? letzteId : null;
+      // AT-N1: endgültige Belege auf geänderten Kursmonat prüfen, seitenweise mit eigenem Cursor (endNach); fertig geprüft erst, wenn die Liste bis zum Ende gelesen wurde
+      if (!gestoppt && mitEndgueltig) {
+        let nachEnd = endNach || null;
+        for (;;) {
+          if (!platz(2)) { gestoppt = true; break; }
+          const roh = await fs.runQuery(`users/${uid}`, abfrage('fremd.status', 'endgueltig', seite, uid, nachEnd));
+          const weiterLesen = roh.length >= seite;
+          const ok = await seiteVerarbeiten(roh.filter(nutzbar), false, true, merkeEnd);
+          if (!ok) break;
+          if (!weiterLesen) { ergebnis.endGeprueft = true; break; }
+          nachEnd = String(roh[roh.length - 1].pfad).split('/').pop();
+          letzteEnd = nachEnd;
+        }
+        ergebnis.endWeiter = ergebnis.endGeprueft ? null : letzteEnd;
+      } else if (mitEndgueltig) ergebnis.endWeiter = endNach || null;
     }
     if (writes.length) {
       const zeit = deps.jetzt || new Date().toISOString();
@@ -346,10 +378,14 @@ async function vorgemerkteKonten(kv) {
   return namen;
 }
 
-// Cron: vorgemerkte Konten, höchstens MAX_KONTEN_JE_LAUF je Lauf und höchstens GESAMT_JE_LAUF Unteranfragen über alle Konten (AR M4). Die Auswahl rotiert OHNE gespeicherten Zustand:
-// Fenster = Konten [(Tag * 30) mod N, +30). Ein fehlgeschlagenes kv.put kann so keine Konten verhungern lassen (jeder Tag schiebt das Fenster weiter, alle Konten kommen innerhalb von N/30
-// Tagen dran, auch wenn sich N ändert). Je Konto steht im Merker { seit, geprueft_monat, cursor, zyklus_offen }: der Cursor (Belege-ID) ist nur eine Beschleunigung bei sehr großen Konten.
-// deps wie kursNachtragFuerKonto plus kv, heute; Prüfstellen: runde (statt Tag), gesamtBudget, kontoFn (statt kursNachtragFuerKonto).
+// Cron: vorgemerkte Konten, höchstens MAX_KONTEN_JE_LAUF je Lauf und höchstens GESAMT_JE_LAUF Unteranfragen über alle Konten (AR M4).
+// Rotation (AT-M2): Die Konten werden nach Namen sortiert; der Lauf beginnt hinter dem Konto, bei dem der letzte Lauf aufgehört hat (KV-Wert FORTSCHRITT_KEY, der Name statt eines Index: bleibt richtig,
+// wenn Konten dazukommen oder wegfallen). So kommt auch unter Budgetdruck (der Lauf stoppt nach wenigen schweren Konten) jedes Konto nach höchstens N/(Konten je Lauf) Läufen dran, nicht immer dieselben
+// Plätze. Fehlt der Wert (erster Lauf, KV-Fehler, geändertes Format), gilt ersatzweise das Tagesfenster [(Tag * 30) mod N, +30): ohne Last kommt auch dann jedes Konto innerhalb von N/30 Tagen dran.
+// Ein verlorenes put wiederholt höchstens die Konten des letzten Laufs. Je Konto steht im Merker { seit, geprueft_monat, cursor, end_cursor, zyklus_offen, aus_seit }: Cursor sind nur Beschleunigung.
+// Konten, für die der Nachtrag aus ist (keine AGB-Zustimmung, keine Option), zählen mit ihrem echten Verbrauch; ihr Merker wird nach AUS_TAGE Tagen entfernt, aber nur, wenn im selben Lauf mindestens
+// ein anderes Konto nicht aus war (ein Notaus für alle Konten löscht nichts). Der nächste Beleg in Fremdwährung legt den Merker wieder an.
+// deps wie kursNachtragFuerKonto plus kv, heute; Prüfstellen: runde (statt Tag, erzwingt das Tagesfenster), gesamtBudget, kontoFn (statt kursNachtragFuerKonto).
 export async function kursNachtragLauf(deps) {
   const ergebnis = { konten: 0, geschrieben: 0, klaerliste: 0, geloescht: 0, verbraucht: 0 };
   try {
@@ -359,36 +395,59 @@ export async function kursNachtragLauf(deps) {
     const monat = heute.slice(0, 7);
     const kontoFn = typeof deps.kontoFn === 'function' ? deps.kontoFn : kursNachtragFuerKonto;
     const gesamt = Number.isSafeInteger(deps.gesamtBudget) && deps.gesamtBudget > 0 ? deps.gesamtBudget : GESAMT_JE_LAUF;
-    const namen = await vorgemerkteKonten(kv);
+    const budgetKonto = Number.isSafeInteger(deps.budget) && deps.budget > 0 ? deps.budget : BUDGET_JE_KONTO;
+    const namen = (await vorgemerkteKonten(kv)).sort();
     const n = namen.length;
     if (!n) return ergebnis;
-    const runde = Number.isSafeInteger(deps.runde) ? deps.runde : tagNummer(heute);
-    const start = ((runde * MAX_KONTEN_JE_LAUF) % n + n) % n;
-    const anzahl = Math.min(n, MAX_KONTEN_JE_LAUF);
     const sichern = async (fn) => { try { await fn(); } catch { try { console.warn('kursoffen_merker_fehler'); } catch { /* nichts */ } } }; // ein KV-Fehler darf den Lauf und die Rotation nie stören
+    // Start: hinter dem zuletzt bearbeiteten Konto (gespeicherter Name), sonst das Tagesfenster
+    let start = null;
+    if (!Number.isSafeInteger(deps.runde)) {
+      try { const f = JSON.parse((await kv.get(FORTSCHRITT_KEY)) || 'null'); if (f && typeof f.nach === 'string' && f.nach) { const i = namen.findIndex((x) => x > f.nach); start = i < 0 ? 0 : i; } } catch { start = null; }
+    }
+    if (start === null) { const runde = Number.isSafeInteger(deps.runde) ? deps.runde : tagNummer(heute); start = ((runde * MAX_KONTEN_JE_LAUF) % n + n) % n; }
+    const anzahl = Math.min(n, MAX_KONTEN_JE_LAUF);
     // Merker schreiben/löschen, ohne einen Beleg zu verlieren, der während des Laufs dazukam (Zähler n höher als zu Beginn): dann bleibt der Merker mit dem neuen Zähler bestehen
     const merkerZaehlerNeu = async (name, n0) => { try { const m2 = JSON.parse((await kv.get(name)) || '{}') || {}; return Number.isSafeInteger(m2.n) && m2.n > n0 ? m2.n : null; } catch { return null; } };
+    let bearbeitet = 0;
+    let letzterName = null;
+    let ausAnzahl = 0;
+    const ausLoeschen = [];
     for (let i = 0; i < anzahl; i += 1) {
-      if (ergebnis.konten > 0 && ergebnis.verbraucht >= gesamt - BUDGET_JE_KONTO) break; // Gesamtobergrenze: keine neuen Konten mehr (der Rest kommt über die Rotation)
+      if (ergebnis.konten > 0 && ergebnis.verbraucht >= gesamt - budgetKonto) break; // Gesamtobergrenze: keine neuen Konten mehr (der Rest kommt über die Rotation)
       const name = namen[(start + i) % n];
+      bearbeitet += 1;
+      letzterName = name;
       const uid = name.slice(KURSOFFEN_PRAEFIX.length);
       if (!UID_MUSTER.test(uid)) continue;
       let marker = {};
       try { marker = JSON.parse((await kv.get(name)) || '{}') || {}; } catch { marker = {}; }
       const mitEndgueltig = marker.geprueft_monat !== monat;
       const startNach = typeof marker.cursor === 'string' && marker.cursor ? marker.cursor : null;
+      const endNach = mitEndgueltig && typeof marker.end_cursor === 'string' && marker.end_cursor ? marker.end_cursor : null;
       const n0 = Number.isSafeInteger(marker.n) ? marker.n : 0;
-      const r = await kontoFn({ uid, deps, mitEndgueltig, startNach });
+      const r = await kontoFn({ uid, deps, mitEndgueltig, startNach, endNach });
       ergebnis.konten++;
       ergebnis.geschrieben += r.geschrieben || 0;
       ergebnis.klaerliste += r.klaerliste || 0;
-      ergebnis.verbraucht += Number.isFinite(r.verbraucht) && r.verbraucht > 0 ? r.verbraucht : BUDGET_JE_KONTO;
-      if (r.aus || r.fehler) continue;
+      ergebnis.verbraucht += Number.isFinite(r.verbraucht) && r.verbraucht >= 0 ? Math.max(r.verbraucht, 1) : budgetKonto; // echter Verbrauch (auch der von aus-Konten); ohne Angabe das Kontobudget
+      if (r.aus) {
+        ausAnzahl++;
+        const seit = typeof marker.aus_seit === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(marker.aus_seit) ? marker.aus_seit : null;
+        if (seit && tagNummer(heute) - tagNummer(seit) >= AUS_TAGE) ausLoeschen.push({ name, n0 });
+        else if (!seit) { marker.aus_seit = heute; await sichern(() => kv.put(name, JSON.stringify(marker))); }
+        continue;
+      }
+      if (r.fehler) continue;
+      delete marker.aus_seit; // das Konto arbeitet wieder
       const offenJetzt = !!(r.offen || r.klaerliste || r.warten);
       marker.zyklus_offen = marker.zyklus_offen === true || offenJetzt;
+      // AT-N1: geprueft_monat erst setzen, wenn die Prüfung der endgültigen Belege bis zum Ende lief; sonst nur ihren Cursor merken
+      if (mitEndgueltig) {
+        if (r.endGeprueft) { marker.geprueft_monat = monat; delete marker.end_cursor; } else if (r.endWeiter) marker.end_cursor = r.endWeiter;
+      }
       if (r.weiter) { // Konto noch nicht bis zum Ende der Liste gelesen: Cursor merken, Merker bleibt
         marker.cursor = r.weiter;
-        if (mitEndgueltig) marker.geprueft_monat = monat;
         { const nn = await merkerZaehlerNeu(name, n0); if (nn) marker.n = nn; }
         await sichern(() => kv.put(name, JSON.stringify(marker)));
         continue;
@@ -396,11 +455,14 @@ export async function kursNachtragLauf(deps) {
       const alleErledigt = marker.zyklus_offen !== true;
       marker.cursor = null;
       marker.zyklus_offen = false;
-      if (mitEndgueltig) marker.geprueft_monat = monat;
       // nichts mehr offen (über alle Seiten des Durchlaufs) und diesen Monat geprüft: Merker entfernen (der nächste Beleg in Fremdwährung legt ihn wieder an)
       const nn = await merkerZaehlerNeu(name, n0);
       if (nn) marker.n = nn;
       if (alleErledigt && marker.geprueft_monat === monat && !nn) { await sichern(() => kv.delete(name)); ergebnis.geloescht++; } else await sichern(() => kv.put(name, JSON.stringify(marker)));
+    }
+    if (bearbeitet > 0 && !Number.isSafeInteger(deps.runde)) await sichern(() => kv.put(FORTSCHRITT_KEY, JSON.stringify({ nach: letzterName, tag: heute })));
+    if (ausLoeschen.length && ausAnzahl < ergebnis.konten) {
+      for (const a of ausLoeschen) { if (!(await merkerZaehlerNeu(a.name, a.n0))) { await sichern(() => kv.delete(a.name)); ergebnis.geloescht++; } }
     }
   } catch (e) {
     try { console.warn('kurs_nachtrag_lauf_fehler ' + JSON.stringify({ art: String(e && e.name || 'Error').slice(0, 40) })); } catch { /* nichts */ }
