@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as Steuerkern from '../steuerkern/index.js';
-import { kernOptionenFuer, kernOptionenFuerKonto, FEATURES_AGB_RELEASE_B, FEATURES_AGB_RELEASE_C, AGB_FASSUNG_RELEASE_C, configBereinigen } from '../regel/gemeinsam.js';
+import { kernOptionenFuer, kernOptionenFuerKonto, FEATURES_AGB_RELEASE_B, FEATURES_AGB_2B2, FEATURES_AGB_RELEASE_C, AGB_FASSUNG_RELEASE_C, configBereinigen } from '../regel/gemeinsam.js';
 import { pruefeBetragZeile as f } from '../worker.js';
 import { KI_RC_LAND_BEFEHL_AKTIV } from '../regel/prompts.js';
 
@@ -44,7 +44,7 @@ test('beide Zustände: ohne Fassung C wie vorher (oss nur am Feature), mit Fassu
         const roh = kernOptionenFuer(config);
         // erwartet: Release-B-Regeln wie bisher (Worker-Liste), Release C über den Kern
         const erwartetB = { regeln: { ...roh.regeln } };
-        for (const [regel, feature] of Object.entries(Steuerkern.KERN_OPTION_FEATURES)) if (zB !== true && FEATURES_AGB_RELEASE_B.includes(feature)) erwartetB.regeln[regel] = false;
+        for (const [regel, feature] of Object.entries(Steuerkern.KERN_OPTION_FEATURES)) if (zB !== true && (FEATURES_AGB_RELEASE_B.includes(feature) || FEATURES_AGB_2B2.includes(feature))) erwartetB.regeln[regel] = false; // Stufe 2b-II: fremdwaehrung und erstattung_korrektur wie Release B gebunden
         // ohne Fassung C: genau wie vorher, zC egal
         assert.deepEqual(kernOptionenFuerKonto(config, zB, { zustimmungC: zC, fassungC: null }), erwartetB);
         // mit Fassung C: Kern entscheidet für C, B wird durchgereicht

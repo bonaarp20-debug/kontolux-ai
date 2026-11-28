@@ -133,7 +133,7 @@ globalThis.fetch = async (input, init = {}) => {
       for (let i = 0; i < feld.length; i++) { x = i === 0 ? x[feld[i]] : x?.mapValue?.fields?.[feld[i]]; if (!x) return false; }
       return x.stringValue === wert;
     }).slice(0, sq.limit || 100);
-    return json(200, treffer.length ? treffer.map(([pfad, fl]) => ({ document: { name: `projects/kontolux-ai/databases/(default)/documents/${pfad}`, fields: fl, updateTime: '2026-11-28T10:00:00Z' } })) : [{ readTime: new Date().toISOString() }]);
+    return json(200, treffer.length ? treffer.map(([pfad, fl]) => ({ document: { name: `projects/kontolux-ai/databases/(default)/documents/${pfad}`, fields: fl, updateTime: ut(pfad) } })) : [{ readTime: new Date().toISOString() }]);
   }
   if (url.startsWith(FS + '/')) {
     if (api.fsFehler) { const f = api.fsFehler(url, method); if (f) return f; }

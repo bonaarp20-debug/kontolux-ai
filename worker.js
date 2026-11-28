@@ -41,7 +41,9 @@ import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattun
 import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
 import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
-import { kodiereWert as kodiereFirestoreWert, erzeugeSchicht as featuresSchicht, schreibe, zeitstempel } from './regel/firestore.js';
+import { kodiereWert as kodiereFirestoreWert, kodiereFelder as kodiereFirestoreFelder, erzeugeSchicht as featuresSchicht, schreibe, zeitstempel } from './regel/firestore.js';
+import { fremdInfoVormerken, fremdPlattformVormerken, fremdFeldBauen, stripeBalanceTransaktionLaden, shopifyPresentment, istManagedMarkets } from './regel/fremd-feld.js'; // Stufe 2b-II W2: Feld fremd an Einnahmen in Fremdwährung
+import { kursNachtragFuerKonto, kursNachtragLauf, kursOffenMerken, fremdwaehrungOptionen } from './regel/kurs-nachtrag.js'; // Stufe 2b-II W3: Kursnachtrag
 import { SIGFEHLER_HEADER, konfigAusEnv as integrationKonfigAusEnv, zaehleSignaturfehler, zaehleBeleg, leseBelegZaehler, werteAusFields as ueberwachungWerteAusFields, ueberwachungZustand } from './regel/integr-fundament.js'; // Integrationen Stufe 2a
 import { REGEL_SAMMLUNGEN, REGEL_UNTERSAMMLUNGEN, untersammlungenLoeschen, untersammlungenExport, untersammlungLesen, profilRestLoeschen } from './regel/archiv.js';
 // KX-N7: Speicherdauer-Löschläufe (regel/loeschlaeufe*.js), alle hinter Schaltern LOESCHLAUF_* (Standard aus)
@@ -879,6 +881,8 @@ export default {
       await archivLoeschlauf(env).catch(e => console.error('Archivlauf:', e.message));
       // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse, fehlt = aus: nichts passiert); Fehler brechen den Cron nie ab
       await ustKurseTagesLauf({ ...regelAbhaengigkeiten(env), kv: env.PROFIL_KV, alarm: (code, details) => ustKurseAlarm(env, code, details) }).catch(e => console.error('Kurstabelle:', e.message));
+      // Stufe 2b-II W3: Kursnachtrag für vorgemerkte Konten (Schalter fremdwaehrung je Konto, fehlt = nichts)
+      await kursNachtragLauf({ ...kursNachtragDeps(env, await getGoogleAccessToken(env, FIRESTORE_SCOPE)), heute: berlinDatumAlsString() }).catch(e => console.error('Kursnachtrag:', e.message));
       return;
     }
     await sendMonthlyReminders(env);
@@ -7899,6 +7903,18 @@ export function plattformTagesBeschreibung(belegData, richtung, name) {
   }
   return name;
 }
+// Stufe 2b-II W3: Abhängigkeiten des Kursnachtrags (SKR und Sachkonto wie die Handler, Kern-Schreibweg v2 für ein neu zu bildendes steuer)
+function kursNachtragDeps(env, token) {
+  return {
+    token, fetchFn: (...a) => fetch(...a), kv: env.PROFIL_KV,
+    skrLaden: async (uid, fs) => { try { const d = await fs.get(`users/${uid}/profil/settings`); return (d && d.daten && d.daten.datev_skr) || 'SKR03'; } catch { return 'SKR03'; } },
+    sachkontoFuer: (kategorie, skr) => resolveSachkonto(kategorie, skr),
+    v2Neu: async (uid, id, dok) => {
+      const e = await schreibwegV2(env, dok.quelle || 'webhook', uid, token, { ...dok, herkunft: 'plattform' }, kodiereFirestoreFelder(dok), { nieAblehnen: true, plattformDaten: dok.plattform_daten || null });
+      return e && e.steuer ? { steuer: e.steuer } : null;
+    },
+  };
+}
 export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
   // Ersatz für die Regel 'Betrag >= 0 und begrenzt' (TR-integration-006): kein Beleg mit 0, negativem, nicht endlichem oder über 10 Mio EUR liegendem Betrag.
   const bBetrag = belegData.betrag;
@@ -7920,7 +7936,11 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
   const firestoreUrl = `https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/users/${userId}/dokumente/${docId}${dedupHash ? '?currentDocument.exists=false' : ''}`;
 
   // Stufe 2b-I S0 (Schalter fremdwaehrung_sperre, fehlt = aus): Einnahme in Fremdwährung gilt als offen (ust_unklar), auch beim Kleinunternehmer (Fund F1)
-  if (istFremdwaehrungsText(belegData.buchungstext) && await fremdwaehrungSperreAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) fremdwaehrungSperren(belegData);
+  // Stufe 2b-II W2 (Schalter fremdwaehrung, fehlt = aus; mit Kern an und Zustimmung): Einnahme in Fremdwährung bekommt das Feld fremd (Status vorlaeufig_kurs_fehlt); die Sofortsperre S0
+  // gilt dann immer (auch ohne fremdwaehrung_sperre), bis der Kursnachtrag die Altfelder in Euro nachschreibt (direkt nach dem Schreiben und im Tageslauf).
+  let fremdFeld = null;
+  if (belegData.fremdInfo && belegData.typ === 'rechnung_ausgehend' && await fremdwaehrungOptionen({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) fremdFeld = fremdFeldBauen(belegData);
+  if (istFremdwaehrungsText(belegData.buchungstext) && (fremdFeld !== null || await fremdwaehrungSperreAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId }))) fremdwaehrungSperren(belegData);
 
   const name = belegData.name || (belegData.absender ? `Beleg von ${belegData.absender}` : 'Beleg');
   const metadata = {
@@ -7942,6 +7962,7 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
       ...(belegData.storage_url ? { storage_url: { stringValue: belegData.storage_url } } : {}),
       ...(belegData.ust_unklar === true ? { ust_unklar: { booleanValue: true } } : {}), // Stufe 2b-I S0
       ...(plattformRefGueltig(belegData.plattformRef) ? { plattform_ref: { stringValue: belegData.plattformRef } } : {}), // Stufe 2b-I S1: Plattform + ID der Zahlung, für die spätere Zuordnung einer Erstattung (kein Schalter, ohne Wirkung)
+      ...(fremdFeld ? { fremd: kodiereFirestoreWert(fremdFeld) } : {}), // Stufe 2b-II W2
       betrag_netto: { doubleValue: belegData.betrag_netto != null ? belegData.betrag_netto : nettoAusBrutto(belegData.betrag, belegData.mwst_satz) }
     }
   };
@@ -8005,6 +8026,11 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
 
   const v2Erg = erstV2 || v2; // Stufe 2b-I: die Erstattung als Korrekturbeleg ersetzt den Kern-Schreibweg des Belegs
   await nachFestschreibungMarkieren(env, userId, v2Erg, adminToken); // ABSCHLUSS-FIX M2
+  // Stufe 2b-II W3: Konto für den Tageslauf vormerken und den Kurs sofort nachtragen, wenn der Monat in der Tabelle steht (Fehler ändern am gespeicherten Beleg nichts)
+  if (fremdFeld) {
+    await kursOffenMerken(env.PROFIL_KV, userId);
+    try { await kursNachtragFuerKonto({ uid: userId, deps: kursNachtragDeps(env, adminToken), nurId: docId }); } catch (e) { console.warn('kurs_nachtrag_sofort_fehler ' + String(e && e.name || 'Error').slice(0, 40)); }
+  }
   return { success: true, docId, ...(tagesbewegungWarnung ? { tagesbewegungWarnung } : {}) };
 }
 
@@ -8700,6 +8726,7 @@ export function fremdwaehrungAnwenden(belegData, waehrung, mwstSetting) {
     const offen = `${SATZ_OFFEN_PRAEFIX} Betrag in Fremdwährung, Satz und Euro-Betrag folgen mit der Umrechnung (nicht im Beleg änderbar).`;
     if (!String(belegData.buchungstext).includes(SATZ_OFFEN_PRAEFIX)) belegData.buchungstext = `${belegData.buchungstext} · ${offen}`;
   }
+  fremdInfoVormerken(belegData, code, stellen, mwstSetting); // Stufe 2b-II W2: nur Daten am belegData (wird nie geschrieben, solange der Schalter fremdwaehrung aus ist)
   return true;
 }
 
@@ -9254,7 +9281,15 @@ async function handleStripeWebhook(request, url, env, cors) {
     if (belegData.typ === 'rechnung_eingehend') fremdwaehrungAnwenden(belegData, event.data?.object?.currency, firestoreValue(fields.mwst_setting));
     if (belegData.typ === 'rechnung_ausgehend') {
       let kategorie = (plattformAn && !gescheitertId) ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(fields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
-      if (fremdwaehrungAnwenden(belegData, event.data?.object?.currency, firestoreValue(fields.mwst_setting))) kategorie = belegData.kategorie || null;
+      if (fremdwaehrungAnwenden(belegData, event.data?.object?.currency, firestoreValue(fields.mwst_setting))) {
+        kategorie = belegData.kategorie || null;
+        // Stufe 2b-II W2: Euro-Gutschrift aus der balance_transaction, nur mit API-Schlüssel des Nutzers und eingeschaltetem Schalter (sonst kein Abruf)
+        const so = event.data?.object || {};
+        if (belegData.fremdInfo && typeof so.latest_charge === 'string' && await fremdwaehrungOptionen({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) {
+          const schluessel = await gespeichertesGeheimnis(fields, 'api_key', env);
+          if (schluessel) fremdPlattformVormerken(belegData, 'stripe', { balance_transaction: await stripeBalanceTransaktionLaden({ chargeId: so.latest_charge, schluessel, fetchFn: (...a) => fetch(...a) }) });
+        }
+      }
       // sachkonto ist optional und wird von DATEV-Export/Monatsabschluss ohnehin live aus
       // `kategorie` per resolveSachkonto() aufgelöst (siehe worker.js oben) — hier zusätzlich
       // gesetzt nur für die Beleg-Detailanzeige, analog zu BELEG_MANUELL. Scheitert der
@@ -9560,6 +9595,7 @@ async function handleMollieWebhook(request, url, env, cors) {
         : mwstSettingAnwenden(belegData, firestoreValue(fields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
       // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
       const fremdKategorie = fremdwaehrungAnwenden(belegData, payment.amount?.currency, firestoreValue(fields.mwst_setting)) ? (belegData.kategorie || null) : kategorie;
+      fremdPlattformVormerken(belegData, 'mollie', { payment }); // Stufe 2b-II W2: settlementAmount in EUR (wirkt nur, wenn fremdwaehrungAnwenden vorgemerkt hat)
       try {
         const profilDoc = await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken);
         const skr = firestoreValue(profilDoc?.fields?.datev_skr) || 'SKR03';
@@ -10396,7 +10432,7 @@ async function handlePaypalWebhook(request, url, env, cors) {
       // ── MwSt-Setting + Sachkonto — identisches Muster wie bei den anderen Plattformen ────────
       let kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(configFields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
       // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
-      if (fremdwaehrungAnwenden(belegData, event.resource?.amount?.currency_code, firestoreValue(configFields.mwst_setting))) kategorie = belegData.kategorie || null;
+      if (fremdwaehrungAnwenden(belegData, event.resource?.amount?.currency_code, firestoreValue(configFields.mwst_setting))) { kategorie = belegData.kategorie || null; fremdPlattformVormerken(belegData, 'paypal', { resource: event.resource }); } // Stufe 2b-II W2
       try {
         const profilDoc = await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken);
         const skr = firestoreValue(profilDoc?.fields?.datev_skr) || 'SKR03';
@@ -11604,7 +11640,20 @@ async function handleShopifyWebhook(request, url, env, cors) {
     if (belegData.typ === 'rechnung_eingehend') fremdwaehrungAnwenden(belegData, waehrungShopify, null);
     if (belegData.typ === 'rechnung_ausgehend') {
       let kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(configFields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
-      if (fremdwaehrungAnwenden(belegData, waehrungShopify, firestoreValue(configFields.mwst_setting))) kategorie = belegData.kategorie || null;
+      if (fremdwaehrungAnwenden(belegData, waehrungShopify, firestoreValue(configFields.mwst_setting))) { kategorie = belegData.kategorie || null; fremdPlattformVormerken(belegData, 'shopify', { payload }, { managed_markets: istManagedMarkets(payload), channel_liable: payload.channel_liable === true }); }
+      else if (topic === 'orders/paid') {
+        // Stufe 2b-II W2 (V5): Shop in EUR, Kunde zahlt in einer Fremdwährung (total_price_set.presentment_money): Entgelt ist der vom Kunden gezahlte Betrag. Nur mit eingeschaltetem
+        // Schalter fremdwaehrung; der Euro-Betrag des Shops (shop_money) wird zur Plattform-Gutschrift. Ohne presentment_money in der Payload (O1) gilt das heutige Verhalten.
+        const pres = shopifyPresentment(payload, null);
+        if (pres && await fremdwaehrungOptionen({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) {
+          const shopBetrag = belegData.betrag;
+          belegData.betrag = pres.betrag;
+          fremdwaehrungAnwenden(belegData, pres.waehrung, firestoreValue(configFields.mwst_setting));
+          belegData.betrag = shopBetrag; // das Altfeld bleibt bis zum Kursnachtrag der Euro-Betrag des Shops (zählt wegen ust_unklar nirgends)
+          kategorie = belegData.kategorie || null;
+          fremdPlattformVormerken(belegData, 'shopify', { payload }, { managed_markets: istManagedMarkets(payload), channel_liable: payload.channel_liable === true });
+        }
+      }
       // Stufe 2a (f): Passt das Netto der Plattform nicht zum Satz des Belegs (gewählter Satz, Auslandskunde, Fremdwährung), wird es weggelassen: kein falscher Wert.
       // Dritte Korrekturrunde (U-N9): nur bei einem aus der Integration gewählten Satz (19, 7); stammt der Satz nicht aus der Integration (offen, Auslandskunde), bleibt das richtige Plattform-Netto erhalten.
       if (belegData.betrag_netto != null && (belegData.mwst_satz === '19' || belegData.mwst_satz === '7' || firestoreValue(configFields.mwst_setting) === 'keine') && Math.abs(belegData.betrag_netto - nettoAusBrutto(belegData.betrag, belegData.mwst_satz)) > 0.02) delete belegData.betrag_netto;

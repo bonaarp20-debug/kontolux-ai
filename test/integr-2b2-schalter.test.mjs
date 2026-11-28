@@ -53,6 +53,19 @@ test('W6 AGB-Bindung: ohne Zustimmung zur Fassung B sind beide neuen Kern-Option
   assert.equal(kernOptionenFuerKonto(c, false, { fassungC: null }).regeln.fremdwaehrung, false);
 });
 
+test('W6 kernOptionenFuerKontoLaden: nur fremdwaehrung an braucht die Zustimmung (eine Unteranfrage) und wirkt mit ihr; ohne Zustimmung aus', async () => {
+  const { fakeFirestore } = await import('./regel-fake-firestore.mjs');
+  const { kernOptionenFuerKontoLaden, kernOptionenBrauchenZustimmung } = await import('../regel/gemeinsam.js');
+  const { erzeugeSchicht } = await import('../regel/firestore.js');
+  const c = cfg({ fremdwaehrung: 'an' });
+  assert.equal(kernOptionenBrauchenZustimmung(c), true);
+  assert.equal(kernOptionenBrauchenZustimmung(cfg({ ust_kurse: 'an' })), false);
+  const mit = fakeFirestore(); mit.setze('users/u123456/agb_zustimmung/z1', { version: '2026-11-15-1' });
+  assert.equal((await kernOptionenFuerKontoLaden('u123456', c, { fs: erzeugeSchicht({ token: 't', fetchFn: mit.fetchFn }) })).regeln.fremdwaehrung, true);
+  const ohne = fakeFirestore();
+  assert.equal((await kernOptionenFuerKontoLaden('u123456', c, { fs: erzeugeSchicht({ token: 't', fetchFn: ohne.fetchFn }) })).regeln.fremdwaehrung, false);
+});
+
 test('W6 Listen gegen den Kern: jede Kern-Option mit Feature 2b-II hat ihren Worker-Namen; Feature-Zahl bleibt unter der Grenze', () => {
   for (const [regel, feature] of Object.entries(Steuerkern.KERN_OPTION_FEATURES)) {
     if (['fremdwaehrung', 'plattform_erstattung'].includes(regel)) assert.ok([...FEATURES_INTEGRATIONEN_2B, ...FEATURES_INTEGRATIONEN_2B2].includes(feature), `${regel} -> ${feature}`);

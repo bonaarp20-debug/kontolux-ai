@@ -25,7 +25,9 @@ export const AUDIT_AKTIONEN = ['steuerprofil_anlegen', 'steuerprofil_eintrag', '
   // W2-W2 (welle2-konzept 3.5): Außerbetriebnahme und Rücknahme, Betriebsstätten (details nur mit IDs und Gründen, keine Beträge)
   'kasse_ausser_betrieb', 'kasse_ausser_betrieb_aufgehoben', 'betriebsstaette_anlegen', 'betriebsstaette_aendern',
   // O8 N1: ELSTER-Protokoll an eine bestehende Meldung nachgereicht (einmalig, details nur mit der ID)
-  'kassenmeldung_protokoll'];
+  'kassenmeldung_protokoll',
+  // Stufe 2b-II (W3): automatischer Kursnachtrag für Einnahmen in Fremdwährung (details nur mit Zählern, Monaten und IDs, keine Beträge)
+  'kurs_nachtrag'];
 
 export function kopfPfad(uid) {
   return `users/${uid}/audit_v2/_kopf`;

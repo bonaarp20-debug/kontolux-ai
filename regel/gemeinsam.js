@@ -109,7 +109,7 @@ function regelAn(config, features) {
 // Braucht diese Konfiguration die Zustimmung (ist mindestens eine Release-B-Regel, mit fassungC auch eine Release-C-Regel, global an)? Dann eine
 // Unteranfrage, sonst keine.
 export function kernOptionenBrauchenZustimmung(config, { fassungC = AGB_FASSUNG_RELEASE_C } = {}) {
-  return regelAn(config, FEATURES_AGB_RELEASE_B) || (!!fassungC && regelAn(config, FEATURES_AGB_RELEASE_C));
+  return regelAn(config, [...FEATURES_AGB_RELEASE_B, ...FEATURES_AGB_2B2]) || (!!fassungC && regelAn(config, FEATURES_AGB_RELEASE_C));
 }
 // Hat das Konto einer Fassung ab mindest zugestimmt? Eine Unteranfrage (Liste agb_zustimmung, wenige Einträge je Konto). Fehler = nein (Altverhalten).
 // fs: vorhandene Schicht (Budget des Aufrufers), sonst eigene mit token/fetchFn.
