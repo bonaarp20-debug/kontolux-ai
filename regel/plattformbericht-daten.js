@@ -166,7 +166,7 @@ const addiereSummen = (alt, neu) => {
  * Neues Protokoll bzw. Fortschreibung nach einem gebuchten Tag. alt: gelesenes Protokoll (daten) oder null. a: bereinigte Anfrage. plan: Plan des Tages. neuBelege/neuPakete: IDs.
  * tagGebucht: der Tag zählt für den Status (keine wartende Zeile). ausgenommen: der Tag wurde bewusst nicht gebucht (nur bei festgeschriebenem Zeitraum).
  */
-export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu, neuBelege, neuPakete, tagGebucht, ausgenommen, zeit, nachgefiltert, original, eintragNeu }) {
+export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu, neuBelege, neuPakete, tagGebucht, ausgenommen, zeit, nachgefiltert, original }) {
   const p0 = istObjekt(alt) ? alt : {};
   const summen = {}; const klassen = {};
   for (const z of zeilenNeu) {
@@ -201,7 +201,6 @@ export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilen
     spalten: a.spalten, zusatz_version: a.zusatz_version, werte_nachgefiltert: (Number.isSafeInteger(p0.werte_nachgefiltert) ? p0.werte_nachgefiltert : 0) + nachgefiltert,
     app_version: a.app_version, kern_version: a.kern_version,
     erstellt_am: p0.erstellt_am || zeitstempel(zeit), aktualisiert_am: zeitstempel(zeit),
-    ...(eintragNeu ? {} : {}),
   };
   p.status = protokollStatus(p);
   return p;

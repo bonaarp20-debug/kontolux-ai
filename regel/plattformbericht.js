@@ -19,7 +19,7 @@ import { profilBereit, v2Entscheiden, wirkPerioden } from './schreibweg-v2.js';
 import { effektiverKernModus } from './kern-modus.js';
 import { legacyHash, steuerGueltig } from './drift.js';
 import { originalFinden, korrekturBauen } from './erstattung-korrektur.js';
-import { planBilden, deckungBenoetigt, importId as importIdBilden, ANBIETER_LAND, UNTERANFRAGEN_MAX, PLAN_VERTRAG_VERSION } from './plattformbericht-plan.js';
+import { planBilden, deckungBenoetigt, importId as importIdBilden, UNTERANFRAGEN_MAX } from './plattformbericht-plan.js';
 import { anfrageFormPruefen } from './plattformbericht-form.js';
 import { paketSignieren, belegSignieren, schluesselVorhanden } from './plattformbericht-signatur.js';
 import { belegZaehlerPfad } from './integr-fundament.js';
@@ -39,15 +39,10 @@ export const FEATURE_IMPORT = 'bericht_import';
 export const FEATURE_IMPORT_PAYPAL = 'bericht_import_paypal';
 // B3 (Goldentest Kleinunternehmer mit § 13b, Commit 668ada4: 25 Tests, 16 Mutanten) ist grün: Konstante des Builds (Vertrag 7.3, Q18). Wird sie false, bleibt KU_13B_GOLDENTEST_OFFEN (grund goldentest_rot).
 export const KU_GOLDENTEST_B3_GRUEN = true;
-const ABGELEHNT = Object.freeze(['FORM', 'SCHLUESSEL_UNBEKANNT', 'AKTION_UNBEKANNT']);
-void ABGELEHNT;
 
 const fehlerMit = (status, code, cors, extra = {}) => fehlerAntwort(status, code, cors, extra);
 const formFehlerAntwort = (f, cors) => { const { code, ...rest } = f; return fehlerAntwort(400, code, cors, rest); };
-const sicherText = (e) => String((e && e.name) || 'Error').replace(/[^A-Za-z0-9_]/g, '').slice(0, 40);
 const warteStandard = (ms) => new Promise((r) => setTimeout(r, ms));
-const zahl = (x) => (Number.isFinite(x) ? x : 0);
-const datumDe = (tag) => `${tag.slice(8, 10)}.${tag.slice(5, 7)}.${tag.slice(0, 4)}`;
 
 // ── Hauptfunktion ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 export async function regelPlattformbericht(body, env, cors = {}, deps = {}) {
@@ -209,9 +204,6 @@ async function gebuehrAltbestand(fs, uid, refs) {
   return gefunden;
 }
 
-const POS = Object.freeze({ GESPERRT: ['festgeschrieben', 'sperre_laeuft'] });
-void POS;
-
 // Gemeinsamer Kontext beider Aktionen. Liest in EINER Anfrage: profil/settings, Einstellungen der Plattform, Tagesindex (Basis und Fortsetzungen), Protokoll, Tagesdaten, Audit-Kopf.
 async function kontextLesen(c, importIdWert) {
   const { fs, uid, body: a, config, profil } = c;
@@ -370,7 +362,6 @@ const fehlerOhneFest = (plan) => plan.fehler.filter((f) => f.code !== 'FESTGESCH
 function gebuehrenOffenAnreichern(plan, k) {
   return plan.gebuehren_offen.map((g) => (g.code === 'KU_13B_GOLDENTEST_OFFEN' ? { ...g, grund: KU_GOLDENTEST_B3_GRUEN ? 'zeitraum_offen' : 'goldentest_rot' } : g));
 }
-void gebuehrenOffenAnreichern;
 
 // ── Aktion vorschau (schreibt nichts, Vertrag 7.2) ──────────────────────────────────────────────────────────────────────────────────────────
 async function vorschau(c) {
@@ -539,4 +530,3 @@ export async function sha24(text) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text)));
   return [...new Uint8Array(buf)].map((x) => x.toString(16).padStart(2, '0')).join('').slice(0, 24);
 }
-export { PLAN_VERTRAG_VERSION, ANBIETER_LAND, zahl, datumDe, sicherText };
