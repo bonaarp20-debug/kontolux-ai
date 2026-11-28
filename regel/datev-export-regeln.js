@@ -129,3 +129,36 @@ export function datevWarnHeader(text, max = WARN_HEADER_MAX) {
   }
   return { wert: encodeURIComponent(acc + hinweis(saetze.length - behalten)), gekuerzt: true, saetze: saetze.length, behalten };
 }
+
+// ── Stufe 2b-II (W5): Fremdwährung ──────────────────────────────────────────────────────────────────────
+// Konten für die Kursdifferenz aus der Umrechnung von Fremdwährung (nicht umsatzsteuerbar, kein Buchungsschlüssel). Quelle: Kontenrahmen-Abdruck auf steuerschroeder.de, Rechtsstand
+// 30.06.2026, Sekundärquelle; die DATEV-Originalkontenrahmen 2026 sind NICHT gelesen und ob für realisierte Differenzen das Paar ohne Zusatz oder "nicht § 256a HGB" (2151/2661, 6881/4847)
+// gehört, ist offen (Bauplan Y 6.1, O6). Bis zur Klärung: 2150/2660 (SKR03) und 6880/4840 (SKR04), an dieser einen Stelle, und die Warnung des Exports nennt die Konten.
+export const KURSDIFFERENZ_KONTEN = Object.freeze({
+  SKR03: Object.freeze({ aufwand: '2150', ertrag: '2660' }),
+  SKR04: Object.freeze({ aufwand: '6880', ertrag: '4840' }),
+});
+// Status von fremd, bei denen der Beleg (noch) nicht in den Stapel gehört: Kurs fehlt, Mischsatz, Managed Markets, Währung ohne BMF-Kurs, OSS-Weg (EZB-Kurs, Klärung)
+export const FREMD_NICHT_EXPORTIERBAR = Object.freeze(['vorlaeufig_kurs_fehlt', 'mischsatz', 'klaerung_managed_markets', 'nicht_unterstuetzt', 'oss_ezb']);
+const cent = (x) => Number.isSafeInteger(x) && x >= 0;
+// Kursdifferenz einer Einnahme in Fremdwährung (dieselbe Regel wie der Kern, K6): Euro-Gutschrift der Plattform VOR einer gesondert ausgewiesenen Gebühr (euro_brutto_cent, oder
+// euro_netto_cent plus gebuehr_euro_cent) gegen den Euro-Betrag zum BMF-Kurs. Negativ = Aufwand, positiv = Ertrag. { cent, art } | { offen: true } (keine verwertbare Euro-Angabe) | null (keine Differenz,
+// nicht endgültig, Altfeld passt nicht zum Euro-Betrag). fremd: dekodiertes Feld, betragCent: Altfeld betrag in Cent.
+export function datevKursdifferenzEinnahme(fremd, betragCent) {
+  if (!fremd || typeof fremd !== 'object' || fremd.status !== 'endgueltig' || !cent(fremd.euro_cent) || fremd.euro_cent !== betragCent) return null;
+  const p = fremd.plattform && typeof fremd.plattform === 'object' ? fremd.plattform : null;
+  let brutto = null;
+  if (p && cent(p.euro_brutto_cent) && p.euro_brutto_cent > 0) brutto = p.euro_brutto_cent;
+  else if (p && cent(p.euro_netto_cent) && p.euro_netto_cent > 0 && cent(p.gebuehr_euro_cent)) brutto = p.euro_netto_cent + p.gebuehr_euro_cent;
+  if (brutto === null) return { offen: true };
+  const diff = brutto - fremd.euro_cent;
+  if (diff === 0) return null;
+  return diff < 0 ? { cent: 0 - diff, art: 'aufwand' } : { cent: diff, art: 'ertrag' };
+}
+// Kursdifferenz einer Erstattung in Fremdwährung: gebucht wird der Ursprungsanteil (rueckzahlung.betrag_cent, Erlösschmälerung), tatsächlich abgeflossen ist abfluss_cent. Ist der
+// Ursprungsanteil größer, war der Abfluss kleiner: Ertrag; ist er kleiner: Aufwand. Ohne abfluss_cent oder bei Gleichheit null.
+export function datevKursdifferenzErstattung(steuer) {
+  const rz = steuer && typeof steuer === 'object' && steuer.rueckzahlung && typeof steuer.rueckzahlung === 'object' ? (Array.isArray(steuer.rueckzahlung) ? steuer.rueckzahlung[0] : steuer.rueckzahlung) : null;
+  if (!rz || !cent(rz.betrag_cent) || !cent(rz.abfluss_cent) || rz.abfluss_cent === 0 || rz.abfluss_cent === rz.betrag_cent) return null;
+  return rz.betrag_cent > rz.abfluss_cent ? { cent: rz.betrag_cent - rz.abfluss_cent, art: 'ertrag' } : { cent: rz.abfluss_cent - rz.betrag_cent, art: 'aufwand' };
+}

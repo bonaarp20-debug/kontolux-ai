@@ -30,7 +30,7 @@ import { dekodiereFelder as datevDekodiereFelder } from './regel/firestore.js';
 import { abfrageStrom, batchGetStrom, lesenMitEinerWiederholung, StromAbbruch } from './regel/firestore-strom.js'; // O18a M1: Fehlerelemente im Antwortstrom von runQuery/batchGet brechen ab (fail-closed)
 import { DOK_VOLL_MAX, DOK_VORAB_SEITE, DOK_VORAB_FELDER, datevNachName, datevDokId, datevBelegDatum, datevJahrNamen, datevSatzJeQuelle, datevBelegIdZuNr } from './regel/datev-lesen.js'; // W3 DATEV: Belege nur für das Exportjahr lesen
 import { DATEV_KASSE_KONTEN, KASSE_UMSATZ_STEUERFAELLE, KASSE_DURCHLAUF_KONTO, KASSE_ERLOES_0_KONTO, KASSE_MEHRZWECK_KONTO, kassenKontoWahl, istKasseTagesbeleg, kasseBelegPlan, kasseBewegungBuchung, kasseBewegungOhneBuchung, kasseGeldtransitGegenbein, kasseTagesPosten, istSumupBarbeleg, sumupKasseWahl } from './regel/datev-kasse.js'; // Kassenbuch P1b-5: DATEV-Kassenzweig
-import { datevBelegfeldBereinigen, datevFeldGequotet, datevNummerPruefen, datevKontoVierstellig, datevGeldkontoImBereich, datevKuKonto, RC_EINGANG_KONTEN, RC_AUSGANG_KONTEN, datevRcLage, datevUstId, GWG_KONTEN, AFA_KATEGORIE, GWG_KATEGORIE, FA_EST_ART, UST_KATEGORIEN, datevWarnHeader } from './regel/datev-export-regeln.js'; // DATEV-Gesamtcheck 21.11.2026: Belegfeld 1, § 13b, GWG, Konten
+import { datevBelegfeldBereinigen, datevFeldGequotet, datevNummerPruefen, datevKontoVierstellig, datevGeldkontoImBereich, datevKuKonto, RC_EINGANG_KONTEN, RC_AUSGANG_KONTEN, datevRcLage, datevUstId, GWG_KONTEN, AFA_KATEGORIE, GWG_KATEGORIE, FA_EST_ART, UST_KATEGORIEN, datevWarnHeader, KURSDIFFERENZ_KONTEN, FREMD_NICHT_EXPORTIERBAR, datevKursdifferenzEinnahme, datevKursdifferenzErstattung } from './regel/datev-export-regeln.js'; // DATEV-Gesamtcheck 21.11.2026: Belegfeld 1, § 13b, GWG, Konten
 import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLesen, kiFeatureStandKonto, kiLandAbgleichen, kiKassenberichtText, kiKasseText } from './regel/prompts.js'; // BP-22B; KX-EC: kiLandAbgleichen (P4); Kassen-P0: kiKassenberichtText
 // BP-13: Sammlungen der Regelbesteuerung im Löschlauf/Archiv/Export samt Unterkollektionen (verlauf, versionen)
 // NP-05/BP-13: Schreibweg v2 im Kern-Modus 'an' (steuer im selben PATCH wie die Legacy-Felder)
@@ -5363,6 +5363,20 @@ async function handleDatevExport(body, env, cors = {}) {
     let ohneSatzMarkiert = 0;
     let plattformOhneSatz = 0; // Plattform-Einnahmen mit Satz keine ohne Kategorie (Keine Angabe, Satz offen), eigener Warntext
     let fremdwaehrungAusgelassen = 0; const fremdwaehrungBelege = []; // Plattformbelege in Fremdwährung: Betrag ist keine Euro-Zahl, nie exportiert
+    // Stufe 2b-II (W5): Belege mit Feld fremd. Notaus: ohne die Kern-Option fremdwaehrung des Kontos (Schalter, kern_max, Zustimmung) keine Kursdifferenz-Zeilen; die Einnahmen stehen dann weiter in Euro
+    // im Stapel (Altfelder nach dem Nachtrag). Gelesen wird nur, wenn ein Beleg mit endgültigem fremd vorkommt (sonst keine zusätzliche Unteranfrage).
+    const nummern0 = (l) => `${l.slice(0, 10).join(', ')}${l.length > 10 ? ', …' : ''}`; // wie nummern weiter unten, schon für die Warntexte der Fremdwährung
+    const fremdVorlaeufig = []; const kursdiffOhneEuro = []; let kursdiffGebucht = 0; const teilErstattungen = new Map();
+    let fremdAnCache = null;
+    const kursdiffAn = async () => {
+      if (fremdAnCache === null) { try { fremdAnCache = !!(await fremdwaehrungOptionen({ token: await getGoogleAccessToken(env, FIRESTORE_SCOPE), fetchFn: (...a) => fetch(...a), uid: userId })); } catch { fremdAnCache = false; } }
+      return fremdAnCache;
+    };
+    const kursdiffZeile = (kd, { konto, belegDatum, belegfeld1, text }) => {
+      const k = KURSDIFFERENZ_KONTEN[skr === 'SKR04' ? 'SKR04' : 'SKR03'];
+      buchungen.push({ betrag: kd.cent / 100, sollHaben: kd.art === 'ertrag' ? 'S' : 'H', konto, gegenkonto: kd.art === 'ertrag' ? k.ertrag : k.aufwand, bu: '', belegDatum, belegfeld1, belegfeld2: '', buchungstext: buchungstextBasisKurz(text, ' Kursdifferenz'), diverseAdressnummer: '' });
+      kursdiffGebucht++;
+    };
     let kontoGewechselt = 0;
     let automatikOhneSteuer = 0;
     let mischsatzGebucht = 0;
@@ -5745,6 +5759,14 @@ async function handleDatevExport(body, env, cors = {}) {
           });
           korrekturGebucht++;
           if (istPlattformErstattungKorrektur(st) && (erstKorrAn || webhookKorrekturIds.has(docId))) erstattungKorrekturGebucht++; // N5: Hinweis nur für Belege dieses Wegs
+          // Stufe 2b-II (W5): Erstattung in Fremdwährung: Differenz zwischen Ursprungsanteil (gebucht) und Abfluss laut Plattform als Kursdifferenz-Zeile; Teilerstattungen bis zum vollen Betrag mitzählen
+          if (istPlattformErstattungKorrektur(st)) {
+            const kdE = datevKursdifferenzErstattung(st);
+            if (kdE && await kursdiffAn()) kursdiffZeile(kdE, { konto: bankkonto, belegDatum: rzDatum, belegfeld1: nr, text: freiOrig ? `${basisOrig} ${freiOrig}`.trim() : basisOrig });
+            const t = teilErstattungen.get(bezug) || { cent: 0, anzahl: 0, nr: origNr, brutto: Math.round((parseFloat(firestoreValue(of.betrag)) || 0) * 100) };
+            t.cent += kg.rueckzahlung_cent; t.anzahl++;
+            teilErstattungen.set(bezug, t);
+          }
           continue;
         }
         // Storno/Gutschrift zu einer bezahlten Rechnung, aber ohne Rückzahlung: keine Bankbuchung, Hinweis (nur im Jahr des Wirkdatums, und nur wenn kein
@@ -5822,6 +5844,13 @@ async function handleDatevExport(body, env, cors = {}) {
       if (UST_KATEGORIEN.includes(kategorie) && !mwstSatz) mwstSatz = 'keine';
       // Nach der Gegenlesung (H1, M1): Ein Plattformbeleg in Fremdwährung (Hinweis aus fremdwaehrungAnwenden) trägt den Fremdbetrag als Zahl. Unabhängig von
       // Satz und Kleinunternehmer-Status wird er nicht als Euro exportiert (Einnahme wie Erstattung), sondern ausgelassen und in der Warnung genannt, bis der Kern umrechnet.
+      // Stufe 2b-II (W5): Erkennung zusätzlich über fremd.status. Ein Beleg mit endgültigem Kurs trägt Altfelder in Euro und keinen Hinweistext mehr: er wird wie eine Euro-Einnahme gebucht.
+      // Vorläufig, Mischsatz, Managed Markets, ohne BMF-Kurs oder OSS-Weg: nicht im Stapel, eigener Warntext (der Fremdbetrag ist keine Euro-Zahl).
+      const fremdDec = fields.fremd ? datevDekodiereFelder({ fremd: fields.fremd }).fremd : null;
+      if (fremdDec && typeof fremdDec === 'object' && FREMD_NICHT_EXPORTIERBAR.includes(fremdDec.status) && DATEV_WEBHOOK_QUELLEN.includes(firestoreValue(fields.quelle) || '')) {
+        fremdVorlaeufig.push(`${String(doc.name || '').split('/').pop() || '?'} (${String(firestoreValue(fields.quelle) || '').replace(/_webhook$/, '')}, ${firestoreValue(fields.bezahlt_am) || firestoreValue(fields.datum) || '?'}, ${fremdDec.waehrung || '?'})`);
+        continue;
+      }
       if (DATEV_WEBHOOK_QUELLEN.includes(firestoreValue(fields.quelle) || '') && istFremdwaehrungsText(firestoreValue(fields.buchungstext))) {
         // Dritte Korrekturrunde (U-N1): je Beleg Kennung, Plattform, Zahlungstag und Fremdbetrag, damit der Kunde die Belege findet und in DATEV buchen kann
         fremdwaehrungAusgelassen++;
@@ -6004,6 +6033,12 @@ async function handleDatevExport(body, env, cors = {}) {
         diverseAdressnummer,
         ...(ustIdSpalte ? { euLand: ustIdSpalte, euSatz: '' } : {})
       });
+      // Stufe 2b-II (W5): Kursdifferenz der Einnahme in Fremdwährung als eigene Zeile (Datum = Zahlungstag, ohne Schlüssel), nur mit der Kern-Option fremdwaehrung des Kontos
+      if (istEinnahme && fremdDec && typeof fremdDec === 'object' && fremdDec.status === 'endgueltig' && await kursdiffAn()) {
+        const kd = datevKursdifferenzEinnahme(fremdDec, Math.round(betrag * 100));
+        if (kd && kd.offen) kursdiffOhneEuro.push(rechnungsnr);
+        else if (kd) kursdiffZeile(kd, { konto: konto1, belegDatum, belegfeld1: rechnungsnr, text: buchungstextOhneHinweis });
+      }
       // E-H3: GWG (bis 800 € netto) wird sofort abgeschrieben: Zugang auf das GWG-Konto (0480/0670) und Sofortabschreibung (4855/6260) am selben Tag, sonst
       // erscheint der Aufwand in der DATEV-EÜR erst nach einer Umbuchung des Beraters. Betrag der Abschreibung = Nettobetrag (die Vorsteuer bucht der BU-Schlüssel).
       if (!istEinnahme && !importKontoGilt && kategorie === GWG_KATEGORIE && String(gegenkonto) === GWG_KONTEN[skrK].anlage) {
@@ -6043,6 +6078,21 @@ async function handleDatevExport(body, env, cors = {}) {
     if (fremdwaehrungAusgelassen > 0) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${fremdwaehrungAusgelassen} Plattformbeleg(e) in Fremdwährung wurden NICHT exportiert (Belege: ${fremdwaehrungBelege.slice(0, 10).join(', ')}${fremdwaehrungBelege.length > 10 ? ` und ${fremdwaehrungBelege.length - 10} weitere` : ''}). Die Belege werden nicht exportiert, bis die Umrechnung im Kern kommt (Stufe 2b); bitte manuell in DATEV erfassen.`;
     }
+    // Stufe 2b-II (W5): Fremdwährung
+    if (fremdVorlaeufig.length > 0) {
+      datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${fremdVorlaeufig.length} Plattformbeleg(e) in Fremdwährung ohne endgültigen Kurs stehen NICHT im Stapel (Belege: ${fremdVorlaeufig.slice(0, 10).join(', ')}${fremdVorlaeufig.length > 10 ? ` und ${fremdVorlaeufig.length - 10} weitere` : ''}). Kontolux rechnet sie um, sobald der Monatskurs des Bundesfinanzministeriums vorliegt; danach erneut exportieren.`;
+    }
+    if (kursdiffGebucht > 0) {
+      const kk = KURSDIFFERENZ_KONTEN[skr === 'SKR04' ? 'SKR04' : 'SKR03'];
+      datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${kursdiffGebucht} Kursdifferenz(en) aus der Umrechnung von Fremdwährung stehen auf den Konten ${kk.aufwand} (Aufwand) und ${kk.ertrag} (Ertrag), ohne Steuerschlüssel. Bitte die Konten mit deinem Steuerberater abstimmen.`;
+    }
+    if (kursdiffOhneEuro.length > 0) {
+      datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${kursdiffOhneEuro.length} Beleg(e) in Fremdwährung ohne Euro-Betrag der Plattform: keine Kursdifferenz im Stapel (${nummern0(kursdiffOhneEuro)}). Die Umrechnungskosten kannst du in der EÜR selbst als Ausgabe nachtragen.`;
+    }
+    {
+      const teilVoll = [...teilErstattungen.values()].filter((t) => t.anzahl >= 2 && t.brutto > 0 && t.cent === t.brutto);
+      if (teilVoll.length > 0) datevWarning = (datevWarning ? datevWarning + ' ' : '') + `Zu ${teilVoll.length} Verkauf/Verkäufen wurde die Erstattung in mehreren Teilen bis zum vollen Betrag zurückgezahlt (${nummern0(teilVoll.map((t) => t.nr))}): Kontolux mindert die Umsatzsteuer genau um die ursprüngliche Steuer, DATEV rechnet die Steuer je Buchungszeile und kann im Stapel um 1 Cent abweichen. Es gibt keine Zusatzbuchung.`;
+    }
     if (ohneSatzMarkiert > 0) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${ohneSatzMarkiert} Ausgabe(n) ohne Steuersatz sind ohne Steuerschlüssel exportiert (Buchungstext mit [Steuersatz prüfen]). Bitte Steuersatz ergänzen oder beim Berater prüfen.`;
     }
@@ -6053,6 +6103,7 @@ async function handleDatevExport(body, env, cors = {}) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${automatikOhneSteuer} Ausgabe(n) ohne Umsatzsteuer stehen auf einem Automatikkonto (DATEV rechnet dort 19 bzw. 7 % Vorsteuer, Buchungstext mit [Konto/Steuersatz prüfen]). Bitte beim Berater auf ein Konto ohne Vorsteuer umbuchen.`;
     }
     const nummern = (l) => `${l.slice(0, 10).join(', ')}${l.length > 10 ? ', …' : ''}`;
+
     if (gemischtAusgelassen.length > 0) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${gemischtAusgelassen.length} Einnahme(n) mit mehreren Steuersätzen konnten nicht sicher nach Steuersatz aufgeteilt werden und stehen NICHT im Stapel (der Satz wird nicht geraten): ${nummern(gemischtAusgelassen)}. Bitte nenne diese Rechnungen deinem Steuerberater, er bucht sie von Hand (die Aufteilung nach Steuersatz steht auf der Rechnung).`;
     }
