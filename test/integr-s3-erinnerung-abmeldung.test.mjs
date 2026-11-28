@@ -176,7 +176,7 @@ test('Route: GET zeigt nur eine Bestätigungsseite (Mail-Scanner dürfen nichts 
     assert.equal(g.status, 200);
     const seite = await g.text();
     assert.match(seite, /<form[^>]+method="POST"/i);
-    assert.ok(!seite.includes('example.com') && !seite.includes(uidN(1)), 'keine Adresse und keine Kennung auf der Seite');
+    assert.ok(!seite.includes('example.com') && !seite.replace(encodeURIComponent(t), '').includes(uidN(1)), 'keine Adresse; die Kennung nur im Token der Formular-Adresse');
     assert.equal(abbild(w.fs), vor, 'GET schreibt nichts');
     const p = await W.fetch(new Request(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click' }), env, ctx);
     assert.equal(p.status, 200);

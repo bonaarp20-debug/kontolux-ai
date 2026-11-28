@@ -43,6 +43,7 @@ import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteu
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
 import { kodiereWert as kodiereFirestoreWert, kodiereFelder as kodiereFirestoreFelder, erzeugeSchicht as featuresSchicht, schreibe, zeitstempel } from './regel/firestore.js';
 import { fremdInfoVormerken, fremdPlattformVormerken, fremdAbflussVormerken, abflussAngaben, fremdFeldBauen, stripeBalanceTransaktionLaden, shopifyPresentment, istManagedMarkets, shopifyFremdFreigegeben, shopifyChannelLiable, shopifyGatewayUnbekannt } from './regel/fremd-feld.js'; // Stufe 2b-II W2: Feld fremd an Einnahmen in Fremdwährung
+import { erinnerungLauf, erinnerungAbmelden, abmeldeTokenPruefen, ABMELDE_PFAD } from './regel/plattformbericht-erinnerung.js'; // Stufe 3 B13: Erinnerung an fehlende Plattformberichte
 import { kursNachtragFuerKonto, kursNachtragLauf, kursNachtragCron, kursOffenMerken, fremdwaehrungOptionen } from './regel/kurs-nachtrag.js'; // Stufe 2b-II W3: Kursnachtrag
 import { SIGFEHLER_HEADER, konfigAusEnv as integrationKonfigAusEnv, zaehleSignaturfehler, zaehleBeleg, leseBelegZaehler, werteAusFields as ueberwachungWerteAusFields, ueberwachungZustand } from './regel/integr-fundament.js'; // Integrationen Stufe 2a
 import { REGEL_SAMMLUNGEN, REGEL_UNTERSAMMLUNGEN, untersammlungenLoeschen, untersammlungenExport, untersammlungLesen, profilRestLoeschen } from './regel/archiv.js';
@@ -580,6 +581,10 @@ export default {
     if (url.pathname === '/abo-abmelden' && (request.method === 'GET' || request.method === 'POST')) {
       return handleAboAbmelden(url, env, request.method === 'POST');
     }
+    // Stufe 3 (B13): Abmeldelink der Berichts-Erinnerung (signiert, ohne Anmeldung; GET zeigt nur die Bestätigung, POST meldet ab). Gilt immer, auch bei ausgeschaltetem Schalter.
+    if (url.pathname === BERICHT_ERINNERUNG_ABMELDE_PFAD && (request.method === 'GET' || request.method === 'POST')) {
+      return handleBerichtErinnerungAbmelden(url, env, request.method === 'POST');
+    }
 
     // PDF Result
     if (request.method === 'GET' && url.pathname === '/pdf-result') {
@@ -878,6 +883,8 @@ export default {
       // KX-N7 (A6): mit LOESCHLAUF_WEGWERF = 'an' übernimmt der stündliche Lauf (ein Konto in Stücken); sonst wie bisher hier
       if (loeschModus(env, 'WEGWERF') !== 'an') await gesperrteKontenLoeschen(env).catch(e => console.error('Wegwerf-Löschung:', e.message));
       await fristErinnerungenSenden(env).catch(e => console.error('Fristen-Erinnerung:', e.message));
+      // Stufe 3 B13: Erinnerung an fehlende Plattformberichte (Schalter bericht_erinnerung + bericht_import, fehlt = aus; nur 8. bis 14., nur mit Einwilligung); Fehler brechen den Cron nie ab
+      await berichtErinnerungCron(env).catch(e => console.error('Berichts-Erinnerung:', e.message));
       await archivLoeschlauf(env).catch(e => console.error('Archivlauf:', e.message));
       // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse, fehlt = aus: nichts passiert); Fehler brechen den Cron nie ab
       await ustKurseTagesLauf({ ...regelAbhaengigkeiten(env), kv: env.PROFIL_KV, alarm: (code, details) => ustKurseAlarm(env, code, details) }).catch(e => console.error('Kurstabelle:', e.message));
@@ -4023,6 +4030,35 @@ async function handleAboAbmelden(url, env, bestaetigt) {
   await env.ABO_KV.delete(email);
   await env.ABO_KV.delete(email.toLowerCase());
   return new Response('<!doctype html><meta charset="utf-8"><p style="font-family:sans-serif">Du bekommst keine monatliche Erinnerung mehr.</p>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+}
+
+// ── Stufe 3 (B13): Erinnerung an fehlende Plattformberichte ──
+// Einmal je Konto und Monat, nur mit ausdrücklicher Einwilligung (regel/plattformbericht-erinnerung.js). Versand über dieselbe Resend-Funktion wie alle Mails.
+async function berichtErinnerungCron(env) {
+  const token = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
+  return erinnerungLauf({
+    token, fetchFn: (...a) => fetch(...a), heute: heuteBerlinIso(), jetzt: new Date().toISOString(), schluessel: env.TOKEN_ENCRYPTION_KEY, huelle: emailShell,
+    adresse: (uid) => mailAdresseFuerErinnerung(uid, env), // gesperrte (deaktivierte) Konten: null, keine Mail
+    sende: (an, betreff, html, headers) => sendEmail(an, betreff, html, env, 'Kontolux AI <jona@kontolux-ai.de>', headers)
+  });
+}
+const BERICHT_ERINNERUNG_ABMELDE_PFAD = ABMELDE_PFAD;
+async function handleBerichtErinnerungAbmelden(url, env, bestaetigt) {
+  const kopf = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' };
+  const ungueltig = () => new Response('Ungültiger oder abgelaufener Link.', { status: 400, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
+  const t = (url.searchParams.get('t') || '').slice(0, 400);
+  const pruefung = await abmeldeTokenPruefen(t, { schluessel: env.TOKEN_ENCRYPTION_KEY, jetzt: new Date().toISOString() });
+  if (!pruefung.ok) return ungueltig();
+  if (!bestaetigt) {
+    return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><form method="POST" action="${escapeHtml(url.pathname + '?t=' + encodeURIComponent(t))}" style="font-family:sans-serif"><p>Erinnerung an fehlende Plattformberichte abbestellen?</p><button type="submit" style="padding:10px 18px;font-size:15px">Abmelden</button></form>`, { headers: kopf });
+  }
+  try {
+    await erinnerungAbmelden({ token: await getGoogleAccessToken(env, FIRESTORE_SCOPE), fetchFn: (...a) => fetch(...a), uid: pruefung.uid, jetzt: new Date().toISOString() });
+  } catch (e) {
+    console.error('Berichts-Erinnerung Abmeldung:', String(e && e.name || 'Error').slice(0, 40));
+    return new Response('Die Abmeldung ist gerade nicht möglich. Bitte versuche es später noch einmal oder schalte die Erinnerung in Kontolux unter Einstellungen → Benachrichtigungen aus.', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
+  }
+  return new Response('<!doctype html><meta charset="utf-8"><p style="font-family:sans-serif">Du bekommst keine Erinnerung an fehlende Plattformberichte mehr.</p>', { headers: kopf });
 }
 
 async function handleAbo(body, env, cors = {}) {
