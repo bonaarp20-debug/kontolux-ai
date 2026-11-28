@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { zuruecksetzen, config, post, settings, belege, w, S, docs, api, stripeSigniert, shopifySigniert, USER } from './integr-s1-helfer.mjs';
+import { featureSetzen, zuruecksetzen, config, post, settings, belege, w, S, docs, api, stripeSigniert, shopifySigniert, USER } from './integr-s1-helfer.mjs';
 import { ueberwachungZustand, konfigAusEnv, tageZurueck, sigfehlerFeld, STILL_TAGE_WEBHOOK, STILL_TAGE_ABRUF } from '../regel/integr-fundament.js';
 
 const pfad = (p) => `users/${USER}/webhook_secrets/${p}`;
@@ -166,4 +166,38 @@ test('Belegzähler: auch ohne Limit viele Belege im Monat werden weiter gebucht 
   const r = await stripeGut('viel1');
   assert.equal(r.status, 200);
   assert.equal(docs.get(`users/${USER}/webhook_processed/zaehler_belege_${monat}`).anzahl.integerValue, '100000');
+});
+
+// ── Dritte Korrekturrunde: U-M3 (Bezug der Überwachung ist der letzte Konfigurationszeitpunkt) ─────────────
+test('U-M3: Zustand rechnet "noch nie" ab konfiguriert_am (Fallback created_at): kein Alarm direkt nach dem Einrichten, still erst nach der Schwelle ab diesem Zeitpunkt', () => {
+  const alt = z('stripe', { created_at: vor(211), konfiguriert_am: vor(0.1) });
+  assert.equal(alt.zustand, 'wartet'); assert.equal(alt.still, false);
+  const spaeter = z('stripe', { created_at: vor(211), konfiguriert_am: vor(8) });
+  assert.equal(spaeter.zustand, 'still'); assert.equal(spaeter.stillTage, 8);
+  assert.equal(z('stripe', { created_at: vor(211) }).zustand, 'still', 'Bestandsintegration ohne das Feld: Rückfall auf created_at');
+  const sumup = z('sumup', { created_at: vor(211), konfiguriert_am: vor(0.1) });
+  assert.equal(sumup.zustand, 'wartet');
+  // eine ältere Aktivität zählt nicht vor der Konfiguration: nach url_erneuern gilt die Zeit ab konfiguriert_am
+  assert.equal(z('stripe', { letzter_empfang: vor(30), konfiguriert_am: vor(0.1) }).zustand, 'aktiv', 'Bezug ist der spätere Zeitpunkt');
+});
+
+test('U-M3: Nach save mit Zugangsdaten und nach url_erneuern meldet get kein "still" (Stripe, SumUp); Bestandsintegration ohne konfiguriert_am bleibt bei created_at', async () => {
+  zuruecksetzen(); featureSetzen(['integrationen_verwalten']);
+  config('stripe', { stripe_signing_secret: S(SS) }, '19');
+  docs.get(pfad('stripe')).created_at = { timestampValue: vorTagen(211) };
+  assert.equal((await settings({ action: 'get', plattform: 'stripe' })).body.ueberwachung.zustand, 'still', 'Bestand ohne Feld');
+  assert.equal((await settings({ action: 'save', plattform: 'stripe', signingSecret: 'whsec_neues_geheimnis_123', mwstSetting: '19' })).status, 200);
+  let u = (await settings({ action: 'get', plattform: 'stripe' })).body.ueberwachung;
+  assert.equal(u.zustand, 'wartet'); assert.equal(u.hinweis, null);
+  docs.get(pfad('stripe')).created_at = { timestampValue: vorTagen(211) };
+  docs.get(pfad('stripe')).konfiguriert_am = { timestampValue: vorTagen(30) };
+  docs.get(pfad('stripe')).letzter_empfang = { timestampValue: vorTagen(30) };
+  assert.equal((await settings({ action: 'url_erneuern', plattform: 'stripe' })).status, 200);
+  u = (await settings({ action: 'get', plattform: 'stripe' })).body.ueberwachung;
+  assert.equal(u.zustand, 'wartet', 'nach url_erneuern kein Alarm');
+  config('sumup', { api_key: S('sup_sk_gueltig123456'), merchant_code: S('MTEST123') }, '19');
+  docs.get(pfad('sumup')).created_at = { timestampValue: vorTagen(211) };
+  assert.equal((await settings({ action: 'url_erneuern', plattform: 'sumup' })).status, 200);
+  u = (await settings({ action: 'get', plattform: 'sumup' })).body.ueberwachung;
+  assert.equal(u.zustand, 'wartet');
 });

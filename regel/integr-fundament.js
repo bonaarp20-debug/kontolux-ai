@@ -80,7 +80,7 @@ export async function leseBelegZaehler(fs, uid, monat) {
 }
 
 // ── 1. Zustand ──────────────────────────────────────────────────────────────────────────────────────────────────
-const NUTZ_FELDER = ['enabled', 'letzter_empfang', 'letzter_empfang_art', 'sync_letzter_lauf', 'created_at', 'updated_at', 'sigfehler_letzter', 'still_schwelle_tage'];
+const NUTZ_FELDER = ['enabled', 'letzter_empfang', 'letzter_empfang_art', 'sync_letzter_lauf', 'created_at', 'updated_at', 'konfiguriert_am', 'sigfehler_letzter', 'still_schwelle_tage'];
 
 /** Zieht aus den Firestore-Feldern des Integrationsdokuments nur das, was die Überwachung braucht (nie Zugangsdaten). */
 export function werteAusFields(fields) {
@@ -135,7 +135,10 @@ export function ueberwachungZustand({ plattform, werte, jetztMs, heute, konfig =
   if (w.enabled !== true) return { zustand: 'aus', still: false, stillTage: null, ...basis, hinweis: null };
 
   // Still: Zeit seit der letzten Aktivität; ohne jede Aktivität zählt ab dem Einrichten (created_at, sonst updated_at)
-  const bezugMs = letzteMs !== null ? letzteMs : (zeitMs(w.created_at) ?? zeitMs(w.updated_at));
+  // Dritte Korrekturrunde (U-M3): Bezug ist der letzte Konfigurationszeitpunkt (konfiguriert_am: setzen save mit Zugangsdaten und url_erneuern). Sonst zeigte die Karte
+  // direkt nach dem Speichern oder Erneuern der URL "still seit N Tagen" ab dem alten created_at. Bestandsintegrationen ohne das Feld: wie bisher created_at, sonst updated_at.
+  const konfMs = zeitMs(w.konfiguriert_am);
+  const bezugMs = letzteMs !== null ? (konfMs !== null ? Math.max(letzteMs, konfMs) : letzteMs) : (konfMs ?? zeitMs(w.created_at) ?? zeitMs(w.updated_at));
   const stillTage = bezugMs === null ? null : Math.max(0, Math.floor((jetztMs - bezugMs) / TAG_MS));
   const still = stillTage !== null && stillTage >= schwelleTage;
   const nochNie = letzteMs === null;

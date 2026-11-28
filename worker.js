@@ -8316,13 +8316,13 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
       }
       const neuesGeheimnis = generateWebhookSecret();
       // SumUp: eine bestehende Warnung "Abruf fehlgeschlagen" bleibt stehen (der Abruf läuft unabhängig von der URL, N10)
-      const mask = ['url_secret_ct', 'url_secret_iv', 'updated_at', ...(plattform === 'sumup' ? [] : ['letzter_empfang', 'letzter_empfang_art', 'letzter_empfang_info'])].map(k => `updateMask.fieldPaths=${k}`).join('&');
+      const mask = ['url_secret_ct', 'url_secret_iv', 'updated_at', 'konfiguriert_am', ...(plattform === 'sumup' ? [] : ['letzter_empfang', 'letzter_empfang_art', 'letzter_empfang_info'])].map(k => `updateMask.fieldPaths=${k}`).join('&');
       const writeRes = await fetch(
         `https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${docPath}?${mask}&currentDocument.exists=true`,
         {
           method: 'PATCH',
           headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fields: { ...(await urlSecretFelder(neuesGeheimnis, env)), updated_at: { timestampValue: new Date().toISOString() } } })
+          body: JSON.stringify({ fields: { ...(await urlSecretFelder(neuesGeheimnis, env)), updated_at: { timestampValue: new Date().toISOString() }, konfiguriert_am: { timestampValue: new Date().toISOString() } } })
         }
       );
       if (!writeRes.ok) {
@@ -8459,6 +8459,7 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
               enabled: { booleanValue: true },
               mwst_setting: { stringValue: neuesMwstSetting },
               created_at: { timestampValue: createdAt },
+              konfiguriert_am: { timestampValue: now }, // Bezug der Überwachung (U-M3)
               updated_at: { timestampValue: now }
             }
           })
