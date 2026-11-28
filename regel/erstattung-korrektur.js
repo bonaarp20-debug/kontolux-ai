@@ -94,6 +94,12 @@ export function klaerungSperrCode(d, sperren) {
   return null;
 }
 
+// S4 (DATEV): ist der Steuerteil ein Korrekturbeleg aus einer zugeordneten Plattform-Erstattung (Worker-Webhook oder Umstellung)? Solche Belege tragen das Altfeld
+// bezahlt: true (die Erstattung ist als Geldabfluss gebucht) und gehören trotzdem in den Korrekturweg B-1 (Gegenbuchung mit dem Satz aus dem Beleg).
+export function istPlattformErstattungKorrektur(steuer) {
+  return istObjekt(steuer) && steuer.beleg_art === 'gutschrift_erteilt' && istObjekt(steuer.migration) && Array.isArray(steuer.migration.flags) && steuer.migration.flags.includes('plattform_erstattung');
+}
+
 // ---------------------------------------------------------------------------------------------
 // S2 + S3
 // ---------------------------------------------------------------------------------------------

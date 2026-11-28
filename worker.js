@@ -35,7 +35,7 @@ import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLese
 // NP-05/BP-13: Schreibweg v2 im Kern-Modus 'an' (steuer im selben PATCH wie die Legacy-Felder)
 import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren } from './regel/schreibweg-v2.js';
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
-import { erstattungKorrekturFelder, fremdwaehrungSperreAn, fremdwaehrungSperren } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
+import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattungKorrektur, fremdwaehrungSperreAn, fremdwaehrungSperren } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
 import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
 import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
@@ -5309,6 +5309,13 @@ async function handleDatevExport(body, env, cors = {}) {
     // berechneUstSchaetzwert in index.html) — für Erstattungen, die ohne Satz gespeichert werden.
     // W3 DATEV: im Zeitraum-Modus aus dem Vorab-Lesen aller Belege (alle Jahre, gleiche Funktion wie im vollen Modus).
     const satzJeQuelle = datevSatzJeQuelle(vorabDocs || dokDocs, firestoreValue, DATEV_WEBHOOK_QUELLEN);
+    // Stufe 2b-I S4 (Schalter erstattung_korrektur, AGB-gebunden, fehlt oder nicht lesbar = aus): Erstattungen der Plattformen als Korrekturbeleg über B-1 mit dem Satz aus dem Beleg,
+    // kein geratener Satz der letzten Einnahme mehr. Gelesen wird nur, wenn der Stapel überhaupt eine Plattform-Erstattung ohne Kategorie enthält (sonst keine zusätzliche Unteranfrage).
+    let erstKorrAn = false;
+    if (dokDocs.some((d) => { const f = d.fields || {}; return DATEV_WEBHOOK_QUELLEN.includes(firestoreValue(f.quelle) || '') && (firestoreValue(f.typ) || 'rechnung_eingehend') === 'rechnung_eingehend' && !firestoreValue(f.kategorie); })) {
+      try { erstKorrAn = await erstattungKorrekturAn({ token: await getGoogleAccessToken(env, FIRESTORE_SCOPE), fetchFn: (...a) => fetch(...a), uid: userId }); } catch { erstKorrAn = false; }
+    }
+    const erstattungOhneBezug = []; let erstattungKorrekturGebucht = 0; // Belegnummern bzw. Zähler für die Warnung
 
     // KX-WC2 (BP-30): OSS-Umsätze nach dem Fall des Kerns (regel/datev-oss.js). null = Kern-Option oss aus, dann bleibt der Export wie vorher.
     let ossPlan = null;
@@ -5356,10 +5363,11 @@ async function handleDatevExport(body, env, cors = {}) {
     const korrekturSteuer = new Map(); // Dokument-ID -> dekodierter Steuerteil der Korrekturbelege (nicht gelöscht, nie bezahlt)
     for (const d of dokDocs) {
       const f = d.fields || {};
-      if (!f.steuer || firestoreValue(f.deleted) === true || firestoreValue(f.bezahlt) === true) continue;
+      if (!f.steuer || firestoreValue(f.deleted) === true || (firestoreValue(f.bezahlt) === true && !erstKorrAn)) continue;
       // G3-N2: nur Belege mit schema_version 2 (der Rückfall von stornoMitKorrektur setzt den Storno-Beleg auf 1 zurück, der Kern ignoriert den Steuerteil dann)
       if (firestoreValue(f.schema_version) !== 2) continue;
       const st = datevDekodiereFelder({ steuer: f.steuer }).steuer;
+      if (firestoreValue(f.bezahlt) === true && !istPlattformErstattungKorrektur(st)) continue; // 2b-I S4: bezahlt nur bei zugeordneter Plattform-Erstattung (Schalter an)
       if (!st || !KORREKTUR_BELEG_ARTEN.includes(st.beleg_art) || st.wirkungslos === true || !st.bezug) continue;
       const bz = st.bezug.storniert_beleg_id || st.bezug.korrigiert_beleg_id;
       if (!bz) continue;
@@ -5656,7 +5664,7 @@ async function handleDatevExport(body, env, cors = {}) {
       // B-1 (Gegenlesung 21.11.): Korrekturbelege (Storno, Gutschrift, Preisnachlass) sind nie bezahlt, die Bank-Bewegung steht in steuer.rueckzahlung.
       // Gegenbuchung zum Original (Konto, Kunde, Text vom Original): Datum der Rückzahlung, Betrag der Rückzahlung, je Satz aufgeteilt, Richtung umgekehrt.
       // Nur wenn das Original im Stapel steht (nicht gelöscht, bezahlt, kein OSS). Alle anderen Belege laufen unverändert weiter.
-      if (fields.steuer && firestoreValue(fields.bezahlt) !== true && korrekturSteuer.has(docId)) {
+      if (fields.steuer && korrekturSteuer.has(docId) && (firestoreValue(fields.bezahlt) !== true || erstKorrAn)) { // 2b-I S4: mit Schalter auch die zugeordnete Plattform-Erstattung (bezahlt: true)
         const st = korrekturSteuer.get(docId);
         const kg = datevKorrekturGruppen(st);
         const bezug = String(st.bezug.storniert_beleg_id || st.bezug.korrigiert_beleg_id);
@@ -5709,6 +5717,7 @@ async function handleDatevExport(body, env, cors = {}) {
             diverseAdressnummer: origEinnahme ? (kundenNummerById[firestoreValue(of.kunde_id) || ''] || '') : ''
           });
           korrekturGebucht++;
+          if (istPlattformErstattungKorrektur(st)) erstattungKorrekturGebucht++;
           continue;
         }
         // Storno/Gutschrift zu einer bezahlten Rechnung, aber ohne Rückzahlung: keine Bankbuchung, Hinweis (nur im Jahr des Wirkdatums, und nur wenn kein
@@ -5840,7 +5849,7 @@ async function handleDatevExport(body, env, cors = {}) {
       // der ursprünglichen Einnahmen statt als "Sonstige Aufwendungen" — sonst fehlt dem Steuerberater
       // die USt-Minderung, die die USt-Schätzung der App bereits abzieht.
       const quelle = firestoreValue(fields.quelle) || '';
-      const satzErstattung = satzJeQuelle[quelle];
+      const satzErstattung = erstKorrAn && !kleinunternehmer ? undefined : satzJeQuelle[quelle]; // 2b-I S4: Regelbesteuerte nie mit geratenem Satz (Kleinunternehmer: Konto ohne Steuer, gewinngleich)
       if (!istEinnahme && !kategorie && !importKontoGilt && DATEV_WEBHOOK_QUELLEN.includes(quelle)
           && (!mwstSatz || mwstSatz === 'keine') && satzErstattung) {
         gegenkonto = erloeskontoExport(satzErstattung, kleinunternehmer, skr, jahr);
@@ -5865,7 +5874,8 @@ async function handleDatevExport(body, env, cors = {}) {
       const satzFehlt = (!kleinunternehmer && !mwstSatz && !erstattungsKonto) || satzGemischt || plattformSatzOffen || erstattungOhneSatz;
       if (satzFehlt && istEinnahme) { if (satzGemischt) gemischtAusgelassen.push(`${rechnungsnr}${mischsatzUnklarGrund ? ` (${mischsatzUnklarGrund})` : ''}`); else if (plattformSatzOffen) plattformOhneSatz++; else ohneSatzAusgelassen++; continue; }
       let satzHinweis = '';
-      if (satzFehlt) { if (satzGemischt) gemischtMarkiert.push(`${rechnungsnr}${mischsatzUnklarGrund ? ` (${mischsatzUnklarGrund})` : ''}`); else ohneSatzMarkiert++; satzHinweis = ' [Steuersatz prüfen]'; }
+      const erstOhneBezug = erstKorrAn && erstattungOhneSatz && !satzGemischt; // 2b-I S4: Erstattung ohne Bezug (kein Korrekturbeleg, kein Satz im Beleg)
+      if (satzFehlt) { if (satzGemischt) gemischtMarkiert.push(`${rechnungsnr}${mischsatzUnklarGrund ? ` (${mischsatzUnklarGrund})` : ''}`); else if (erstOhneBezug) erstattungOhneBezug.push(rechnungsnr || docId); else ohneSatzMarkiert++; satzHinweis = erstOhneBezug ? ' [Erstattung ohne Bezug]' : ' [Steuersatz prüfen]'; }
       // A-N1: unklarer Mischsatz auf einem Automatikkonto (3400/5400 usw.): DATEV rechnet dort trotz fehlendem Schlüssel selbst Vorsteuer, deshalb eigene Marke und Warnung
       if (satzGemischt && !istEinnahme && DATEV_AUTOMATIKKONTEN_EXPORT[skr === 'SKR04' ? 'SKR04' : 'SKR03'].has(String(gegenkonto))) { mischsatzAutomatik++; satzHinweis += ' [Konto/Steuersatz prüfen]'; }
       // Automatikkonto und Satz des Belegs müssen zusammenpassen (TR-euer-007): DATEV rechnet auf 8400/3400 (SKR04 4400/5400) stets 19 %,
@@ -6014,6 +6024,12 @@ async function handleDatevExport(body, env, cors = {}) {
     }
     if (gemischtMarkiert.length > 0) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${gemischtMarkiert.length} Ausgabe(n) mit mehreren Steuersätzen konnten nicht sicher aufgeteilt werden und stehen ohne Steuerschlüssel im Stapel (Buchungstext mit [Steuersatz prüfen]): ${nummern(gemischtMarkiert)}. Bitte nenne diese Belege deinem Steuerberater, er bucht die Vorsteuer von Hand.`;
+    }
+    if (erstattungOhneBezug.length > 0) {
+      datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${erstattungOhneBezug.length} Erstattung(en) ohne Bezug zu einem Verkauf stehen ohne Steuerschlüssel im Stapel (Buchungstext mit [Erstattung ohne Bezug], Satz nicht geraten): ${erstattungOhneBezug.slice(0, 10).join(', ')}${erstattungOhneBezug.length > 10 ? ', …' : ''}. Bitte in Kontolux dem Verkauf zuordnen und erneut exportieren oder dem Steuerberater nennen.`;
+    }
+    if (erstattungKorrekturGebucht > 0) {
+      datevWarning = (datevWarning ? datevWarning + ' ' : '') + 'Kontolux weist Erstattungen in der EÜR als Betriebsausgabe (Kz 183) aus, im Stapel als Erlösschmälerung. Der Gewinn ist gleich.';
     }
     if (korrekturOffen.length > 0) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${korrekturOffen.length} Storno-/Gutschrift-Beleg(e) mit Rückzahlung stehen NICHT im Stapel: ${nummern(korrekturOffen)}. Bitte nenne sie deinem Steuerberater, er bucht die Rückzahlung von Hand.`;
@@ -7945,7 +7961,8 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
     }
   }
 
-  await nachFestschreibungMarkieren(env, userId, erstV2 || v2, adminToken); // ABSCHLUSS-FIX M2 (Stufe 2b-I: auch die Erstattung als Korrekturbeleg)
+  const v2Erg = erstV2 || v2; // Stufe 2b-I: die Erstattung als Korrekturbeleg ersetzt den Kern-Schreibweg des Belegs
+  await nachFestschreibungMarkieren(env, userId, v2Erg, adminToken); // ABSCHLUSS-FIX M2
   return { success: true, docId, ...(tagesbewegungWarnung ? { tagesbewegungWarnung } : {}) };
 }
 
