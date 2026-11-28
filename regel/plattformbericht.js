@@ -306,13 +306,25 @@ async function standardBeleg(c, k, b) {
   return { dok, nach_festschreibung: e.nach_festschreibung || [] };
 }
 
-// Gemeinsame Bericht-Felder und Signatur
-async function belegAbschliessen(c, b, dok) {
-  const a = c.body;
-  const bericht = b.bericht;
-  const sig = await belegSignieren(c.env, c.uid, b.beleg_id, bericht);
-  if (!sig) return null;
-  return { ...dok, bericht, bericht_sig: sig, gesperrt: true, gesperrt_durch: ['plattformbericht'], aufbewahrung_bis: b.aufbewahrung_bis, ...(a.nach_festschreibung ? {} : {}) };
+// Korrekturbeleg: Altfelder der Erstattung, Zusatzfelder des Erzeugers, Steuerteil des Kerns (Vertrag 9.2); bei Rückbuchung das Feld rueckbuchung { bestritten }
+function korrekturDokument(b, kr) {
+  const dok = { ...kr.felder, ...kr.zusatz, ...(kr.overrides ? kr.overrides : {}), schema_version: 2, steuer: kr.steuer, bericht_art: 'korrektur', ...(b.korrektur.art === 'rueckbuchung' ? { rueckbuchung: { bestritten: b.korrektur.bestritten ?? null } } : {}) };
+  for (const feld of kr.entfernen || []) delete dok[feld];
+  return dok;
+}
+
+// Bericht-Felder, Signatur, Sperre; dann die Proben vor dem Schreiben (fail-closed): der Drift-Wächter des Kerns muss den Steuerteil zu den Altfeldern bestätigen, und der Beleg darf in
+// keinen festgeschriebenen Zeitraum wirken (zusätzlich zur Prüfung des Tages). Ergebnis { dok } oder { antwort }.
+async function belegFertig(c, k, b, dok) {
+  const sig = await belegSignieren(c.env, c.uid, b.beleg_id, b.bericht);
+  if (!sig) return { antwort: fehlerMit(503, 'SCHLUESSEL_FEHLT', c.cors) };
+  const fertig = { ...dok, bericht: b.bericht, bericht_sig: sig, gesperrt: true, gesperrt_durch: ['plattformbericht'], aufbewahrung_bis: b.aufbewahrung_bis };
+  let gueltig = false;
+  try { gueltig = steuerGueltig(dekodiereWert(kodiereWert(fertig)), b.beleg_id, c.profil, k.kernOpt).gueltig === true; } catch { gueltig = false; } // so, wie Firestore das Dokument zurückgibt
+  if (!gueltig) { console.error('plattformbericht_drift'); return { antwort: fehlerMit(500, 'PLAN_INKONSISTENT', c.cors) }; }
+  const perioden = wirkPerioden({ id: b.beleg_id, schema_version: 2, steuer: fertig.steuer }, c.profil, k.kernOpt).filter((p) => k.festPerioden.includes(p));
+  if (perioden.length) return { antwort: fehlerMit(409, 'FESTGESCHRIEBEN', c.cors, { zeitraum: perioden.sort()[0], weg: 'entsperren', wege: ['entsperren', 'ausnehmen'] }) };
+  return { dok: fertig };
 }
 
 // Planlauf: deckungBenoetigt, Deckung und Altbestand lesen, planBilden, Korrekturbelege prüfen, bei Gründen zweiter Planlauf.
@@ -340,7 +352,7 @@ async function planLaufen(c) {
   }
   return { plan, korrekturErg, importIdWert, k, zeilenMap };
 }
-const werkzeuge = { kontextLesen, korrekturErmitteln };
+const werkzeuge = { kontextLesen, korrekturErmitteln, korrekturDokument, belegFertig };
 
 function planFehlerAntwort(f, c, plan, { vorschau = false } = {}) {
   const { code, ...rest } = f;
@@ -437,32 +449,28 @@ async function buchen(c) {
     neuPakete.push(id);
   }
   const belegDokumente = [];
-  let nachFest = [];
   for (const b of plan.belege) {
     let dok;
     if (b.bericht_art === 'korrektur') {
       const kr = korrekturErg.get(b.beleg_id);
       if (!kr) return { antwort: fehlerMit(500, 'PLAN_INKONSISTENT', cors) };
-      dok = { ...kr.felder, ...kr.zusatz, ...(kr.overrides ? kr.overrides : {}), schema_version: 2, steuer: kr.steuer, bericht_art: 'korrektur', ...(b.korrektur.art === 'rueckbuchung' ? { rueckbuchung: { bestritten: b.korrektur.bestritten ?? null } } : {}) };
-      for (const feld of kr.entfernen || []) delete dok[feld];
+      dok = korrekturDokument(b, kr);
     } else {
-      const s = await standardBeleg(c, k, b);
-      if (s.fehler) { console.error('plattformbericht_beleg_unbrauchbar'); return { antwort: fehlerMit(500, s.fehler, cors) }; }
-      dok = s.dok; nachFest = [...nachFest, ...s.nach_festschreibung];
+      const sb = await standardBeleg(c, k, b);
+      if (sb.fehler) { console.error('plattformbericht_beleg_unbrauchbar'); return { antwort: fehlerMit(500, sb.fehler, cors) }; }
+      dok = sb.dok;
     }
-    const fertig = await belegAbschliessen(c, b, dok);
-    if (!fertig) return { antwort: fehlerMit(503, 'SCHLUESSEL_FEHLT', cors) };
-    // Drift-Wächter des Kerns: der Steuerteil muss zu den Altfeldern passen, sonst nicht schreiben (fail-closed)
-    let gueltig = false;
-    try { gueltig = steuerGueltig(dekodiereWert(kodiereWert(fertig)), b.beleg_id, c.profil, k.kernOpt).gueltig === true; } catch { gueltig = false; } // so, wie Firestore das Dokument zurückgibt
-    if (!gueltig) { console.error('plattformbericht_drift'); return { antwort: fehlerMit(500, 'PLAN_INKONSISTENT', cors) }; }
-    // Zeitraum: nie in einen festgeschriebenen Zeitraum schreiben (zusätzlich zur Prüfung des Tages)
-    const perioden = wirkPerioden({ id: b.beleg_id, schema_version: 2, steuer: fertig.steuer }, c.profil, k.kernOpt).filter((p) => k.festPerioden.includes(p));
-    if (perioden.length) return { antwort: fehlerMit(409, 'FESTGESCHRIEBEN', cors, { zeitraum: perioden.sort()[0], weg: 'entsperren', wege: ['entsperren', 'ausnehmen'] }) };
-    belegDokumente.push({ id: b.beleg_id, daten: fertig });
+    const fertig = await belegFertig(c, k, b, dok);
+    if (fertig.antwort) return { antwort: fertig.antwort };
+    belegDokumente.push({ id: b.beleg_id, daten: fertig.dok });
     neuBelege.push(b.beleg_id);
   }
-  void nachFest;
+  // Die Beleg-ID ist deterministisch: ein schon vorhandener Beleg (zum Beispiel nach zurueckziehen) bricht diesen Tag ab (BELEG_VORHANDEN, nichts geschrieben)
+  if (belegDokumente.length) {
+    const da = await fs.batchGet(belegDokumente.map((x) => PF.beleg(uid, x.id)));
+    const vorhanden = belegDokumente.find((x) => da.get(PF.beleg(uid, x.id)));
+    if (vorhanden) return { antwort: fehlerMit(409, 'BELEG_VORHANDEN', cors, { beleg_id: vorhanden.id }) };
+  }
   // Schreibvorgänge: Pakete, Index, Belege, Tagesbewegung, Auszahlungen, Protokoll, Audit, Zähler
   for (const p of paketDokumente) writes.push(schreibe.anlegen(PF.paket(uid, p.id), p.daten));
   writes.push(...indexSchreiben({ ix: k.ix, uid, plattform: a.plattform, konto_ref: a.konto_ref, tag: a.tag, neueEintraege: plan.index_eintraege, neuePakete: plan.index_pakete, zeit }));

@@ -1,10 +1,262 @@
-// regel/plattformbericht-aktionen.js: Stufe 3, B9: nachtrag, zurueckziehen, auszahlung_bank, monat_vollstaendig, einstellungen (Platzhalter bis zu den eigenen Tests, Teilschritt E/F).
-import { fehlerAntwort } from './gemeinsam.js';
+// regel/plattformbericht-aktionen.js: Stufe 3, B9: die Aktionen nachtrag, zurueckziehen, auszahlung_bank, monat_vollstaendig und einstellungen von POST /plattformbericht
+// (Datenvertrag Version 5, Abschnitte 6.3, 7.4 bis 7.7). Jede Aktion liefert { antwort } (nichts geschrieben) oder { writes, erfolg(), warteMs? } für EINEN :commit mit Vorbedingungen
+// (updateTime, exists=false); bei Konflikt wiederholt der Aufrufer die ganze Prüfung (höchstens 3 Mal). Keine Beträge, Adressen oder Zeileninhalte in Logs und Audit (nur IDs, Tage, Zähler,
+// Feldnamen). Der Aufrufer (regel/plattformbericht.js) reicht die gemeinsamen Werkzeuge als Parameter w herein (kein Importkreis).
+import * as Steuerkern from '../steuerkern/index.js';
+import { antwort, fehlerAntwort, istObjekt, sha256Hex } from './gemeinsam.js';
+import { schreibe, zeitstempel, kodiereWert, dekodiereWert } from './firestore.js';
+import { auditKette, kopfPfad } from './audit.js';
+import { legacyHash, steuerGueltig } from './drift.js';
+import { wirkPerioden } from './schreibweg-v2.js';
+import { belegIdBilden, stornoBelegId, stornoRechnungsnr } from './plattformbericht-plan.js';
+import { belegSignieren, belegSigPruefen } from './plattformbericht-signatur.js';
+import { berichtBelegPruefen } from './beleg-echtheit.js';
+import { belegZaehlerPfad } from './integr-fundament.js';
+import { PF, PLATTFORM_NAMEN, indexSchreiben, tagesbewegungSchreiben, protokollStatus, auszahlungsStatus } from './plattformbericht-daten.js';
+import { ERINNERUNG_FASSUNGEN } from './plattformbericht-form.js';
+
 const WIDERRUF_FELDER = ['userId', 'token', 'anfrage_id', 'aktion', 'erinnerung_mail', 'erinnerung_hinweis_version', 'erinnerung_hinweis_gesehen'];
-export const istWiderruf = (b) => b && b.aktion === 'einstellungen' && b.erinnerung_mail === false && Object.keys(b).every((k) => WIDERRUF_FELDER.includes(k));
-const nichtGebaut = (c) => ({ antwort: fehlerAntwort(501, 'NICHT_GEBAUT', c.cors) });
-export const aktionNachtrag = async (c) => nichtGebaut(c);
-export const aktionZurueckziehen = async (c) => nichtGebaut(c);
-export const aktionAuszahlungBank = async (c) => nichtGebaut(c);
-export const aktionMonatVollstaendig = async (c) => nichtGebaut(c);
-export const aktionEinstellungen = async (c) => nichtGebaut(c);
+// Ein reiner Widerruf der Erinnerungsmail (erinnerung_mail: false, sonst höchstens die Fassung und "gesehen") hängt nie an Schalter, Steuerprofil, AGB-Fassung oder bestätigter Adresse.
+export const istWiderruf = (b) => istObjekt(b) && b.aktion === 'einstellungen' && b.erinnerung_mail === false && Object.keys(b).every((k) => WIDERRUF_FELDER.includes(k));
+export const FASSUNGEN = ERINNERUNG_FASSUNGEN;
+
+const FORMAL = /^PF_(SCHEMA|STEUER|CENT|SUMME|BETRAG_ZU_GROSS|DATUM_FORMAT|SATZ|POSITIONEN|BELEG_ART|RICHTUNG|STEUERFALL)/;
+const datumDe = (tag) => `${tag.slice(8, 10)}.${tag.slice(5, 7)}.${tag.slice(0, 4)}`;
+const mengeMit = (alt, neu) => [...new Set([...(Array.isArray(alt) ? alt : []), ...neu])];
+const wieGespeichert = (x) => dekodiereWert(kodiereWert(x));
+const fehl = (c, status, code, extra = {}) => ({ antwort: fehlerAntwort(status, code, c.cors, extra) });
+const festAntwort = (c, k) => fehl(c, 409, 'FESTGESCHRIEBEN', { zeitraum: k.fest.zeitraum, weg: 'entsperren', wege: ['entsperren', 'ausnehmen'] });
+const sha24 = async (t) => (await sha256Hex(t)).slice(0, 24);
+const wartMs = (k, zeit) => { const ut = k.settingsDok && k.settingsDok.updateTime ? Date.parse(k.settingsDok.updateTime) : NaN; const rest = 1000 - (Date.parse(zeit) - ut); return Number.isFinite(ut) && rest > 0 && rest <= 1000 ? Math.ceil(rest) : 0; };
+const zaehler = (c, anzahl, zeilen) => { const monat = c.heute.slice(0, 7); return schreibe.erhoehen(belegZaehlerPfad(c.uid, monat), { monat, aktualisiert_am: zeitstempel(c.zeit) }, ['monat', 'aktualisiert_am'], { anzahl, zeilen }); };
+const protokollRoh = (k) => (k.protokollDok && istObjekt(k.protokollDok.daten) ? k.protokollDok.daten : null);
+
+// ── nachtrag (Vertrag 7.4) ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
+export async function aktionNachtrag(c, w) {
+  const { fs, uid, body: a, zeit } = c;
+  const k = await w.kontextLesen(c, a.import_id);
+  const alt = protokollRoh(k);
+  if (!alt || alt.plattform !== a.plattform) return fehl(c, 404, 'IMPORT_UNBEKANNT');
+  const z16 = a.z.slice(0, 16);
+  const m = /^(\d+):([gopfw])$/.exec(k.ix.zeilen[z16] || '');
+  if (!m || m[2] === 'p' || m[2] === 'f' || m[2] === 'w') return fehl(c, 400, 'FORM', { feld: 'z' });
+  if (m[2] === 'g') return { antwort: antwort({ ok: true, ergebnis: 'nichts_zu_buchen', z: a.z, protokoll: { status: alt.status } }, 200, c.cors) };
+  const paketEintrag = k.ix.pakete[Number(m[1])];
+  if (!paketEintrag || paketEintrag.quelle_ref !== a.import_id) return fehl(c, 400, 'FORM', { feld: 'z' });
+  const paketDok = await fs.get(PF.paket(uid, paketEintrag.id));
+  const zeilen = paketDok && istObjekt(paketDok.daten) && typeof paketDok.daten.zeilen === 'string' ? paketDok.daten.zeilen.split('\n').filter(Boolean).map((t) => { try { return JSON.parse(t); } catch { return null; } }) : [];
+  const z = zeilen.find((x) => istObjekt(x) && x.z === a.z);
+  if (!z || z.art !== 'rueckbuchung') return fehl(c, 400, 'FORM', { feld: 'z' });
+  if (k.fest.festgeschrieben) return festAntwort(c, k);
+  const name = PLATTFORM_NAMEN[a.plattform];
+  const id = await belegIdBilden({ uid, plattform: a.plattform, konto_ref: a.konto_ref, tag: a.tag, bericht_art: 'korrektur', steuerschluessel: 'korrektur/-/-/-', land: '-', waehrung: 'EUR', zs: [a.z] });
+  const cent = Math.abs(z.brutto_cent);
+  const b = {
+    beleg_id: id, bericht_art: 'korrektur', buchungstext: `${name} Rückbuchung ${datumDe(a.tag)}`, aufbewahrung_bis: `${Number(a.tag.slice(0, 4)) + 10}-12-31`,
+    rechnungsnr: `PB-${a.tag.replace(/-/g, '')}-${a.import_id.slice(0, 6)}-${id.slice(9, 21)}`, summe_cent: cent,
+    bericht: { import_id: a.import_id, paket_ids: [paketEintrag.id], zeilen_anzahl: 1, sha256: await sha256Hex(a.z), z: a.z },
+    korrektur: { art: 'rueckbuchung', cent, tag: a.tag, bezug_ref: z.bezug_ref ?? null, objekt_ref: z.objekt_ref ?? null, plattform_ref: `${a.plattform}:${z.objekt_ref}`, bezug_plattform_ref: z.bezug_ref ? `${a.plattform}:${z.bezug_ref}` : null, bestritten: a.bestritten,
+      basis: { erstattung: true, korrektur_art: 'rueckbuchung', plattform_ref: `${a.plattform}:${z.objekt_ref}`, datum: a.tag } },
+  };
+  const kr = await w.korrekturErmitteln(c, k, b);
+  if (kr.grund) return fehl(c, 400, 'FORM', { feld: 'z', grund: `KORREKTUR_${kr.grund.toUpperCase()}` }); // Original nicht auffindbar o. Ä.: nichts geschrieben, die Zeile bleibt offen
+  const f = await w.belegFertig(c, k, b, w.korrekturDokument(b, kr));
+  if (f.antwort) return { antwort: f.antwort };
+  if ((await fs.get(PF.beleg(uid, id)))) return fehl(c, 409, 'BELEG_VORHANDEN', { beleg_id: id });
+  const writes = [
+    schreibe.anlegen(PF.beleg(uid, id), f.dok),
+    ...indexSchreiben({ ix: k.ix, uid, plattform: a.plattform, konto_ref: a.konto_ref, tag: a.tag, neueEintraege: { [z16]: `${m[1]}:g` }, zeit }),
+    ...tagesbewegungSchreiben({ uid, tag: a.tag, eintraege: [{ beleg_id: id, richtung: 'ausgabe', cent, beschreibung: b.buchungstext }], tagesdatenDok: k.tagesdatenDok, settingsDok: k.settingsDok, beschreibung: `${name} Berichtsimport` }),
+  ];
+  const p = { ...alt, nachtraege: [...(Array.isArray(alt.nachtraege) ? alt.nachtraege : []), { z: a.z, am: zeit, bestritten: a.bestritten }], offene_rueckbuchungen: (Array.isArray(alt.offene_rueckbuchungen) ? alt.offene_rueckbuchungen : []).filter((x) => x !== a.z), beleg_ids: mengeMit(alt.beleg_ids, [id]), aktualisiert_am: zeitstempel(zeit) };
+  p.status = protokollStatus(p);
+  writes.push(schreibe.setzen(PF.protokoll(uid, a.import_id), p, { updateTime: k.protokollDok.updateTime }));
+  writes.push(zaehler(c, 1, 0));
+  writes.push(...(await auditKette(uid, k.kopfDok, [{ aktion: 'bericht_nachtrag', ziel: `plattformimporte/${a.import_id}`, details: { import_id: a.import_id, tag: a.tag, z: a.z, beleg_id: id, bestritten: a.bestritten } }], zeit)).writes);
+  return { writes, warteMs: wartMs(k, zeit), erfolg: () => antwort({ ok: true, ergebnis: 'gebucht', beleg_id: id, z: a.z, protokoll: { status: p.status } }, 200, c.cors) };
+}
+
+// ── zurueckziehen (Vertrag 7.7, O9, BD-M1) ──────────────────────────────────────────────────────────────────────────────────────────────────
+// Storno-Gegenbeleg mit gespiegelten Positionen (Kern-Eingabe wie kassenStornoEingabe, ohne Kassenpräfix). Der Kern hebt nach Prüfung (Kern-Nachbau, Bericht B9) nur Belege auf, deren Steuerfall
+// er spiegelt: E_INLAND_VORSTEUER (DE_UST_AUSGEWIESEN) und UNBEKANNT (UNKLAR, Einnahme-Sammelbeleg: ohne Summenwirkung). RC_13B_EU (E_13B_EU_DL), STEUERFREI_LAUT_ANBIETER
+// (E_INLAND_OHNE_VORSTEUER) und Korrekturbelege schließt der Kern als Storno aus (HN_NOCH_NICHT_UNTERSTUETZT): ein solcher Gegenbeleg würde das Original nicht aufheben und ein
+// Zwischenwert in Kennzahlen und EÜR bliebe unsichtbar. Darum wird der ganze Tag nicht zurückgezogen (NICHT_ZURUECKZIEHBAR, grund kern_kann_nicht_spiegeln), bis der Kern es kann.
+export const STORNO_SPIEGELBAR = Object.freeze(['E_INLAND_VORSTEUER', 'UNBEKANNT']);
+function stornoSteuer(os, { originalId, tag, heute }) {
+  const positionen = os.positionen.map((p, i) => ({
+    bez: typeof p.bez === 'string' && p.bez ? p.bez : `Position ${i + 1}`, netto_cent: 0 - p.netto_cent, satz_bp: p.satz_bp === undefined ? null : p.satz_bp, ust_cent: 0 - p.ust_cent,
+    ...(typeof p.kategorie === 'string' && p.kategorie ? { kategorie: p.kategorie } : {}), ...(Number.isSafeInteger(p.vorsteuer_abziehbar_cent) ? { vorsteuer_abziehbar_cent: 0 - p.vorsteuer_abziehbar_cent } : {}),
+  }));
+  let netto = 0; let ust = 0; for (const p of positionen) { netto += p.netto_cent; ust += p.ust_cent; }
+  const s = {
+    richtung: os.richtung, beleg_art: 'storno', steuerfall: os.steuerfall, steuerfall_herkunft: 'abgeleitet', positionen, summe: { netto_cent: netto, ust_cent: ust, brutto_cent: netto + ust }, waehrung: 'EUR',
+    rechnungsdatum: null, leistung: null, leistung_flags: [], rechnung_erhalt_am: null, zahlungen: [], gegenpartei: null, bezug: { storniert_beleg_id: originalId }, kennzeichen: [],
+    ausschluss: istObjekt(os.ausschluss) ? { ...os.ausschluss } : null, sperrgrund: null, unbekannt_grund: null, kleinbetrag: false, version: 1,
+    herkunft: { weg: 'plattformbericht', erfasst_am: heute, erfasst_von: 'nutzer', kern_version: Steuerkern.KERN_VERSION }, wirkdatum: tag, korrektur_grund: 'rueckabwicklung',
+  };
+  if (os.steuerfall === 'UNBEKANNT') { s.unbekannt_grund = os.unbekannt_grund ?? null; if (os.unbekannt_detail !== undefined) s.unbekannt_detail = os.unbekannt_detail; if (Array.isArray(os.entwurf_blocker)) s.entwurf_blocker = os.entwurf_blocker; }
+  if (typeof os.kategorie === 'string' && os.kategorie) s.kategorie = os.kategorie;
+  return s;
+}
+
+export async function aktionZurueckziehen(c, w) {
+  const { fs, uid, body: a, zeit, env } = c;
+  const k = await w.kontextLesen(c, a.import_id);
+  const alt = protokollRoh(k);
+  if (!alt || alt.plattform !== a.plattform) return fehl(c, 404, 'IMPORT_UNBEKANNT');
+  if ((alt.tage_zurueckgezogen || []).includes(a.tag)) return { antwort: antwort({ ok: true, import_id: a.import_id, tag: a.tag, ergebnis: 'nichts_zu_tun', storno_belege: [], protokoll: { status: alt.status, tage_zurueckgezogen: alt.tage_zurueckgezogen.length } }, 200, c.cors) };
+  if (!(alt.tage_gebucht || []).includes(a.tag) && !(alt.tage_ausgenommen || []).includes(a.tag)) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'nicht_gebucht' });
+  if (k.fest.festgeschrieben) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'festgeschrieben', zeitraum: k.fest.zeitraum, weg: 'entsperren' });
+  // Pakete dieses Imports am Tag, ihre Belege und Zeilen
+  const meine = k.ix.pakete.map((p, i) => ({ ...p, i })).filter((p) => p.quelle_ref === a.import_id && !k.ix.zurueckgezogen_pakete.includes(p.id));
+  const paketDocs = meine.length ? await fs.batchGet(meine.map((p) => PF.paket(uid, p.id))) : new Map();
+  const belegIds = new Set(); const zeilenAlle = [];
+  for (const p of meine) {
+    const d = paketDocs.get(PF.paket(uid, p.id));
+    if (!d || !istObjekt(d.daten)) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'paket_fehlt' });
+    for (const id of Array.isArray(d.daten.beleg_ids) ? d.daten.beleg_ids : []) belegIds.add(id);
+    for (const t of String(d.daten.zeilen || '').split('\n').filter(Boolean)) { try { zeilenAlle.push(JSON.parse(t)); } catch { /* unlesbare Zeile: keine Summe */ } }
+  }
+  const ids = [...belegIds].sort();
+  const belegDocs = ids.length ? await fs.batchGet(ids.map((id) => PF.beleg(uid, id))) : new Map();
+  const stornos = [];
+  for (const id of ids) {
+    const d = belegDocs.get(PF.beleg(uid, id));
+    if (!d || !istObjekt(d.daten)) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'beleg_fehlt' });
+    const echt = await berichtBelegPruefen({ id, daten: d.daten, protokollBelegIds: alt.beleg_ids, sigPruefen: ({ id: i, daten }) => belegSigPruefen(env, uid, { id: i, daten }) });
+    if (!echt.echt || d.daten.bezahlt_am !== a.tag) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'beleg_unecht' });
+    stornos.push({ id, daten: d.daten });
+  }
+  const spiegelbar = (s) => istObjekt(s.daten.steuer) && Array.isArray(s.daten.steuer.positionen) && s.daten.bericht_art !== 'korrektur' && STORNO_SPIEGELBAR.includes(s.daten.steuer.steuerfall);
+  if (!stornos.every(spiegelbar)) {
+    return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'kern_kann_nicht_spiegeln', steuerfaelle: [...new Set(stornos.filter((s) => !spiegelbar(s)).map((s) => (s.daten.bericht_art === 'korrektur' ? 'KORREKTUR' : String(s.daten.steuer && s.daten.steuer.steuerfall))))].sort(), belege: stornos.filter((s) => !spiegelbar(s)).length });
+  }
+  const name = PLATTFORM_NAMEN[a.plattform]; const quelle = `plattformbericht_${a.plattform}`;
+  const stornoIds = await Promise.all(stornos.map((s) => stornoBelegId({ uid, beleg_id: s.id })));
+  const schonDa = stornoIds.length ? await fs.batchGet(stornoIds.map((sid) => PF.beleg(uid, sid))) : new Map();
+  const vorhanden = stornoIds.find((sid) => schonDa.get(PF.beleg(uid, sid)));
+  if (vorhanden) return fehl(c, 409, 'BELEG_VORHANDEN', { beleg_id: vorhanden });
+  const writes = []; const eintraege = [];
+  for (let i = 0; i < stornos.length; i++) {
+    const o = stornos[i]; const sid = stornoIds[i];
+    const steuer = stornoSteuer(o.daten.steuer, { originalId: o.id, tag: a.tag, heute: c.heute });
+    const kandidat = { schema_version: 2, id: sid, steuer };
+    const v = Steuerkern.validiereBeleg(kandidat, { modus: 'streng', stichtag: c.heute });
+    const blocker = ((v && v.blocker) || []).map((x) => x && x.code).filter((x) => typeof x === 'string' && FORMAL.test(x));
+    if (blocker.length) { console.error('plattformbericht_storno_ungueltig'); return fehl(c, 500, 'PLAN_INKONSISTENT'); }
+    const lf = Steuerkern.legacyFelder(kandidat);
+    const kategorie = typeof steuer.kategorie === 'string' ? steuer.kategorie : null;
+    const legacy = { typ: lf.typ, betrag: lf.betrag, betrag_netto: lf.betrag_netto, mwst_satz: lf.mwst_satz, datum: lf.datum, bezahlt: lf.bezahlt, bezahlt_am: lf.bezahlt_am, ...(kategorie ? { kategorie } : {}), ...(lf.ust_unklar === true ? { ust_unklar: true } : {}), quelle, createdAt: zeit };
+    steuer.migration = { flags: [], hinweise: [], legacy_hash: legacyHash(legacy) };
+    const bericht = { import_id: a.import_id, storno_von: o.id, paket_ids: [], zeilen_anzahl: o.daten.bericht.zeilen_anzahl, sha256: o.daten.bericht.sha256 };
+    const sig = await belegSignieren(env, uid, sid, bericht);
+    if (!sig) return fehl(c, 503, 'SCHLUESSEL_FEHLT');
+    const dok = {
+      quelle, manuell: false, typ: lf.typ, name, absender: name, rechnungsnr: stornoRechnungsnr({ storno_beleg_id: sid, datum: a.tag }), datum: lf.datum, bezahlt: lf.bezahlt, bezahlt_am: lf.bezahlt_am,
+      betrag: lf.betrag, betrag_netto: lf.betrag_netto, mwst_satz: lf.mwst_satz, ...(kategorie ? { kategorie } : {}), ...(lf.ust_unklar === true ? { ust_unklar: true } : {}),
+      buchungstext: `${name} Storno ${datumDe(a.tag)}`, createdAt: zeitstempel(zeit), schema_version: 2, steuer, storno_von: o.id, storno_am: zeitstempel(zeit), bericht_art: 'storno', bericht, bericht_sig: sig,
+      gesperrt: true, gesperrt_durch: ['plattformbericht'], aufbewahrung_bis: o.daten.aufbewahrung_bis,
+    };
+    let gueltig = false;
+    try { gueltig = steuerGueltig(wieGespeichert(dok), sid, c.profil, k.kernOpt).gueltig === true; } catch { gueltig = false; }
+    if (!gueltig) { console.error('plattformbericht_storno_drift'); return fehl(c, 500, 'PLAN_INKONSISTENT'); }
+    // der Storno wirkt im Zeitraum des Originals (wirkdatum = Tag des Originalbelegs): festgeschriebene Zeiträume sperren ihn
+    const perioden = wirkPerioden({ id: sid, schema_version: 2, steuer }, c.profil, k.kernOpt).filter((p) => k.festPerioden.includes(p));
+    if (perioden.length) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'festgeschrieben', zeitraum: perioden.sort()[0], weg: 'entsperren' });
+    writes.push(schreibe.anlegen(PF.beleg(uid, sid), dok));
+    eintraege.push({ beleg_id: sid, richtung: o.daten.bericht_art === 'einnahme' ? 'einnahme' : 'ausgabe', cent: 0 - Math.abs(o.daten.steuer.summe.brutto_cent), beschreibung: dok.buchungstext });
+  }
+  // Index: Einträge der Pakete dieses Imports entfernen (gleich welchen Status), Pakete bleiben, Vermerk zurueckgezogen_pakete
+  const meineIdx = new Set(meine.map((p) => p.i));
+  const entfernen = Object.entries(k.ix.zeilen).filter(([, v]) => meineIdx.has(Number(String(v).split(':')[0]))).map(([z16]) => z16);
+  writes.push(...indexSchreiben({ ix: k.ix, uid, plattform: a.plattform, konto_ref: a.konto_ref, tag: a.tag, entfernen, zurueckgezogenPakete: meine.map((p) => p.id), zeit }));
+  writes.push(...tagesbewegungSchreiben({ uid, tag: a.tag, eintraege, tagesdatenDok: k.tagesdatenDok, settingsDok: k.settingsDok, beschreibung: `${name} Berichtsimport` }));
+  // Auszahlungen: die Summe der Zeilen dieses Imports geht zurück (Zeilen der Auszahlung selbst zählen nie mit)
+  const entf = new Set(entfernen); const minus = new Map();
+  for (const z of zeilenAlle) if (istObjekt(z) && typeof z.z === 'string' && entf.has(z.z.slice(0, 16)) && z.auszahlung_ref && z.art !== 'auszahlung' && z.art !== 'auszahlung_zurueck' && Number.isSafeInteger(z.netto_cent)) minus.set(z.auszahlung_ref, (minus.get(z.auszahlung_ref) || 0) + z.netto_cent);
+  if (minus.size) {
+    const refs = [...minus.keys()]; const hashes = await Promise.all(refs.map(sha24));
+    const docs = await fs.batchGet(refs.map((r, i) => PF.auszahlung(uid, a.plattform, hashes[i])));
+    refs.forEach((r, i) => {
+      const pfad = PF.auszahlung(uid, a.plattform, hashes[i]); const d = docs.get(pfad);
+      if (!d || !istObjekt(d.daten)) return;
+      const summe = (Number.isSafeInteger(d.daten.summe_netto_bericht_cent) ? d.daten.summe_netto_bericht_cent : 0) - minus.get(r);
+      const diff = Number.isSafeInteger(d.daten.betrag_cent) ? d.daten.betrag_cent - summe : null;
+      writes.push(schreibe.setzen(pfad, { ...d.daten, summe_netto_bericht_cent: summe, differenz_cent: diff, status: auszahlungsStatus({ waehrung: d.daten.waehrung, differenz: diff, hatBank: Boolean(d.daten.bank), alt: d.daten.status }), aktualisiert_am: zeitstempel(zeit) }, { updateTime: d.updateTime }));
+    });
+  }
+  const p = { ...alt, tage_zurueckgezogen: mengeMit(alt.tage_zurueckgezogen, [a.tag]).sort(), offene_rueckbuchungen: (Array.isArray(alt.offene_rueckbuchungen) ? alt.offene_rueckbuchungen : []).filter((z) => !entf.has(String(z).slice(0, 16))), aktualisiert_am: zeitstempel(zeit) };
+  p.status = protokollStatus(p);
+  writes.push(schreibe.setzen(PF.protokoll(uid, a.import_id), p, { updateTime: k.protokollDok.updateTime }));
+  writes.push(zaehler(c, stornos.length, 0));
+  writes.push(...(await auditKette(uid, k.kopfDok, [{ aktion: 'bericht_zurueckziehen', ziel: `plattformimporte/${a.import_id}`, details: { import_id: a.import_id, tag: a.tag, storno_belege: stornos.length, pakete: meine.length, zeilen: entfernen.length } }], zeit)).writes);
+  return { writes, warteMs: wartMs(k, zeit), erfolg: () => antwort({ ok: true, import_id: a.import_id, tag: a.tag, ergebnis: 'zurueckgezogen', storno_belege: stornoIds, protokoll: { status: p.status, tage_zurueckgezogen: p.tage_zurueckgezogen.length } }, 200, c.cors) };
+}
+
+// ── auszahlung_bank (Vertrag 7.5) ────────────────────────────────────────────────────────────────────────────────────────────────────────
+export async function aktionAuszahlungBank(c) {
+  const { fs, uid, body: a, zeit } = c;
+  const hash = await sha24(a.auszahlung_ref);
+  const apfad = PF.auszahlung(uid, a.plattform, hash); const sperrPfad = PF.bank(uid, a.plattform, a.konto_ref, a.bank.fingerabdruck);
+  const docs = await fs.batchGet([apfad, sperrPfad, kopfPfad(uid)]);
+  const ad = docs.get(apfad);
+  if (!ad || !istObjekt(ad.daten)) return fehl(c, 404, 'AUSZAHLUNG_UNBEKANNT');
+  const sperre = docs.get(sperrPfad);
+  if (sperre && istObjekt(sperre.daten)) {
+    if (sperre.daten.auszahlung_ref !== a.auszahlung_ref) return fehl(c, 409, 'BANK_BEREITS_ZUGEORDNET', { seite: 'bankzeile' });
+    const soll = Number.isSafeInteger(ad.daten.betrag_cent) ? ad.daten.betrag_cent : (ad.daten.summe_netto_bericht_cent ?? 0);
+    return { antwort: antwort({ ok: true, auszahlung_ref: a.auszahlung_ref, status: ad.daten.status, differenz_cent: ad.daten.bank ? ad.daten.bank.betrag_cent - soll : 0 }, 200, c.cors) }; // Wiederholung derselben Zuordnung: idempotent
+  }
+  if (istObjekt(ad.daten.bank) && ad.daten.bank.fingerabdruck && ad.daten.bank.fingerabdruck !== a.bank.fingerabdruck) return fehl(c, 409, 'BANK_BEREITS_ZUGEORDNET', { seite: 'auszahlung' });
+  const soll = Number.isSafeInteger(ad.daten.betrag_cent) ? ad.daten.betrag_cent : null;
+  const referenz = soll !== null ? soll : (Number.isSafeInteger(ad.daten.summe_netto_bericht_cent) ? ad.daten.summe_netto_bericht_cent : 0);
+  const differenz = a.bank.betrag_cent - referenz;
+  const status = ad.daten.status === 'fremdwaehrung' ? 'fremdwaehrung' : (soll !== null && differenz === 0 && ad.daten.differenz_cent === 0 ? 'bank_zugeordnet' : 'differenz'); // gebucht wird dabei nichts (J2 6(d))
+  const neu = { ...ad.daten, bank: { datum: a.bank.datum, betrag_cent: a.bank.betrag_cent, fingerabdruck: a.bank.fingerabdruck }, zugeordnet_am: zeitstempel(zeit), zugeordnet_durch: a.zugeordnet_durch, status, aktualisiert_am: zeitstempel(zeit) };
+  const writes = [
+    schreibe.anlegen(sperrPfad, { auszahlung_ref: a.auszahlung_ref, zugeordnet_am: zeitstempel(zeit) }),
+    schreibe.setzen(apfad, neu, { updateTime: ad.updateTime }),
+    ...(await auditKette(uid, docs.get(kopfPfad(uid)), [{ aktion: 'bericht_auszahlung_bank', ziel: `plattformauszahlungen/${a.plattform}_${hash}`, details: { plattform: a.plattform, auszahlung_ref: a.auszahlung_ref, durch: a.zugeordnet_durch, status } }], zeit)).writes,
+  ];
+  return { writes, erfolg: () => antwort({ ok: true, auszahlung_ref: a.auszahlung_ref, status, differenz_cent: differenz }, 200, c.cors) };
+}
+
+// ── monat_vollstaendig (Vertrag 7.6) ─────────────────────────────────────────────────────────────────────────────────────────────────────
+const ersterTag = (monat) => `${monat}-01`;
+const naechsterMonat = (monat) => { const j = Number(monat.slice(0, 4)); const m = Number(monat.slice(5, 7)); return m === 12 ? `${j + 1}-01-01` : `${j}-${String(m + 1).padStart(2, '0')}-01`; };
+const letzterTag = (monat) => { const n = new Date(`${naechsterMonat(monat)}T12:00:00Z`); n.setUTCDate(0); return n.toISOString().slice(0, 10); };
+function nextDay(tag) { const d = new Date(`${tag}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); }
+export async function aktionMonatVollstaendig(c) {
+  const { fs, uid, body: a, zeit } = c;
+  const importe = a.import_ids.length ? await fs.batchGet(a.import_ids.map((id) => PF.protokoll(uid, id))) : new Map();
+  const protokolle = [];
+  for (const id of a.import_ids) { const d = importe.get(PF.protokoll(uid, id)); if (!d || !istObjekt(d.daten) || d.daten.plattform !== a.plattform) return fehl(c, 404, 'IMPORT_UNBEKANNT'); protokolle.push(d.daten); }
+  const punkte = [];
+  if (a.vollstaendig) {
+    // die Berichte müssen die Tage des Monats abdecken (Zeiträume der Importe, lückenlos)
+    const iv = protokolle.filter((p) => istObjekt(p.zeitraum)).map((p) => [p.zeitraum.von, p.zeitraum.bis]).sort();
+    let bis = null; const von = ersterTag(a.monat); const ende = letzterTag(a.monat);
+    for (const [v, b] of iv) { if (bis === null) { if (v <= von) bis = b; } else if (v <= nextDay(bis)) bis = b > bis ? b : bis; }
+    if (bis === null || bis < ende) punkte.push('ZEITRAUM_NICHT_ABGEDECKT');
+    // offene WIEDERGUTSCHRIFT (Index w) an einem Tag des Monats: Dokument-ID-Bereich der Tagesindizes (kein zusammengesetzter Index nötig)
+    const basis = `projects/kontolux-ai/databases/(default)/documents/users/${uid}/plattformtage/${a.plattform}_${a.konto_ref}_`;
+    const tage = await fs.runQuery(`users/${uid}`, { from: [{ collectionId: 'plattformtage' }], where: { compositeFilter: { op: 'AND', filters: [
+      { fieldFilter: { field: { fieldPath: '__name__' }, op: 'GREATER_THAN_OR_EQUAL', value: { referenceValue: `${basis}${ersterTag(a.monat)}` } } },
+      { fieldFilter: { field: { fieldPath: '__name__' }, op: 'LESS_THAN', value: { referenceValue: `${basis}${naechsterMonat(a.monat)}` } } }] } }, orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }], limit: 500 });
+    const offeneWg = tage.some((d) => istObjekt(d.daten) && istObjekt(d.daten.zeilen) && Object.values(d.daten.zeilen).some((v) => /:w$/.test(String(v))));
+    if (offeneWg && a.offene_punkte_bestaetigt !== true) punkte.unshift('WIEDERGUTSCHRIFT');
+  }
+  if (punkte.length) return fehl(c, 409, 'OFFENE_PUNKTE', { punkte });
+  const spfad = PF.status(uid, a.plattform);
+  const sd = await fs.get(spfad);
+  const bisher = sd && istObjekt(sd.daten) ? sd.daten : {};
+  const monate = { ...(istObjekt(bisher.monate) ? bisher.monate : {}), [a.monat]: { vollstaendig: a.vollstaendig, markiert_am: zeit, import_ids: [...a.import_ids] } };
+  const kopf = await fs.get(kopfPfad(uid));
+  const write = sd ? schreibe.aendern(spfad, { monate, aktualisiert_am: zeitstempel(zeit) }, ['monate', 'aktualisiert_am'], { updateTime: sd.updateTime })
+    : schreibe.setzen(spfad, { monate, konto_ref_liste: ['standard'], aktualisiert_am: zeitstempel(zeit) }, { exists: false });
+  const writes = [write, ...(await auditKette(uid, kopf, [{ aktion: 'bericht_monat', ziel: `plattformbericht_status/${a.plattform}`, details: { plattform: a.plattform, monat: a.monat, vollstaendig: a.vollstaendig, importe: a.import_ids.length, ...(a.offene_punkte_bestaetigt === true ? { offene_punkte_bestaetigt: true } : {}) } }], zeit)).writes];
+  return { writes, erfolg: () => antwort({ ok: true, monat: a.monat, vollstaendig: a.vollstaendig, markiert_am: zeit }, 200, c.cors) };
+}
+
+// ── einstellungen (Vertrag 6.3): folgt im nächsten Teilschritt ──────────────────────────────────────────────────────────────────────────
+export const aktionEinstellungen = async (c) => ({ antwort: fehlerAntwort(501, 'NICHT_GEBAUT', c.cors) });
