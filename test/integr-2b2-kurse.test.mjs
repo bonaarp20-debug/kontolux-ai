@@ -269,3 +269,11 @@ test('N1 EZB-Antwort ohne eine Währung der BMF-Liste: der ganze Monat wird nich
   const okt = v.fs.lies(ustKursPfad(2026)).monate['2026-10'];
   for (const w of Object.keys(okt.kurse)) assert.ok(okt.pruefung.ezb_werte[w] !== undefined, `${w} geprüft`);
 });
+
+test('N10 /ust-kurs: auch die dritte Schätzungsstufe (drei Monate zurück) findet ihren Kurs (Unteranfragen-Budget reicht für Config, Monat und drei Vormonate)', async () => {
+  const u = umgebung();
+  u.fs.setze('config/ust_kurse_2026', { jahr: 2026, lizenz: LIZENZ, quelle_text: QUELLE_TEXT, ausgesetzt: ['RUB'], monate: { '2026-07': { kurse: { USD: '1.1417' }, gz: null, datum_schreiben: null, url: 'u', version_param: '13', abruf: 'a', sha256: 's' } } });
+  const r = await regelUstKurs({ userId: 'nutzerUK0000000000000001', monat: '2026-10', waehrung: 'USD' }, {}, {}, u.deps);
+  assert.equal(r.status, 404);
+  assert.deepEqual((await r.json()).schaetzung, { monat: '2026-07', kurs: '1.1417', nur_schaetzung: true });
+});

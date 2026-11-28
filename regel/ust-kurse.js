@@ -289,7 +289,7 @@ export async function regelUstKurs(body, env, cors = {}, deps = {}) {
   const gp = grundpruefung(body, { anfrageIdPflicht: false });
   if (gp) return fehlerAntwort(gp === 'NICHT_ANGEMELDET' ? 401 : 400, gp, cors);
   try {
-    const fs = await schichtFuer({ ...deps, budget: 4 });
+    const fs = await schichtFuer({ ...deps, budget: 6 }); // AR N10: Config, Monat und bis zu drei Vormonate der Schätzung (5), eine Reserve
     const cfg = await fs.get(CONFIG_PFAD);
     if (!featureAktiv(configBereinigen(cfg ? cfg.daten : null), FEATURE)) return featureAusAntwort(cors);
     const fehler = eingabeFehler(body);
