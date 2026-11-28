@@ -208,7 +208,7 @@ test('R-M1: drei Teilerstattungen zu je 40 € und danach order.installment.refu
   zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
   await sende(zahlung({ event: 'chargeback.successful', order_id: 'RM1c', revenue: '50.00', id: 'cb1', success_date: '2026-07-01T10:00Z' }));
   await sende(zahlung({ event: 'order.installment.chargebacked', order_id: 'RM1c', revenue: '120.00', success_date: '2026-07-05T10:00Z' }));
-  assert.equal(summe(abfluesse()), 50);
+  assert.equal(summe(abfluesse()), 120, 'Sammelereignis bucht nur den Rest (50 + 70)');
 });
 
 test('R-M2: chargeback.canceled (Verkäufer gewinnt) bucht die Rückbuchung gegen (Einnahme mit Hinweis), einmal; Wiederholung bleibt Duplikat', async () => {
@@ -248,4 +248,46 @@ test('R-N2: zwei Teilerstattungen derselben Zahlung ohne eigene ID (nur refunded
   await sende(zahlung({ event: 'refund.successful', order_id: 'TR-1', refunded_transfer_id: 'T9', revenue: '20.00', success_date: '2026-08-01T10:00Z' }));
   await sende(zahlung({ event: 'refund.successful', order_id: 'TR-1', refunded_transfer_id: 'T9', revenue: '30.00', success_date: '2026-08-05T10:00Z' }));
   assert.equal(abfluesse().length, 2);
+});
+
+// ── Dritte Korrekturrunde: U-M1, U-M2, U-N4 ───────────────────────────────────────────────────────────────
+test('U-M1: Kommt das Sammelereignis (order.*.refunded) zuerst und danach Einzelerstattungen, ergeben sie zusammen 120 € (nicht 240 €); ebenso Rückbuchungen', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'order.installment.refunded', order_id: 'UM1', revenue: '120.00', success_date: '2026-07-10T10:00Z' }));
+  for (const [id, tag] of [['a', '01'], ['b', '02'], ['c', '03']]) await sende(zahlung({ event: 'refund.successful', order_id: 'UM1', revenue: '40.00', id, success_date: `2026-07-${tag}T10:00Z` }));
+  assert.equal(summe(abfluesse()), 120);
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'order.installment.chargebacked', order_id: 'UM1c', revenue: '120.00', success_date: '2026-07-10T10:00Z' }));
+  await sende(zahlung({ event: 'chargeback.successful', order_id: 'UM1c', revenue: '120.00', id: 'c1', success_date: '2026-07-09T10:00Z' }));
+  assert.equal(summe(abfluesse()), 120);
+});
+
+test('U-M1: Teilerstattung zuerst, dann das Sammelereignis bucht nur den Rest (40 + 80 = 120); Wiederholung des Sammelereignisses und weitere Einzelerstattungen ändern nichts; eine Resterstattung, die nur als Sammelereignis kommt, geht nicht verloren (U-N3)', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'refund.successful', order_id: 'UM1b', revenue: '40.00', id: 'a', success_date: '2026-07-01T10:00Z' }));
+  await sende(zahlung({ event: 'order.installment.refunded', order_id: 'UM1b', revenue: '120.00', success_date: '2026-07-10T10:00Z' }));
+  assert.equal(summe(abfluesse()), 120);
+  const rest = abfluesse().find((b) => w(b, 'betrag') === 80);
+  assert.ok(rest, 'Rest 80 € gebucht');
+  assert.match(w(rest, 'buchungstext'), /Rest der Gesamterstattung/);
+  await sende(zahlung({ event: 'order.installment.refunded', order_id: 'UM1b', revenue: '120.00', success_date: '2026-07-10T10:00Z' })); // Wiederholung
+  await sende(zahlung({ event: 'refund.successful', order_id: 'UM1b', revenue: '80.00', id: 'z', success_date: '2026-07-11T10:00Z' })); // darüber hinaus
+  assert.equal(summe(abfluesse()), 120);
+});
+
+test('U-M2: chargeback.canceled bucht nur gegen, wenn zuvor eine Rückbuchung zur Bestellung gebucht wurde; sonst nur bestätigen', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'payment.successful', order_id: 'UM2', id: 'z1', success_date: '2026-06-01T10:00Z' }));
+  const r = await sende(zahlung({ event: 'chargeback.canceled', order_id: 'UM2', id: 'c1', success_date: '2026-07-05T10:00Z' }));
+  assert.equal(r.status, 200);
+  assert.equal(belege('ablefy_webhook').length, 1, 'keine zweite Einnahme');
+  assert.equal(abfluesse().length, 0);
+});
+
+test('U-N4: chargeback.canceled löscht den Zustand "nur Bestellereignisse" nicht', async () => {
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  await sende(zahlung({ event: 'order.installment.paid', order_id: 'UN4', revenue: '120.00', success_date: '2026-08-01T10:00Z' }));
+  await sende(zahlung({ event: 'chargeback.successful', order_id: 'UN4', id: 'c', revenue: '120.00', success_date: '2026-08-02T10:00Z' }));
+  await sende(zahlung({ event: 'chargeback.canceled', order_id: 'UN4', id: 'c', revenue: '120.00', success_date: '2026-08-03T10:00Z' }));
+  assert.equal((await settings({ action: 'get', plattform: 'ablefy' })).body.nurBestellereignisse, true);
 });

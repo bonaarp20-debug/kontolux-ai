@@ -39,7 +39,7 @@ import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattun
 import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
 import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
-import { kodiereWert as kodiereFirestoreWert, erzeugeSchicht as featuresSchicht } from './regel/firestore.js';
+import { kodiereWert as kodiereFirestoreWert, erzeugeSchicht as featuresSchicht, schreibe, zeitstempel } from './regel/firestore.js';
 import { SIGFEHLER_HEADER, konfigAusEnv as integrationKonfigAusEnv, zaehleSignaturfehler, zaehleBeleg, leseBelegZaehler, werteAusFields as ueberwachungWerteAusFields, ueberwachungZustand } from './regel/integr-fundament.js'; // Integrationen Stufe 2a
 import { REGEL_SAMMLUNGEN, REGEL_UNTERSAMMLUNGEN, untersammlungenLoeschen, untersammlungenExport, untersammlungLesen, profilRestLoeschen } from './regel/archiv.js';
 // KX-N7: Speicherdauer-Löschläufe (regel/loeschlaeufe*.js), alle hinter Schaltern LOESCHLAUF_* (Standard aus)
@@ -10803,6 +10803,26 @@ async function ablefyBestellungMitEinzelereignissenMerken(userId, orderId, art, 
   if (!res.ok && res.status !== 409 && res.status !== 412) throw new Error(`Ablefy-Bestellmarker fehlgeschlagen (${res.status})`);
 }
 
+// Summen je Bestellung und Art (erstattung, rueckbuchung) in Cent (dritte Korrekturrunde, U-M1): Das Sammelereignis (order.*.refunded bzw. .chargebacked) nennt die
+// Gesamtsumme der Bestellung, die Einzelereignisse (refund.successful, chargeback.successful) die Teilbeträge. Gebucht wird nie mehr als die Gesamtsumme: das
+// Sammelereignis bucht nur den Rest (Gesamtsumme minus bisher gebucht), Einzelereignisse nach einem Sammelereignis nur noch einen vorhandenen Rest, und das in
+// jeder Reihenfolge. Marker: webhook_processed/ablefy_summe_<hash> mit cent (atomar per increment) und gesamt_cent. Lesefehler wirft (der Handler antwortet 503).
+async function ablefySummePfad(userId, orderId, art) {
+  return `users/${userId}/webhook_processed/ablefy_summe_${(await sha256Hex(`${userId}|${orderId}|${art}`)).slice(0, 32)}`;
+}
+async function ablefySummeLesen(fs, userId, orderId, art) {
+  const d = await fs.get(await ablefySummePfad(userId, orderId, art));
+  const daten = (d && d.daten) || {};
+  return { cent: Number.isSafeInteger(daten.cent) ? daten.cent : 0, gesamt: Number.isSafeInteger(daten.gesamt_cent) ? daten.gesamt_cent : 0 };
+}
+// Erhöht (oder bei negativem Wert verringert) die gebuchte Summe atomar; mit gesamtCent wird die Gesamtsumme der Bestellung gemerkt. Fehler werden nur protokolliert
+// (die Buchung ist schon geschrieben).
+async function ablefySummeBuchen(fs, userId, orderId, art, cent, gesamtCent = 0) {
+  try {
+    await fs.commit([schreibe.erhoehen(await ablefySummePfad(userId, orderId, art), { gesamt_cent: gesamtCent || 0, aktualisiert_am: zeitstempel(new Date().toISOString()) }, gesamtCent ? ['gesamt_cent', 'aktualisiert_am'] : ['aktualisiert_am'], { cent })]);
+  } catch (e) { console.warn('Ablefy-Summe nicht gespeichert:', String(e && e.message).slice(0, 80)); }
+}
+
 /**
  * Wandelt ein Ablefy-Payload (bereits als Einnahme oder Rückerstattung klassifiziert) in ein
  * Beleg-Objekt für writeBelegAsAdmin() um — reine Funktion, einzeln testbar, analog zu
@@ -11034,19 +11054,45 @@ async function handleAblefyWebhook(request, url, env, cors) {
     const familie = eventType.startsWith('order.') ? 'bestellung' : 'zahlung';
     // Schlüssel der Zahlung über beide Familien: Zahlungstag und Betrag (die Zahlungs-ID gibt es nur im Zahlungsereignis, nicht im Bestellereignis)
     const zahlungsSchluessel = `${belegData.bezahlt_am}|${Math.round(belegData.betrag * 100)}`;
-    let geltendeFamilie, sammelArt = null, artMarker = 'einnahme';
+    let geltendeFamilie, sammelArt = null, artMarker = 'einnahme', summenArt = null, summenSchicht = null, summenDelta = 0, summenGesamt = 0;
     try {
       // Sammelereignis der Bestellung ("alle Raten bezahlt", "vollständig erstattet", "vollständig zurückgebucht"): wurden die Einzelereignisse dieser Art
       // zur Bestellung schon gebucht, gibt es nichts zu buchen (sonst wäre z. B. 3 × 40 € Erstattung plus 120 € Bestellereignis = 240 € statt 120 €)
       sammelArt = ablefyBestellSammelArt(eventType);
-      if (sammelArt && await ablefyBestellungMitEinzelereignissen(userId, orderId, sammelArt, adminToken)) {
-        return new Response(JSON.stringify({ received: true, ignored: 'einzelereignisse_schon_gebucht' }), {
-          status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'duplikat' }
-        });
-      }
       artMarker = istAufhebung ? 'rueckbuchung_aufgehoben' : (istRueckbuchung ? 'rueckbuchung' : (istRueckerstattung ? 'erstattung' : 'einnahme'));
+      const ignoriert = (grund) => new Response(JSON.stringify({ received: true, ignored: grund }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'duplikat' } });
+      if (sammelArt === 'einnahme') {
+        // "Alle Raten bezahlt": schon über payment.successful gebucht, dann nichts zu buchen
+        if (await ablefyBestellungMitEinzelereignissen(userId, orderId, 'einnahme', adminToken)) return ignoriert('einzelereignisse_schon_gebucht');
+      } else if (istRueckerstattung || istAufhebung) {
+        // Erstattungen und Rückbuchungen: Summen je Bestellung (U-M1, U-M2), in jeder Reihenfolge nie mehr als die Gesamtsumme
+        summenArt = istAufhebung ? 'rueckbuchung' : artMarker;
+        summenSchicht = featuresSchicht({ token: adminToken, fetchFn: (...a) => fetch(...a), budget: 3 });
+        const stand = await ablefySummeLesen(summenSchicht, userId, orderId, summenArt);
+        const cent = Math.round(belegData.betrag * 100);
+        if (istAufhebung) {
+          // Gegenbuchung nur, wenn zuvor eine Rückbuchung zur Bestellung gebucht wurde (und höchstens in deren Höhe)
+          if (stand.cent <= 0) return ignoriert('rueckbuchung_nicht_gebucht');
+          if (cent > stand.cent) { belegData.betrag = stand.cent / 100; belegData.buchungstext = `${belegData.buchungstext} · Auf die gebuchte Rückbuchung (${(stand.cent / 100).toFixed(2).replace('.', ',')} €) begrenzt.`; }
+          summenDelta = -Math.round(belegData.betrag * 100);
+        } else if (sammelArt) {
+          // Sammelereignis: Gesamtsumme der Bestellung, gebucht wird nur der Rest
+          const rest = cent - stand.cent;
+          if (rest <= 0) return ignoriert('einzelereignisse_schon_gebucht');
+          if (stand.cent > 0) { belegData.betrag = rest / 100; belegData.buchungstext = `${belegData.buchungstext} · Rest der Gesamterstattung (${(cent / 100).toFixed(2).replace('.', ',')} € laut Bestellereignis, ${(stand.cent / 100).toFixed(2).replace('.', ',')} € einzeln schon gebucht).`; }
+          summenDelta = rest; summenGesamt = cent;
+        } else {
+          // Einzelereignis: ist die Gesamtsumme bekannt (Sammelereignis schon da), höchstens der Rest
+          if (stand.gesamt > 0) {
+            const rest = stand.gesamt - stand.cent;
+            if (rest <= 0) return ignoriert('ueber_gesamterstattung');
+            if (cent > rest) { belegData.betrag = rest / 100; belegData.buchungstext = `${belegData.buchungstext} · Auf den Rest der Gesamterstattung gekürzt (${(rest / 100).toFixed(2).replace('.', ',')} €).`; }
+          }
+          summenDelta = Math.round(belegData.betrag * 100);
+        }
+      }
       geltendeFamilie = await ablefyFamilieBeanspruchen(userId, orderId, artMarker, familie, zahlungsSchluessel, adminToken);
-      if (geltendeFamilie === 'zahlung' && familie === 'zahlung' && !istAufhebung) await ablefyBestellungMitEinzelereignissenMerken(userId, orderId, artMarker, adminToken);
+      if (geltendeFamilie === 'zahlung' && familie === 'zahlung' && artMarker === 'einnahme') await ablefyBestellungMitEinzelereignissenMerken(userId, orderId, 'einnahme', adminToken);
     } catch (e) {
       // Marker nicht lesbar oder nicht schreibbar: weder doppelt buchen noch verwerfen, Ablefy soll wiederholen
       console.error('Ablefy-Webhook: Zahlungsmarker nicht verfügbar, Wiederholung angefordert:', e.message, 'userId=', kurz(userId));
@@ -11114,9 +11160,10 @@ async function handleAblefyWebhook(request, url, env, cors) {
     // bei den anderen Plattformen (siehe handleStripeWebhook für die ausführliche Begründung).
     await markAsProcessed(userId, eventKey, adminToken);
     await incrementWebhookBelegCount(userId, env);
+    if (summenArt && summenDelta && !result.duplicate) await ablefySummeBuchen(summenSchicht, userId, orderId, summenArt, summenDelta, summenGesamt);
     // Zustand für die Karte (R-M3): setzen bei Abschlussereignis ohne Einzelzahlungen, löschen sobald eine Zahlung über payment.successful kommt (Schreiben nur bei Änderung)
     const zustandGesetzt = !!firestoreValue(configFields.ablefy_nur_bestellung);
-    if (nurBestellung !== zustandGesetzt && (nurBestellung || (familie === 'zahlung' && !istRueckerstattung))) {
+    if (nurBestellung !== zustandGesetzt && (nurBestellung || eventType === 'payment.successful')) { // nur eine echte Zahlung über payment.successful hebt den Zustand auf (U-N4)
       try {
         await fetch(`https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/users/${userId}/webhook_secrets/ablefy?updateMask.fieldPaths=ablefy_nur_bestellung&currentDocument.exists=true`, {
           method: 'PATCH', headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
