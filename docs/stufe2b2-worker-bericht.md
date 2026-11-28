@@ -257,3 +257,16 @@ Grundlage: `docs/integrationen-analyse/AV-gegenlesung-worker-at-korrektur.md` (O
 
 Siehe Abschlussbericht des Auftrags.
 
+## 11. Korrektur nach Gegenlesung AY (28.11.2026)
+
+Grundlage: `docs/integrationen-analyse/AY-gegenlesung-b13-und-av.md`, Abschnitt 4 (A-1 bis A-4). Betrifft nur `erstattung_korrektur` an und `fremdwaehrung` an; mit den Schaltern aus bleibt alles byte-gleich zu `bee6c57` (Golden-Tests `integr-2b2-rueckfall*` grün).
+
+**A-1 / AV-M2 Altfälle ohne `plattform_ref`.** `einstufungDuplikat` (`regel/erstattung-korrektur.js`) stuft ein: `sicher` (Stripe, Mollie, PayPal, Shopify: gleiche Referenz und Art), `gleiche_ref` (strenge Plattformen: gleiche Referenz, Art, Betrag und Zahltag), `ohne_ref` (eine der beiden Seiten ohne Referenz, gleiche Art, gleicher Betrag, gleicher Tag; nur gegen frühere Erstattungen desselben Originals). Die Aktion `erstattung_zuordnen` antwortet bei `gleiche_ref` und `ohne_ref` mit **409 `MOEGLICHES_DUPLIKAT`** (Feld `grund: moegliches_duplikat`) und ordnet nur mit **`duplikat_bestaetigt: true`** zu (nur Boolean, sonst 400 `DUPLIKAT_BESTAETIGUNG_UNGUELTIG`). `sicher` bleibt eine harte Ablehnung (`DUPLIKAT_ERSTATTUNG`), auch mit Bestätigung. Webhook und Nachbau (`duplikatModus: 'hart'`) ändern sich nicht: `ohne_ref` wird dort ignoriert, `gleiche_ref` bleibt wie bisher Duplikat (ohne_bezug, `duplikat_erstattung`); der Nutzer löst es dann über die Zuordnung mit Bestätigung. Test mit realistischem Altfall (zwei Belege ohne Referenz, gleicher Betrag, gleicher Tag): zweiter 409, nicht 200.
+
+**A-2 Digistore24/CopeCart.** Zwei echte Teilerstattungen gleicher Höhe am selben Tag zur selben `transaction_id`: nicht mehr hart abgelehnt, sondern Rückfrage; mit `duplikat_bestaetigt` zuordenbar (auch Rückbuchungen). **PayPal und Shopify** sind jetzt in `REF_JE_ERSTATTUNG`: Begründung: ihre Webhooks schreiben als `plattform_ref` die ID der einzelnen Erstattung (PayPal `resource.id` des Refunds, Shopify `refund_<id>`), nicht die der Zahlung. Gleiche Referenz und Art heißt dort dieselbe Erstattung, auch bei abweichendem Tag oder Betrag. SumUp und Ablefy bleiben streng.
+
+**A-3 überlebende Mutanten.** Tests für die Unterscheidung nach Art (Rückbuchung gegen Erstattung mit gleicher Referenz), den Filter über `gutschrift_erteilt` ohne `ursprung_id` und "Seite voll gilt als ja" (`kursHatVorlaeufige`). Alle drei Mutanten fallen jetzt durch.
+
+**A-4.** `kursHatVorlaeufige` sieht auch Erstattungen mit `erstattung_grund = 'kurs_offen'` (zweite Abfrage, nur wenn die erste nichts Brauchbares fand; Budget 2 genügt). Folge: ein aus-Konto ohne vorläufige Belege kostet bei der Löschprüfung jetzt zwei statt einer Unteranfrage (Test angepasst: 10*2 + 10*2 + 5).
+
+**Aufträge an die App.** (1) Auf `MOEGLICHES_DUPLIKAT` einen Bestätigungsdialog zeigen ("Eine Erstattung mit gleichem Betrag am selben Tag ist diesem Verkauf schon zugeordnet. Ist das eine zweite, eigene Erstattung?") und bei Ja denselben Aufruf mit `duplikat_bestaetigt: true` wiederholen (neue `anfrage_id`). (2) `DUPLIKAT_ERSTATTUNG` bleibt eine Ablehnung ohne Ausweg. (3) Vor `ALTFAELLE_ZUORDENBAR = true` zusätzlich AV-M4 und die Opus-Gegenlesung des App-Teils.

@@ -62,7 +62,7 @@ Commit 1 (`d76666d`) enthält nur die Tests; beide Dateien liefen rot (Modul feh
 
 ## Offene Fragen und Hinweise
 
-1. **Index (App):** Die Sammlungsgruppen-Abfrage auf `plattformbericht_status.erinnerung_mail` braucht das Feld-Override auf Sammlungsgruppenebene (T 3.16, Muster `A:firestore.indexes.json:38-48`). Ohne den Index schlägt die Abfrage fehl; der Lauf zählt das als Fehler, sendet nichts (fail-closed). Der Index gehört nicht zu diesem Auftrag und ist vor dem Einschalten anzulegen (Sperrfenster Regel- und Index-Deploys 20.12.2026 bis 12.01.2027 beachten).
+1. **Index (App):** Die Sammlungsgruppen-Abfrage auf `plattformbericht_status.erinnerung_mail` braucht das Feld-Override auf Sammlungsgruppenebene (T 3.16, Muster `A:firestore.indexes.json:38-48`). Ohne den Index schlägt die Abfrage fehl; der Lauf zählt das als Fehler, sendet nichts (fail-closed). Der Index gehört nicht zu diesem Auftrag und ist vor dem Einschalten anzulegen (Sperrfenster Regel- und Index-Deploys 20.12.2026 bis 12.01.2027 beachten). BERICHTIGT (AY B-N8, siehe Abschnitt "Korrektur nach Gegenlesung AY"): Das Feld-Override existiert schon im App-Zweig (Commit `cbb1ded`, `firestore.indexes.json`); offen ist nur der Deploy.
 2. **Schalter-Namen:** `bericht_erinnerung` und `bericht_import` stehen noch nicht in den Worker-Listen (Schritt S13: `FEATURES_KASSE`-Erweiterung, `features_konten`, Paritätstest). Das Modul braucht das nicht (fehlender Name = aus); für Pilotkonten über `features_konten` ist S13 nötig. `configFuerKonto` ist bereits eingebunden, die Pilotliste wirkt also, sobald S13 die Namen aufnimmt.
 3. **Fassungskennung (Anwalt, AN M-2):** Das Modul akzeptiert jede Fassung nach dem Muster, hat also keine Positivliste. M-2 empfiehlt je Weg eine eigene Kennung (`bericht-erinnerung-popup-v1`, `bericht-erinnerung-schalter-v1`) oder denselben Wortlaut in beiden Wegen. Das entscheidet B12/B14 und der Anwalt; eine Liste erlaubter Fassungen lässt sich in `einwilligungVollstaendig` ergänzen.
 4. **Impressum-Fußzeile (AN M-2, § 7 Abs. 2 Nr. 3 UWG):** Die Mail nennt Absender und Adressen, trägt aber keinen Impressum-Link, weil im Worker keine Impressum-URL belegt ist. Vor dem Einschalten Link oder Pflichtangaben vom Anwalt festlegen lassen. Texte sind Entwürfe nach AM 11.2 ("ENTWURF, Anwalt prüfen"); der Satz zur Werbung (M-2) gehört in die Datenschutzerklärung, nicht in die Mail.
@@ -80,3 +80,22 @@ Commit 1 (`d76666d`) enthält nur die Tests; beide Dateien liefen rot (Modul feh
 - **Anzeige:** Der Schalter zeigt den Zustand aus `status.erinnerung_mail` (nach Abmeldung über den Link steht dort `false`; die App muss beim Öffnen neu lesen, nicht aus einem Zwischenspeicher).
 - **Text:** Einwilligungstext 11.2 und Fassung stimmen überein: gespeichert wird die Fassung des Textes, den der Nutzer am jeweiligen Weg sah (AN M-2); Link zur Datenschutzerklärung beim Pop-up.
 - **Schalter an der Funktion:** Solange `bericht_erinnerung` oder `bericht_import` in `config/features` fehlt oder aus ist, kommt keine Mail, auch bei gesetzter Einwilligung. Die Einwilligung bleibt gespeichert.
+
+## Korrektur nach Gegenlesung AY (28.11.2026)
+
+Grundlage: `docs/integrationen-analyse/AY-gegenlesung-b13-und-av.md`. Stand vorher `d9f3dd6`. Nicht in diesem Auftrag: die kontoweite Einwilligung (B-M2) und die Aktion `einstellungen` (B-M1, B9, nach Vertrag v4).
+
+| Befund | Behebung | Test |
+|---|---|---|
+| B-M3 Impressum | Konstante `ANBIETER` (`name`, `anschrift`, `impressum`) in `regel/plattformbericht-erinnerung.js`; die Mail trägt "Anbieter: Name, Anschrift. Impressum: https://kontolux-ai.de/impressum". Name und Anschrift sind ausdrücklich als `PLATZHALTER ... (vom Anwalt festzulegen)` markiert und vor dem Einschalten zu ersetzen. Kein technischer Sperrschalter (die Worker-Tests laufen mit der Konstante): Pflichtpunkt der Einschalt-Checkliste. | `integr-s3-erinnerung-ay` |
+| B-M4 bestätigte Adresse | `adresseFuerErinnerung(user, { nurBestaetigt })`: `emailVerified === true` oder Google-Anbieter mit gleicher Adresse (Regel wie `verifyFirebaseToken`); sonst `{ grund: 'unbestaetigt' }`: keine Mail, kein Merker, Zähler `unbestaetigt` im Ergebnis und im Log (ohne Adresse). Nur die Erinnerungsmail nutzt `nurBestaetigt: true`; die Fristen-Erinnerung bleibt unverändert. | Einheit, Lauf und echter Worker-Cron |
+| B-N1 | Text: "ist der Bericht für X in Kontolux noch nicht vollständig". | ja |
+| B-N3 | Wirft der Versand (mehrdeutig), bleibt der Merker stehen (Zähler `unklar`, zählt als Fehler). Nur ein sicherer Fehlschlag (`false`) oder 429 nimmt den Merker zurück. | ja |
+| B-N4 | `sendEmailStatus` liefert den Status; 429 wird als `'rate'` gemeldet: Merker zurück, Lauf endet mit `abbruch: 'rate'`, kein Fehlerzähler. `sendEmail` unverändert (ruft `sendEmailStatus`). | Lauf und Worker-Cron |
+| B-N5 | Antwort auf ungültigen oder abgelaufenen Link nennt Einstellungen → Benachrichtigungen und info@kontolux-ai.de. | ja |
+| B-N8 | Dieser Bericht: Index existiert im App-Zweig (`cbb1ded`), Deploy steht aus (Sperrfenster beachten). | - |
+| B-N9 | Mutanten getötet: `=== true` statt `!!` (Lauf und Abmeldung), `TOKEN_GUELTIG_TAGE` (genau 400 Tage). Eigene Gegenprobe: alle vier Mutanten (`!!` in Einwilligung, `!!` in Abmeldung, 4000 Tage, Adresse ohne Prüfung) lassen Tests scheitern. | ja |
+
+Geändert in bestehenden Tests: Der Worker-Cron-Test liefert `emailVerified: true`; "Versand wirft" erwartet jetzt, dass der Merker bleibt; der Test-Helfer übergibt einen erfundenen Anbieter.
+
+Bewusst nicht: B-N2 (Plattform nach Monatsende verbunden), B-N6 (Runbook), B-N7 (Seiten der Abfrage), B-N10 (Archiv/Löschen, B9), B-N11 (Logzeile in `sendEmail`, vorbestehend), B-N12 (DKIM-Testmail) und alle Punkte von B-M1 und B-M2.
