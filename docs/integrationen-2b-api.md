@@ -13,7 +13,7 @@ Für die App (`regel/loader.js`):
 - Beide Namen in `FEATURES` aufnehmen (`bereitschaft: true` für `erstattung_korrektur`, `false` genügt für `fremdwaehrung_sperre`) und in `STANDARD_AUS` setzen. In der App gilt ein fehlender Name sonst als an, im Worker als aus. Das Drehbuch setzt beide Namen vor dem App-Deploy ausdrücklich auf `aus`.
 - `erstattung_korrektur` in die AGB-Bindung der App aufnehmen (Mindestfassung wie Release B). Der Worker führt den Namen nicht in `FEATURES_AGB_RELEASE_B` (`regel/gemeinsam.js`), damit der Paritätstest dieser Liste gegen den Lader nicht bricht. Der Worker hat dafür `FEATURES_AGB_ERSTATTUNG`. Soll die App-Liste und die Worker-Liste gleich bleiben, den Namen dort in beide Listen setzen und den Paritätstest anpassen.
 - Funktionsanzahl: App-Lader 27 plus 2 = 29, Grenze im Dokument `config/features` 40.
-- **Reihenfolge:** Worker-Deploy (Schalter aus), App-Deploy (kennt die Codes), erst dann Schalter an.
+- **Reihenfolge (Entscheidung nach der Gegenlesung, vierte Korrekturrunde):** Worker deployen (Schalter aus), App deployen (kennt die Codes), Kern-Release 2b-II (Restbetragsregel, K9), **erst dann** `erstattung_korrektur` an. Bis dahin bleibt der Schalter aus: Teilerstattungen, die zusammen die volle Summe ergeben (50 + 50 auf 100 €), bleiben sonst als `kern_summe` ohne Klärungsweg. `fremdwaehrung_sperre` hängt davon nicht ab.
 
 ## 2. Neue Felder an Belegen (oberste Ebene des Dokuments)
 
@@ -134,3 +134,12 @@ App-Hinweise: Kandidatenliste wie in 2.2. Nach 200 den Beleg neu lesen. Bei `ZUO
 - **Rückbuchungen:** Der Buchungstext trägt zusätzlich "Streit offen: bitte nach Abschluss prüfen." (nur mit Schalter). Die App kann `korrektur_art 'rueckbuchung'` für einen eigenen Hinweis nutzen.
 - **Festgeschriebener Zeitraum:** Markierung `ohne_bezug` mit Grund `zeitraum_festgeschrieben` statt Buchung (kein Feld `nach_festschreibung` mehr).
 - **DATEV (Notaus):** Vom Webhook-Weg geschriebene Korrekturbelege werden auch bei ausgeschaltetem Schalter über B-1 gebucht (kein geratener Satz). Alle anderen Belege verhalten sich bei Schalter aus wie bisher.
+
+## 8. App-Textvorschlag für `erstattung_grund 'kern_summe'` (nur Text, für spätere Nutzung)
+
+> **Erstattung noch nicht zugeordnet.** Mit den schon verbuchten Teil-Erstattungen erreicht diese Erstattung rechnerisch genau oder knapp das ursprüngliche Entgelt. Wegen der Rundung auf Cent kann Kontolux sie derzeit nicht automatisch als Korrektur der Umsatzsteuer verbuchen. Sie bleibt als Betrag erfasst, zählt aber noch nicht in Voranmeldung und Gewinnermittlung. Das ist ein Zwischenstand: Mit einer späteren Version wird sie automatisch zugeordnet. Bis dahin kannst du die Umsatzsteuer-Minderung bei Bedarf mit deinem Steuerberater klären.
+
+## 9. Nachträge vierte Korrekturrunde
+
+- `erstattung_zuordnen` nimmt das vom Router gesetzte Feld `token` an (wie `klaerung_beleg`); ein Steuerteil UNBEKANNT an der Erstattung (Umstellung, Kern-Modus an) zählt nicht als Zuordnung und wird ersetzt. `BEREITS_ZUGEORDNET` gilt nur bei `erstattung_status 'zugeordnet'` oder einem echten Korrekturbeleg. Erstattungen, die nur über den Text als Erstattung erkannt sind (Altfälle ohne Feld `erstattung: true`), nimmt die Aktion nicht an (`KEINE_ERSTATTUNG`): das ist S6.
+- Ablefy: Bei gleichzeitigen Ereignissen derselben Bestellung kann der Webhook 503 antworten; Ablefy wiederholt dann die Zustellung.

@@ -30,6 +30,11 @@ export const api = {
   mollieEmbedded: new Map(), // Stufe 2b-I: Zahlungs-ID -> { refunds: [...], chargebacks: [...] }
 };
 
+// Stufe 2b-I (vierte Korrekturrunde): updateTime je Dokument (Zähler), damit Vorbedingungen auf updateTime prüfbar sind
+const versionen = new Map();
+const ut = (pfad) => `2026-11-28T10:00:${String(versionen.get(pfad) || 0).padStart(2, '0')}.000000Z`;
+const bump = (pfad) => versionen.set(pfad, (versionen.get(pfad) || 0) + 1);
+
 const holeKind = (pfad) => [...docs.keys()].filter((k) => k.startsWith(pfad + '/') && k.split('/').length === pfad.split('/').length + 1);
 
 globalThis.fetch = async (input, init = {}) => {
@@ -84,6 +89,7 @@ globalThis.fetch = async (input, init = {}) => {
     for (const x of wr) {
       if (!x.update) continue;
       const pfad = x.update.name.slice('projects/kontolux-ai/databases/(default)/documents/'.length);
+      if (x.currentDocument?.updateTime && (!docs.has(pfad) || ut(pfad) !== x.currentDocument.updateTime)) { docs.clear(); for (const [k, v] of vorher) docs.set(k, v); return json(409, { error: { status: 'FAILED_PRECONDITION' } }); }
       if (x.currentDocument?.exists === true && !docs.has(pfad)) { docs.clear(); for (const [k, v] of vorher) docs.set(k, v); return json(404, { error: { status: 'NOT_FOUND' } }); }
       if (x.currentDocument?.exists === false && docs.has(pfad)) { docs.clear(); for (const [k, v] of vorher) docs.set(k, v); return json(409, { error: { status: 'ALREADY_EXISTS' } }); }
       const neu = { ...(docs.get(pfad) || {}) };
@@ -91,9 +97,13 @@ globalThis.fetch = async (input, init = {}) => {
       for (const [k, v] of Object.entries(x.update.fields || {})) if (!maske || maske.includes(k)) neu[k] = v;
       for (const k of maske || []) if (!(k in (x.update.fields || {})) && !(x.updateTransforms || []).some((t) => t.fieldPath === k)) delete neu[k]; // Maskenfeld ohne Wert löscht das Feld (wie Firestore)
       for (const t of x.updateTransforms || []) if (t.increment) neu[t.fieldPath] = { integerValue: String((Number(neu[t.fieldPath]?.integerValue || 0)) + Number(t.increment.integerValue ?? t.increment.doubleValue)) };
-      docs.set(pfad, neu);
+      docs.set(pfad, neu); bump(pfad);
     }
     return json(200, { commitTime: new Date().toISOString(), writeResults: wr.map(() => ({})) });
+  }
+  if (url === FS + ':batchGet') {
+    const liste = JSON.parse(init.body || '{}').documents || [];
+    return json(200, liste.map((n) => { const pfad = n.slice('projects/kontolux-ai/databases/(default)/documents/'.length); return docs.has(pfad) ? { found: { name: n, fields: docs.get(pfad), updateTime: ut(pfad) }, readTime: new Date().toISOString() } : { missing: n, readTime: new Date().toISOString() }; }));
   }
   if (url === FS + ':runQuery') {
     // Sammlungsgruppen-Abfrage webhook_secrets (SumUp-Abgleich): nach Namen sortiert, startAt/limit, nur Namen
@@ -131,7 +141,7 @@ globalThis.fetch = async (input, init = {}) => {
     const qs = new URLSearchParams(query);
     if (method === 'GET') {
       if (pfad.split('/').length % 2 === 1) return json(200, { documents: holeKind(pfad).map((k) => ({ name: `projects/kontolux-ai/databases/(default)/documents/${k}`, fields: docs.get(k) })) });
-      return docs.has(pfad) ? json(200, { name: pfad, fields: docs.get(pfad) }) : json(404, { error: 'not found' });
+      return docs.has(pfad) ? json(200, { name: pfad, fields: docs.get(pfad), updateTime: ut(pfad) }) : json(404, { error: 'not found' });
     }
     if (method === 'DELETE') { docs.delete(pfad); return json(200, {}); }
     if (method === 'PATCH') {
@@ -143,7 +153,7 @@ globalThis.fetch = async (input, init = {}) => {
       const neu = mask.length ? { ...(docs.get(pfad) || {}) } : {};
       for (const [k, v] of Object.entries(body.fields || {})) if (!mask.length || mask.includes(k)) neu[k] = v;
       for (const k of mask) if (!(k in (body.fields || {}))) delete neu[k]; // Maskenfeld ohne Wert löscht das Feld (wie Firestore)
-      docs.set(pfad, neu);
+      docs.set(pfad, neu); bump(pfad);
       return json(200, { name: pfad, fields: neu });
     }
   }
@@ -208,7 +218,7 @@ export async function settings(body) {
 }
 export const belege = (quelle) => [...docs.entries()].filter(([p, f]) => p.startsWith(`users/${USER}/dokumente/`) && f.quelle?.stringValue === quelle).map(([, f]) => f);
 export const empfang = (plattform) => w(docs.get(`users/${USER}/webhook_secrets/${plattform}`), 'letzter_empfang_art');
-export const zuruecksetzen = () => { docs.clear(); kvMap.clear(); api.paypalGesehen.length = 0; api.runQueryAnzahl = 0; api.mollie.clear(); api.sumupTransaktionen.length = 0; api.sumupAnfragen.length = 0; api.pdfAntworten.clear(); api.pdfAbrufe.length = 0; api.storageUploads = 0; api.fsFehler = null; api.commits.length = 0; api.fsCommitFehler = null; api.vorPatch = null; api.queries.length = 0; api.mollieEmbedded.clear(); api.sumupKeyGueltig = true; api.paypalAntwort = 'SUCCESS'; };
+export const zuruecksetzen = () => { docs.clear(); versionen.clear(); kvMap.clear(); api.paypalGesehen.length = 0; api.runQueryAnzahl = 0; api.mollie.clear(); api.sumupTransaktionen.length = 0; api.sumupAnfragen.length = 0; api.pdfAntworten.clear(); api.pdfAbrufe.length = 0; api.storageUploads = 0; api.fsFehler = null; api.commits.length = 0; api.fsCommitFehler = null; api.vorPatch = null; api.queries.length = 0; api.mollieEmbedded.clear(); api.sumupKeyGueltig = true; api.paypalAntwort = 'SUCCESS'; };
 
 export function stripeSigniert(body, secret, t = Math.floor(Date.now() / 1000)) {
   return { 'Stripe-Signature': `t=${t},v1=${crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex')}` };

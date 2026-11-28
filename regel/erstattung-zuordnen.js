@@ -25,7 +25,8 @@ const istTag = (x) => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && 
 
 export function eingabeFehler(body) {
   if (body.aktion !== ZUORDNEN_AKTION) return 'AKTION_UNBEKANNT';
-  if (!nurSchluessel(body, ['aktion', 'anfrage_id', 'erstattung_id', 'ursprung_id', 'userId'])) return 'SCHLUESSEL_UNBEKANNT';
+  // token setzt der Router bei jedem geschützten Pfad (wie bei klaerung_beleg, vierte Korrekturrunde H-1); es wird hier nicht verwendet
+  if (!nurSchluessel(body, ['aktion', 'anfrage_id', 'erstattung_id', 'ursprung_id', 'userId', 'token'])) return 'SCHLUESSEL_UNBEKANNT';
   if (!ANFRAGE_ID_MUSTER.test(String(body.anfrage_id || ''))) return 'ANFRAGE_ID_UNGUELTIG';
   for (const k of ['erstattung_id', 'ursprung_id']) if (typeof body[k] !== 'string' || !DOK_ID_MUSTER.test(body[k])) return 'BELEG_ID_UNGUELTIG';
   if (body.erstattung_id === body.ursprung_id) return 'BELEG_IDS_GLEICH';
@@ -56,8 +57,12 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     if (!orig) return fehlerAntwort(404, 'URSPRUNG_FEHLT', cors);
     const e = istObjekt(erst.daten) ? erst.daten : {};
     if (e.typ !== 'rechnung_eingehend' || e.erstattung !== true || !PLATTFORM_QUELLEN.includes(e.quelle) || e.deleted === true || e.storniert === true) return fehlerAntwort(409, 'KEINE_ERSTATTUNG', cors);
-    if (istObjekt(e.steuer) && e.schema_version === 2) {
-      if (e.ursprung_id === body.ursprung_id) return antwort({ ok: true, code: 'bereits_zugeordnet', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id }, 200, cors);
+    // Vierte Korrekturrunde M-2: "zugeordnet" ist nur eine Erstattung mit Markierung 'zugeordnet' oder ein echter Korrekturbeleg (gutschrift_erteilt mit Bezug). Ein Steuerteil
+    // UNBEKANNT (Umstellung, Kern-Modus an) ist keine Zuordnung und wird unter der updateTime-Vorbedingung ersetzt.
+    const echterKorrektur = istObjekt(e.steuer) && e.schema_version === 2 && e.steuer.beleg_art === 'gutschrift_erteilt' && istObjekt(e.steuer.bezug) && typeof e.steuer.bezug.korrigiert_beleg_id === 'string';
+    if (e.erstattung_status === 'zugeordnet' || echterKorrektur) {
+      const bisher = echterKorrektur ? e.steuer.bezug.korrigiert_beleg_id : e.ursprung_id;
+      if (bisher === body.ursprung_id) return antwort({ ok: true, code: 'bereits_zugeordnet', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id }, 200, cors);
       return fehlerAntwort(409, 'BEREITS_ZUGEORDNET', cors);
     }
     const o = istObjekt(orig.daten) ? orig.daten : {};
