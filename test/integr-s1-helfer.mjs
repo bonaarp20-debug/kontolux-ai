@@ -108,6 +108,7 @@ globalThis.fetch = async (input, init = {}) => {
   if (url.startsWith(FS + ':runQuery')) return json(200, []);
   // Stufe 2b-I: Abfrage unter users/{uid} (collectionId dokumente) mit EQUAL-Filter auf ein (verschachteltes) Feld, damit die Suche nach dem Original prüfbar ist
   if (url.startsWith(FS + '/users/') && url.endsWith(':runQuery') && method === 'POST') {
+    if (api.fsFehler) { const fe = api.fsFehler(url, method); if (fe) return fe; }
     api.queries.push(String(init.body));
     const eltern = decodeURIComponent(url.slice(FS.length + 1, -':runQuery'.length));
     const sq = JSON.parse(init.body || '{}').structuredQuery || {};

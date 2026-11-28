@@ -7836,6 +7836,11 @@ function nettoAusBrutto(brutto, mwst_satz) {
 const PLATTFORM_REF_MUSTER = /^[a-z0-9]{3,20}:[A-Za-z0-9_.\-]{1,80}$/;
 export function plattformRefGueltig(ref) { return typeof ref === 'string' && PLATTFORM_REF_MUSTER.test(ref); }
 
+// Beleg-ID, die writeBelegAsAdmin aus dem Dedup-Schlüssel eines Ereignisses bildet (für die Zuordnung einer Erstattung zum Original, Stufe 2b-I S2)
+async function belegIdAusSchluessel(userId, schluessel) {
+  return `beleg_webhook_${(await sha256Hex(`${userId}|${schluessel}`)).slice(0, 32)}`;
+}
+
 export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
   // Ersatz für die Regel 'Betrag >= 0 und begrenzt' (TR-integration-006): kein Beleg mit 0, negativem, nicht endlichem oder über 10 Mio EUR liegendem Betrag.
   const bBetrag = belegData.betrag;
@@ -7897,6 +7902,17 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
     Object.assign(metadata.fields, sigFeld);
   }
 
+  // Stufe 2b-I S3 (Schalter erstattung_korrektur, fehlt = aus): Erstattung/Rückbuchung als Korrekturbeleg mit Bezug auf das Original, im selben PATCH wie die Altfelder.
+  // Ohne Schalter oder ohne belegData.erstattungInfo null: dann ändert sich nichts. Wirft nie (Webhooks lehnen nie ab).
+  let erstV2 = null;
+  if (belegData.erstattungInfo) {
+    const er = await erstattungKorrekturFelder({ uid: userId, token: adminToken, fetchFn: (...a) => fetch(...a), belegData, felder: metadata.fields, docId, zeit: metadata.fields.createdAt.timestampValue });
+    if (er) {
+      Object.assign(metadata.fields, er.fields);
+      if (Array.isArray(er.nach_festschreibung) && er.nach_festschreibung.length) erstV2 = { nach_festschreibung: er.nach_festschreibung };
+    }
+  }
+
   const firestoreRes = await fetch(firestoreUrl, {
     method: 'PATCH',
     headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
@@ -7929,7 +7945,7 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
     }
   }
 
-  await nachFestschreibungMarkieren(env, userId, v2, adminToken); // ABSCHLUSS-FIX M2
+  await nachFestschreibungMarkieren(env, userId, erstV2 || v2, adminToken); // ABSCHLUSS-FIX M2 (Stufe 2b-I: auch die Erstattung als Korrekturbeleg)
   return { success: true, docId, ...(tagesbewegungWarnung ? { tagesbewegungWarnung } : {}) };
 }
 
@@ -9145,6 +9161,8 @@ async function handleStripeWebhook(request, url, env, cors) {
 
     // Stufe 2b-I S1: Verweis auf die Zahlung (PaymentIntent) an der Einnahme; die Gegenbuchung einer gescheiterten Erstattung ist keine Zahlung und trägt keinen
     if (event.type === 'payment_intent.succeeded') belegData.plattformRef = refBereinigen('stripe', event.data?.object?.id);
+    // Stufe 2b-I S2: Erstattung mit Verweis auf den PaymentIntent der Zahlung (nur dieser ist sicher; ein Verweis allein über die Charge trifft keine Zahlung)
+    if (event.type === 'refund.created') belegData.erstattungInfo = { art: 'erstattung', ref: refBereinigen('stripe', event.data?.object?.id), bezugRef: refBereinigen('stripe', event.data?.object?.payment_intent), abgeleiteteIds: [] };
     // ── MwSt-Setting + Sachkonto (Phase 2, Aufgabe 1) — nur für Einnahmen ───────────────
     // Ein charge.refunded-Beleg (typ 'rechnung_eingehend') ist keine Einnahme und bekommt
     // bewusst KEINE Einnahmen-Kategorie — die Nutzer-Einstellung "Meine Stripe-EINNAHMEN
@@ -9347,6 +9365,8 @@ async function mollieErstattungenBuchen(userId, payment, apiKey, env, adminToken
       name: `Mollie-${p.art}${beschreibung ? `: ${beschreibung}` : ''} ${monatJahr}`,
       buchungstext: `Mollie-${p.art} zu ${payment.id}${p.text ? ` – ${p.text}` : ''}`
     };
+    // Stufe 2b-I S2: Original über die aus der Zahlungs-ID gebildete Beleg-ID (sicher auch ohne plattform_ref), sonst plattform_ref der Zahlung
+    erstBeleg.erstattungInfo = { art: p.art === 'Rückbuchung' ? 'rueckbuchung' : 'erstattung', ref: refBereinigen('mollie', p.id), bezugRef: refBereinigen('mollie', payment.id), abgeleiteteIds: [await belegIdAusSchluessel(userId, payment.id)] };
     // BP-21a-W: Erstattung mit Bezug; Land aus dem Zahlungsobjekt, Original-ID wie writeBelegAsAdmin sie aus dem Schlüssel bildet
     if (plattformAn) {
       const origId = `beleg_webhook_${(await sha256Hex(`${userId}|${payment.id}`)).slice(0, 32)}`;
@@ -9762,6 +9782,8 @@ async function handleDigistore24Webhook(request, url, env, cors) {
     const gutschriftMitUst = gutschriftMitUstWert(firestoreValue(configFields.gutschrift_mit_ust));
     const belegData = digistore24EventToBeleg(fields, mwstSetting, istErstattung, gutschriftMitUst);
     if (!istErstattung) belegData.plattformRef = refBereinigen('digistore24', digistore24FieldValue(fields, 'order_id')); // Stufe 2b-I S1
+    // Stufe 2b-I S2: Original über die transaction_id (Dedup-Schlüssel der Zahlung; ob Digistore24 sie bei der Erstattung wiederholt, ist nicht belegt, geprüft wird das Original selbst), sonst order_id
+    else belegData.erstattungInfo = { art: /charge_?back/i.test(String(eventRaw)) ? 'rueckbuchung' : 'erstattung', ref: refBereinigen('digistore24', transactionId), bezugRef: refBereinigen('digistore24', digistore24FieldValue(fields, 'order_id')), abgeleiteteIds: [await belegIdAusSchluessel(userId, transactionId)] };
 
     // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
     const waehrungDigi = digistore24FieldValue(fields, 'currency');
@@ -9972,6 +9994,9 @@ async function handleCopecartWebhook(request, url, env, cors) {
     const mwstSetting = firestoreValue(configFields.mwst_setting) || null; // R2: kein Standard '19'
     const belegData = copecartEventToBeleg(event, mwstSetting, istErstattung);
     if (!istErstattung) belegData.plattformRef = refBereinigen('copecart', event.order_id); // Stufe 2b-I S1
+    // Stufe 2b-I S2: Original über die transaction_id (Dedup-Schlüssel der Zahlung payment.made bzw. payment.trial), sonst order_id
+    else belegData.erstattungInfo = { art: eventType === 'payment.charged_back' ? 'rueckbuchung' : 'erstattung', ref: refBereinigen('copecart', transactionId), bezugRef: refBereinigen('copecart', event.order_id),
+      abgeleiteteIds: await Promise.all(['payment.made', 'payment.trial'].map((t) => belegIdAusSchluessel(userId, `copecart_${transactionId}_${t}`.replace(/[^a-zA-Z0-9_.-]/g, '_')))) };
 
     // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen (Währungsfeld nur, wenn CopeCart eines mitsendet)
     const waehrungCope = event.transaction_currency || event.currency;
@@ -10265,6 +10290,12 @@ async function handlePaypalWebhook(request, url, env, cors) {
 
     const belegData = paypalEventToBeleg(event);
     if (!istErstattung) belegData.plattformRef = refBereinigen('paypal', event.resource?.id); // Stufe 2b-I S1: Capture-ID
+    else {
+      // Stufe 2b-I S2: Capture der Zahlung aus dem Link 'up' der Erstattung
+      const up = (Array.isArray(event.resource?.links) ? event.resource.links : []).find((l) => l && l.rel === 'up' && typeof l.href === 'string');
+      const m = up ? /\/captures\/([A-Za-z0-9\-]+)/.exec(up.href) : null;
+      belegData.erstattungInfo = { art: 'erstattung', ref: refBereinigen('paypal', event.resource?.id), bezugRef: m ? refBereinigen('paypal', m[1]) : null, abgeleiteteIds: [] };
+    }
     // BP-21a-W: Kundenland aus der Order (Capture hat keine Adresse), Erstattung mit Bezug auf die Capture (nur bei Feature 'plattform' an)
     const plattformAn = await plattformFeatureAktiv(adminToken, userId); // KX-EB A6
     let pfKategorie = null;
@@ -10479,6 +10510,8 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
         mwstSettingAnwenden(belegData, sumupSatz);
         if (sachkonto) belegData.sachkonto = sachkonto;
       }
+      // Stufe 2b-I S2: Ob ein REFUND die Ursprungstransaktion nennt, ist nicht belegt: kein Bezug, die Erstattung wird (mit Schalter) zur Zuordnung markiert
+      if (belegData.typ === 'rechnung_eingehend') belegData.erstattungInfo = { art: String(item.type || '').toUpperCase() === 'CHARGE_BACK' ? 'rueckbuchung' : 'erstattung', ref: refBereinigen('sumup', item.transaction_id || item.id || item.transaction_code), bezugRef: null, abgeleiteteIds: [] };
       belegData.dedupKey = dedupKey;
       await writeBelegAsAdmin(userId, belegData, env, adminToken);
       await markAsProcessed(userId, dedupKey, adminToken);
@@ -10978,6 +11011,8 @@ async function handleAblefyWebhook(request, url, env, cors) {
     }
 
     if (!istRueckerstattung && !istAufhebung) belegData.plattformRef = refBereinigen('ablefy', orderId); // Stufe 2b-I S1 (die Aufhebung einer Rückbuchung ist keine Zahlung)
+    // Stufe 2b-I S2: Original über order_id; mehrere Zahlungen derselben Bestellung (Raten, Abo) sind mehrdeutig und werden nicht geraten
+    if (istRueckerstattung) belegData.erstattungInfo = { art: istRueckbuchung ? 'rueckbuchung' : 'erstattung', ref: refBereinigen('ablefy', payload.id || payload.refund_id), bezugRef: refBereinigen('ablefy', orderId), abgeleiteteIds: [] };
     // Eine Ereignisfamilie je Zahlung (Stufe 1, Fehler 7): Ereignis der anderen Familie zur selben Bestellung bucht nicht noch einmal.
     const familie = eventType.startsWith('order.') ? 'bestellung' : 'zahlung';
     // Schlüssel der Zahlung über beide Familien: Zahlungstag und Betrag (die Zahlungs-ID gibt es nur im Zahlungsereignis, nicht im Bestellereignis)
@@ -11372,6 +11407,8 @@ async function handleShopifyWebhook(request, url, env, cors) {
     }
 
     if (topic === 'orders/paid') belegData.plattformRef = refBereinigen('shopify', payload.id); // Stufe 2b-I S1: Bestell-ID
+    // Stufe 2b-I S2: Original über den Dedup-Schlüssel der Bestellung (shopify_order_paid_<ID>), sonst plattform_ref
+    if (topic === 'refunds/create') belegData.erstattungInfo = { art: 'erstattung', ref: refBereinigen('shopify', `refund_${payload.id}`), bezugRef: refBereinigen('shopify', payload.order_id), abgeleiteteIds: payload.order_id ? [await belegIdAusSchluessel(userId, `shopify_order_paid_${payload.order_id}`)] : [] };
     // BP-21a-W: Kundenland, Steuerzeilen, Währung, Erstattung mit Bezug (nur bei Feature 'plattform' an)
     const plattformAn = await plattformFeatureAktiv(adminToken, userId); // KX-EB A6
     let pfKategorie = null;
