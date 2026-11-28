@@ -205,13 +205,14 @@ test('S3 Original später bezahlt als die Erstattung (Datum): kein Bezug', async
   assert.equal(erstattungen()[0].d.erstattung_grund, 'original_nach_erstattung');
 });
 
-test('S3 Festgeschriebener Zeitraum der Rückzahlung: Beleg trägt nach_festschreibung (kein stilles Umbuchen, Vermerk wie bei neuen Belegen)', async () => {
+test('S3 Festgeschriebener Zeitraum der Rückzahlung: kein stilles Umbuchen (J3 10 d), Markierung ohne_bezug / zeitraum_festgeschrieben statt Korrekturbeleg', async () => {
   zuruecksetzen(); stripeKonto(); bereit();
   setze(`users/${USER}/festschreibung/ust-2026-Q2`, { status: 'festgeschrieben' });
   await stripeZahlung('pi_1'); await stripeErstattung();
   const r = erstattungen()[0];
-  assert.equal(r.d.erstattung_status, 'zugeordnet');
-  assert.ok(r.d.nach_festschreibung && r.d.nach_festschreibung.perioden.includes('ust-2026-Q2'), JSON.stringify(r.d.nach_festschreibung));
+  assert.equal(r.d.erstattung_status, 'ohne_bezug');
+  assert.equal(r.d.erstattung_grund, 'zeitraum_festgeschrieben');
+  assert.equal(r.d.steuer, undefined);
 });
 
 test('S3 Idempotenz: dasselbe Ereignis zweimal ergibt einen Beleg', async () => {
@@ -287,6 +288,8 @@ test('S2 Mollie: Original über die aus der Zahlungs-ID gebildete Beleg-ID; Rüc
   assert.equal(rb.d.erstattung_status, 'zugeordnet');
   assert.equal(rb.d.korrektur_art, 'rueckbuchung');
   assert.ok(rb.d.steuer.kennzeichen.includes('rueckbuchung'));
+  assert.match(rb.d.buchungstext, /Streit offen: bitte nach Abschluss prüfen\./);
+  assert.doesNotMatch(l['mollie:re_m1'].d.buchungstext, /Streit offen/);
   assert.deepEqual(rb.d.steuer.rueckzahlung, { datum: '2026-06-02', betrag_cent: 1000 });
 });
 

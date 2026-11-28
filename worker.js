@@ -14,6 +14,7 @@ import { regelSteuerprofil } from './regel/steuerprofil.js';
 import { regelFestschreibung } from './regel/festschreibung.js';
 import { regelMigration } from './regel/migration.js';
 import { regelKlaerungBeleg } from './regel/klaerung-beleg.js'; // KX-VD
+import { regelErstattungZuordnen } from './regel/erstattung-zuordnen.js'; // Stufe 2b-I S5 (Worker-Teil)
 import { regelZaehler, ZAEHLER_PFADE } from './regel/zaehler.js'; // KX-RB (BP-19)
 import { regelAdminFeatures } from './regel/admin-features.js';
 import { regelOssMeldung } from './regel/oss-meldung.js'; // WORKER-C (Release C, BP-29)
@@ -35,7 +36,7 @@ import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLese
 // NP-05/BP-13: Schreibweg v2 im Kern-Modus 'an' (steuer im selben PATCH wie die Legacy-Felder)
 import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren } from './regel/schreibweg-v2.js';
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
-import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattungKorrektur, fremdwaehrungSperreAn, fremdwaehrungSperren } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
+import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattungKorrektur, istWebhookErstattungKorrektur, fremdwaehrungSperreAn, fremdwaehrungSperren } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
 import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
 import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
@@ -809,6 +810,8 @@ export default {
       if (url.pathname === '/festschreibung' || url.pathname === '/entsperren') return handleFestschreiben(url.pathname, body, env, cors);
       // KX-VD: Sammelklärung mit Doppelschreibung der Legacy-Felder (regel/klaerung-beleg.js); Token, E-Mail und Ratenlimit wie /migration
       if (url.pathname === '/migration' && body?.aktion === 'klaerung_beleg') return regelKlaerungBeleg(body, env, cors, regelAbhaengigkeiten(env));
+      // Stufe 2b-I S5 (Worker-Teil): Nutzer ordnet eine Plattform-Erstattung ohne Bezug einem Verkauf zu (regel/erstattung-zuordnen.js, Schalter erstattung_korrektur)
+      if (url.pathname === '/migration' && body?.aktion === 'erstattung_zuordnen') return regelErstattungZuordnen(body, env, cors, regelAbhaengigkeiten(env));
       if (url.pathname === '/migration') return handleMigrationAusfuehren(body, env, cors);
       // R2: Zustimmungsnachweis zu den Nutzungsbedingungen (Serverzeit, nur Worker schreibt users/{uid}/agb_zustimmung)
       if (url.pathname === '/agb-zustimmung') return handleAgbZustimmung(body, env, cors);
@@ -5315,6 +5318,7 @@ async function handleDatevExport(body, env, cors = {}) {
     if (dokDocs.some((d) => { const f = d.fields || {}; return DATEV_WEBHOOK_QUELLEN.includes(firestoreValue(f.quelle) || '') && (firestoreValue(f.typ) || 'rechnung_eingehend') === 'rechnung_eingehend' && !firestoreValue(f.kategorie); })) {
       try { erstKorrAn = await erstattungKorrekturAn({ token: await getGoogleAccessToken(env, FIRESTORE_SCOPE), fetchFn: (...a) => fetch(...a), uid: userId }); } catch { erstKorrAn = false; }
     }
+    const webhookKorrekturIds = new Set(); // Korrekturbelege des Webhook-Wegs (N3): nie ein geratener Satz, auch ohne Schalter
     const erstattungOhneBezug = []; let erstattungKorrekturGebucht = 0; // Belegnummern bzw. Zähler für die Warnung
 
     // KX-WC2 (BP-30): OSS-Umsätze nach dem Fall des Kerns (regel/datev-oss.js). null = Kern-Option oss aus, dann bleibt der Export wie vorher.
@@ -5363,11 +5367,16 @@ async function handleDatevExport(body, env, cors = {}) {
     const korrekturSteuer = new Map(); // Dokument-ID -> dekodierter Steuerteil der Korrekturbelege (nicht gelöscht, nie bezahlt)
     for (const d of dokDocs) {
       const f = d.fields || {};
-      if (!f.steuer || firestoreValue(f.deleted) === true || (firestoreValue(f.bezahlt) === true && !erstKorrAn)) continue;
+      // Korrekturrunde N3 (Notaus): vom Webhook-Weg geschriebene Korrekturbelege (Feld erstattung, herkunft.weg ist die Quelle) bucht der Export immer über B-1, auch wenn der Schalter
+      // wieder aus ist: die App rechnet mit ihrem steuer weiter, ein geratener Satz kehrte sonst zurück. Umgestellte Belege (weg 'migration') nur mit Schalter.
+      if (!f.steuer || firestoreValue(f.deleted) === true || (firestoreValue(f.bezahlt) === true && !erstKorrAn && firestoreValue(f.erstattung) !== true)) continue;
       // G3-N2: nur Belege mit schema_version 2 (der Rückfall von stornoMitKorrektur setzt den Storno-Beleg auf 1 zurück, der Kern ignoriert den Steuerteil dann)
       if (firestoreValue(f.schema_version) !== 2) continue;
       const st = datevDekodiereFelder({ steuer: f.steuer }).steuer;
-      if (firestoreValue(f.bezahlt) === true && !istPlattformErstattungKorrektur(st)) continue; // 2b-I S4: bezahlt nur bei zugeordneter Plattform-Erstattung (Schalter an)
+      const webhookKorr = istWebhookErstattungKorrektur(st);
+      if (firestoreValue(f.bezahlt) === true && !istPlattformErstattungKorrektur(st)) continue; // 2b-I S4: bezahlt nur bei zugeordneter Plattform-Erstattung
+      if (firestoreValue(f.bezahlt) === true && !erstKorrAn && !webhookKorr) continue;
+      if (webhookKorr) webhookKorrekturIds.add(String(d.name || '').split('/').pop());
       if (!st || !KORREKTUR_BELEG_ARTEN.includes(st.beleg_art) || st.wirkungslos === true || !st.bezug) continue;
       const bz = st.bezug.storniert_beleg_id || st.bezug.korrigiert_beleg_id;
       if (!bz) continue;
@@ -5664,7 +5673,7 @@ async function handleDatevExport(body, env, cors = {}) {
       // B-1 (Gegenlesung 21.11.): Korrekturbelege (Storno, Gutschrift, Preisnachlass) sind nie bezahlt, die Bank-Bewegung steht in steuer.rueckzahlung.
       // Gegenbuchung zum Original (Konto, Kunde, Text vom Original): Datum der Rückzahlung, Betrag der Rückzahlung, je Satz aufgeteilt, Richtung umgekehrt.
       // Nur wenn das Original im Stapel steht (nicht gelöscht, bezahlt, kein OSS). Alle anderen Belege laufen unverändert weiter.
-      if (fields.steuer && korrekturSteuer.has(docId) && (firestoreValue(fields.bezahlt) !== true || erstKorrAn)) { // 2b-I S4: mit Schalter auch die zugeordnete Plattform-Erstattung (bezahlt: true)
+      if (fields.steuer && korrekturSteuer.has(docId)) { // 2b-I S4: mit Schalter auch die zugeordnete Plattform-Erstattung (bezahlt: true)
         const st = korrekturSteuer.get(docId);
         const kg = datevKorrekturGruppen(st);
         const bezug = String(st.bezug.storniert_beleg_id || st.bezug.korrigiert_beleg_id);
@@ -5717,7 +5726,7 @@ async function handleDatevExport(body, env, cors = {}) {
             diverseAdressnummer: origEinnahme ? (kundenNummerById[firestoreValue(of.kunde_id) || ''] || '') : ''
           });
           korrekturGebucht++;
-          if (istPlattformErstattungKorrektur(st)) erstattungKorrekturGebucht++;
+          if (istPlattformErstattungKorrektur(st) && (erstKorrAn || webhookKorrekturIds.has(docId))) erstattungKorrekturGebucht++; // N5: Hinweis nur für Belege dieses Wegs
           continue;
         }
         // Storno/Gutschrift zu einer bezahlten Rechnung, aber ohne Rückzahlung: keine Bankbuchung, Hinweis (nur im Jahr des Wirkdatums, und nur wenn kein
@@ -5856,7 +5865,7 @@ async function handleDatevExport(body, env, cors = {}) {
       // der ursprünglichen Einnahmen statt als "Sonstige Aufwendungen" — sonst fehlt dem Steuerberater
       // die USt-Minderung, die die USt-Schätzung der App bereits abzieht.
       const quelle = firestoreValue(fields.quelle) || '';
-      const satzErstattung = erstKorrAn && !kleinunternehmer ? undefined : satzJeQuelle[quelle]; // 2b-I S4: Regelbesteuerte nie mit geratenem Satz (Kleinunternehmer: Konto ohne Steuer, gewinngleich)
+      const satzErstattung = (erstKorrAn && !kleinunternehmer) || webhookKorrekturIds.has(docId) ? undefined : satzJeQuelle[quelle]; // 2b-I S4: Regelbesteuerte nie mit geratenem Satz (Kleinunternehmer: Konto ohne Steuer, gewinngleich)
       if (!istEinnahme && !kategorie && !importKontoGilt && DATEV_WEBHOOK_QUELLEN.includes(quelle)
           && (!mwstSatz || mwstSatz === 'keine') && satzErstattung) {
         gegenkonto = erloeskontoExport(satzErstattung, kleinunternehmer, skr, jahr);
@@ -7885,7 +7894,7 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
   const firestoreUrl = `https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/users/${userId}/dokumente/${docId}${dedupHash ? '?currentDocument.exists=false' : ''}`;
 
   // Stufe 2b-I S0 (Schalter fremdwaehrung_sperre, fehlt = aus): Einnahme in Fremdwährung gilt als offen (ust_unklar), auch beim Kleinunternehmer (Fund F1)
-  if (belegData.typ === 'rechnung_ausgehend' && istFremdwaehrungsText(belegData.buchungstext) && await fremdwaehrungSperreAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) fremdwaehrungSperren(belegData);
+  if (istFremdwaehrungsText(belegData.buchungstext) && await fremdwaehrungSperreAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) fremdwaehrungSperren(belegData);
 
   const name = belegData.name || (belegData.absender ? `Beleg von ${belegData.absender}` : 'Beleg');
   const metadata = {

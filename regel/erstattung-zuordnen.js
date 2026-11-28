@@ -1,0 +1,94 @@
+// regel/erstattung-zuordnen.js: Integrationen Stufe 2b-I, Worker-Teil von S5. Nutzeraktion POST /migration { aktion: 'erstattung_zuordnen', anfrage_id, erstattung_id, ursprung_id }.
+// Der Nutzer ordnet eine Plattform-Erstattung ohne Bezug (Feld erstattung: true, kein steuer, Markierung 'ohne_bezug') einem von ihm gewählten Verkauf (Einnahme) zu. Der Worker
+// traut dem Browser nur die beiden IDs und prüft alles selbst (gleiche Prüfungen und gleicher Kern-Weg wie beim Webhook, regel/erstattung-korrektur.js korrekturBauen):
+// Besitz (beide Belege liegen unter users/{geprüfte UID}, sonst fehlt der Beleg), Erstattung vom Plattform-Weg mit Markierung, gleiche Quelle (Plattform) und keine Fremdwährung,
+// Original bezahlt/nicht gelöscht/Satz 19 oder 7/Status regel, Summe der Erstattungen höchstens Ursprungsentgelt (brutto und über den Kern, H1), Zeitraum der Rückzahlung nicht
+// festgeschrieben ('GESPERRT', erst nach Entsperren). Schalter erstattung_korrektur (mit AGB, Kern an), sonst 503 wie alle abgeschalteten regel/-Wege.
+// Idempotenz: dieselbe Zuordnung nochmal ergibt 200 'bereits_zugeordnet'; eine andere Zuordnung zu einer schon zugeordneten Erstattung 409 'BEREITS_ZUGEORDNET'.
+// Geschrieben werden NUR steuer, schema_version, ursprung_id, erstattung_status (und die Markierungsfelder), die Altfelder bleiben, mit updateTime-Vorbedingung; im selben commit
+// ein Audit-Eintrag (Aktion erstattung_zuordnen, details nur IDs). Ratenlimit: das der Route /migration (120 je 10 Minuten).
+import * as Steuerkern from '../steuerkern/index.js';
+import {
+  antwort, fehlerAntwort, grundpruefung, istObjekt, nurSchluessel, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, featureAusAntwort, jetztIso, schichtFuer, regelFehler,
+  ANFRAGE_ID_MUSTER, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, FEATURE_ERSTATTUNG_KORREKTUR,
+} from './gemeinsam.js';
+import { schreibe, kodiereFelder, FirestoreFehler, BudgetFehler } from './firestore.js';
+import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
+import { aktuellPfad } from './steuerprofil.js';
+import { profilBereit } from './schreibweg-v2.js';
+import { korrekturBauen, istFremdwaehrungstext, PLATTFORM_QUELLEN } from './erstattung-korrektur.js';
+
+export const ZUORDNEN_AKTION = 'erstattung_zuordnen';
+const DOK_ID_MUSTER = /^[A-Za-z0-9_.-]{1,200}$/;
+const dokPfad = (uid, id) => `users/${uid}/dokumente/${id}`;
+const istTag = (x) => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && Steuerkern.istDatum(x);
+
+export function eingabeFehler(body) {
+  if (body.aktion !== ZUORDNEN_AKTION) return 'AKTION_UNBEKANNT';
+  if (!nurSchluessel(body, ['aktion', 'anfrage_id', 'erstattung_id', 'ursprung_id', 'userId'])) return 'SCHLUESSEL_UNBEKANNT';
+  if (!ANFRAGE_ID_MUSTER.test(String(body.anfrage_id || ''))) return 'ANFRAGE_ID_UNGUELTIG';
+  for (const k of ['erstattung_id', 'ursprung_id']) if (typeof body[k] !== 'string' || !DOK_ID_MUSTER.test(body[k])) return 'BELEG_ID_UNGUELTIG';
+  if (body.erstattung_id === body.ursprung_id) return 'BELEG_IDS_GLEICH';
+  return null;
+}
+
+// Gründe der Ablehnung, die im Zeitraum liegen: Antwort GESPERRT statt ZUORDNUNG_ABGELEHNT
+const SPERR_GRUENDE = ['zeitraum_festgeschrieben'];
+
+export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
+  const gp = grundpruefung(body, { anfrageIdPflicht: true });
+  if (gp) return fehlerAntwort(gp === 'NICHT_ANGEMELDET' ? 401 : 400, gp, cors);
+  const fehler = eingabeFehler(body);
+  if (fehler) return fehlerAntwort(400, fehler, cors);
+  const uid = body.userId;
+  const zeit = jetztIso(deps);
+  try {
+    const fs = await schichtFuer(deps);
+    const docs = await fs.batchGet([aktuellPfad(uid), CONFIG_PFAD, kopfPfad(uid), dokPfad(uid, body.erstattung_id), dokPfad(uid, body.ursprung_id)]);
+    const config = configFuerKonto(configBereinigen(docs.get(CONFIG_PFAD)?.daten), uid);
+    if (featureAktiv(config, FEATURE_ERSTATTUNG_KORREKTUR) !== true) return featureAusAntwort(cors);
+    if (!(await agbZustimmungAb(uid, AGB_FASSUNG_RELEASE_B, { fs, streng: true }))) return featureAusAntwort(cors);
+    const profil = docs.get(aktuellPfad(uid))?.daten;
+    if (!profilBereit(profil)) return fehlerAntwort(409, 'PROFIL_NICHT_BESTAETIGT', cors);
+    const erst = docs.get(dokPfad(uid, body.erstattung_id));
+    const orig = docs.get(dokPfad(uid, body.ursprung_id));
+    if (!erst) return fehlerAntwort(404, 'ERSTATTUNG_FEHLT', cors);
+    if (!orig) return fehlerAntwort(404, 'URSPRUNG_FEHLT', cors);
+    const e = istObjekt(erst.daten) ? erst.daten : {};
+    if (e.typ !== 'rechnung_eingehend' || e.erstattung !== true || !PLATTFORM_QUELLEN.includes(e.quelle) || e.deleted === true || e.storniert === true) return fehlerAntwort(409, 'KEINE_ERSTATTUNG', cors);
+    if (istObjekt(e.steuer) && e.schema_version === 2) {
+      if (e.ursprung_id === body.ursprung_id) return antwort({ ok: true, code: 'bereits_zugeordnet', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id }, 200, cors);
+      return fehlerAntwort(409, 'BEREITS_ZUGEORDNET', cors);
+    }
+    const o = istObjekt(orig.daten) ? orig.daten : {};
+    const abgelehnt = (grund) => (SPERR_GRUENDE.includes(grund) ? fehlerAntwort(409, 'GESPERRT', cors, { grund }) : fehlerAntwort(409, 'ZUORDNUNG_ABGELEHNT', cors, { grund }));
+    // gleiche Plattform (Quelle), Typ Einnahme, nicht gelöscht; Währung: Erstattung und Original ohne Fremdwährungshinweis
+    if (o.typ !== 'rechnung_ausgehend' || o.quelle !== e.quelle || o.deleted === true || o.storniert === true) return abgelehnt('original_ungueltig');
+    if (istFremdwaehrungstext(e.buchungstext) || istFremdwaehrungstext(o.buchungstext)) return abgelehnt('fremdwaehrung');
+    const tag = istTag(e.bezahlt_am) ? e.bezahlt_am : null;
+    const cent = Steuerkern.euroZuCent(typeof e.betrag === 'number' ? e.betrag : Number(e.betrag));
+    if (!tag || !Number.isSafeInteger(cent) || cent <= 0) return abgelehnt('daten_unvollstaendig');
+    if (Steuerkern.statusAm(profil, tag).status !== 'regel') return abgelehnt('status_nicht_regel');
+    const art = e.korrektur_art === 'rueckbuchung' ? 'rueckbuchung' : 'erstattung';
+    const basis = { erstattung: true, korrektur_art: art, ...(typeof e.plattform_ref === 'string' && e.plattform_ref ? { plattform_ref: e.plattform_ref } : {}), datum: tag };
+    const r = await korrekturBauen({
+      fs, uid, profil, docId: body.erstattung_id, tag, cent, art, bezugRef: typeof o.plattform_ref === 'string' ? o.plattform_ref : null,
+      orig: { id: body.ursprung_id, daten: o }, erst: { betrag: e.betrag, quelle: e.quelle, createdAt: e.createdAt, buchungstext: e.buchungstext, name: e.name, absender: e.absender },
+      felder: kodiereFelder(e), zeit, basis,
+    });
+    if (r.grund) return r.grund === 'lesefehler' ? fehlerAntwort(503, 'LESEFEHLER', cors) : abgelehnt(r.grund);
+    const felder = { ...r.zusatz, steuer: r.steuer, schema_version: 2 };
+    const maske = [...Object.keys(felder), 'erstattung_grund']; // erstattung_grund ohne Wert: Feld wird gelöscht
+    const write = schreibe.aendern(dokPfad(uid, body.erstattung_id), felder, maske, { updateTime: erst.updateTime });
+    const audit = await auditSchreibvorgaenge(uid, docs.get(kopfPfad(uid)), {
+      aktion: 'erstattung_zuordnen', ziel: body.anfrage_id, vorher: null, nachher: { erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id }, zeit,
+      details: { weg: 'erstattung_zuordnen', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id },
+    });
+    await fs.commit([write, ...audit.writes]);
+    return antwort({ ok: true, code: 'zugeordnet', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id }, 200, cors);
+  } catch (err) {
+    if (err instanceof FirestoreFehler && (err.klasse === 'PARALLEL' || err.art === 'konflikt')) return fehlerAntwort(409, 'PARALLELER_AUFRUF', cors);
+    if (err instanceof BudgetFehler) return fehlerAntwort(503, 'BUDGET_ERSCHOEPFT', cors);
+    return regelFehler(err, 'erstattung_zuordnen', cors);
+  }
+}

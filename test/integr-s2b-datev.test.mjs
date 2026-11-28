@@ -89,6 +89,8 @@ test('Schalter an: Teilerstattung 59,50 zu 119 (19 %) bucht 59,50 auf 8400, Orig
   const r = await exportiere({ o1: orig, e1: erstattungKorrektur('RE3', 'o1', orig, 59.5) }, { schalter: true });
   assert.deepEqual(kurz(r, 'R3'), [['119,00', 'S', '1200', '8400', '']]);
   assert.deepEqual(kurz(r, 'RE3'), [['59,50', 'H', '1200', '8400', '']]);
+  assert.match(ohne(zeilenVon(r, 'RE3')[0][13]), /\[Storno\]$/, 'B-1 (Gegenbuchung), nicht der Ratepfad (Erlösschmälerung ohne Marke)');
+  assert.match(r.warnung, /Kz 183/);
 });
 
 test('Schalter an: Erstattung ohne Steuerteil (Altfall, kein Bezug) wird nie mehr mit geratenem Satz gebucht: Ausgabe ohne Schlüssel, Marke [Erstattung ohne Bezug], Warnung mit Belegnummer', async () => {
@@ -130,10 +132,36 @@ test('Schalter an, aber ohne Zustimmung zur AGB-Fassung oder bei kern_max aus: w
   assert.deepEqual(kurz(ohneKern, 'RE2').map((x) => x[3]), ['8400']);
 });
 
-test('Schalter an: Belege ohne Erstattung (Einnahmen, Ausgaben, normale Korrekturbelege) bleiben byte-gleich zu ausgeschaltet', async () => {
+test('Schalter an: Belege ohne Plattform-Erstattung bleiben byte-gleich zu ausgeschaltet; mit Kleinunternehmer-Erstattung im Stapel (Schalter wird gelesen) ebenso', async () => {
   const belege = { o1: einnahme('R1', '19'), o2: einnahme('R7', '7'), a1: { typ: 'rechnung_eingehend', betrag: 59.5, mwst_satz: '19', kategorie: 'Bürobedarf', datum: '2026-05-10', bezahlt: true, bezahlt_am: '2026-05-10', rechnungsnr: 'E1', absender: 'X' } };
   const mit = await exportiere(belege, { schalter: true });
   const aus = await exportiere(belege);
   assert.deepEqual(mit.zeilen, aus.zeilen);
   assert.equal(mit.warnung, aus.warnung);
+  const mitE = { ...belege, e1: erstLegacy('KE1', 30) };
+  const m2 = await exportiere(mitE, { schalter: true, ku: true });
+  const a2 = await exportiere(mitE, { ku: true });
+  assert.ok(m2.zeilen.length > 0);
+  assert.deepEqual(m2.zeilen, a2.zeilen);
+  assert.equal(m2.warnung, a2.warnung);
+});
+
+// Notaus (Korrekturrunde N3): vom Webhook-Weg geschriebene Korrekturbelege (herkunft.weg = Quelle) bucht der Export auch bei ausgeschaltetem Schalter über B-1
+function webhookKorrektur(nr, origId, orig, betrag) {
+  const b = erstattungKorrektur(nr, origId, orig, betrag);
+  b.steuer.herkunft = { ...b.steuer.herkunft, weg: 'stripe_webhook' };
+  return b;
+}
+test('N3 Notaus: Schalter wieder aus, schon geschriebener Korrekturbeleg des Webhook-Wegs wird weiter über B-1 mit dem Satz aus dem Beleg gebucht (7 %), kein geratener Satz', async () => {
+  const orig = einnahme('R2', '7');
+  const r = await exportiere({ o1: orig, o0: einnahme('R0', '19', { datum: '2026-04-01', bezahlt_am: '2026-04-01' }), e1: webhookKorrektur('RE2', 'o1', orig, 53.5) });
+  assert.deepEqual(kurz(r, 'RE2'), [['53,50', 'H', '1200', '8300', '']]);
+  assert.match(ohne(zeilenVon(r, 'RE2')[0][13]), /\[Storno\]$/);
+});
+test('N5: umgestellte Erstattung (weg migration, im Archiv auf offen) löst ohne Schalter die neue Kz-183-Warnung nicht aus', async () => {
+  const orig = einnahme('R2', '19');
+  const e = erstattungKorrektur('RE2', 'o1', orig, 59.5);
+  const r = await exportiere({ o1: orig, e1: { ...e, bezahlt: false } });
+  assert.deepEqual(kurz(r, 'RE2'), [['59,50', 'H', '1200', '8400', '']]);
+  assert.doesNotMatch(r.warnung, /Kz 183/);
 });
