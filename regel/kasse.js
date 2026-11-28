@@ -23,6 +23,7 @@ import { schreibe, zeitstempel, FirestoreFehler, vollerName } from './firestore.
 import { auditKette, kopfPfad, eintragPfad } from './audit.js';
 import { profilBereit, wirkPerioden, nachFestschreibungAntwort, festPruefungMarkieren } from './schreibweg-v2.js';
 import { legacyHash } from './drift.js';
+import { idHatKassenPraefix } from './beleg-echtheit.js';
 import { heuteBerlin } from './oss-meldung.js';
 import { KASSE_PFADE, FEATURE, aufbewahrungBis, anhaengePruefen, nachweisPflicht, pruefeKasse, pruefeKassentag, pruefeRuhetage, pruefeStorno, pruefeBewegung, kernFassung, stammKombination, PRIVAT_ARTEN, K3_INAKTIV_ERLAUBT, INAKTIV_FRAGEN_SCHLUESSEL, FEATURE_RETOURE, pruefeRetoure, pruefeRetoureStorno } from './kasse-form.js';
 import {
@@ -521,7 +522,10 @@ async function kuSummeVorTag(c, tag, kernOptionen) {
 // Ähnlicher Beleg (2.11 C.7): Ausgangsrechnung außerhalb der Kasse am Geschäftstag mit Z-Nummer als Rechnungsnummer, Tagesbericht-Name oder gleichem Brutto
 // O6 N1: Die Rules lassen den Client Dokumente mit quelle 'kasse' ohne gesperrt: true anlegen; nur ein vom Worker geschriebener Kassenbeleg trägt alle drei Merkmale.
 // Ein gefälschtes Dokument darf die Ähnlichkeitsprüfung (C.7) nicht umgehen: es zählt als normaler Beleg.
-const istEchterKassenbeleg = (x) => x.quelle === 'kasse' && x.gesperrt === true && Array.isArray(x.gesperrt_durch) && x.gesperrt_durch.includes('kasse');
+// M2 (AZ): zusätzlich die ID. Der Client kann gesperrt_durch an ungesperrten Belegen selbst setzen; vor der Korrektur hängte die Festschreibung dort nur an, ein
+// selbst angelegter Beleg wurde so zu "gesperrt, gesperrt_durch enthält kasse". Echte Kassenbelege tragen immer die ID kasse_... (kassenBelegId, Retoure _rNNN,
+// Storno): die Regeln lassen den Client keine ID mit kasse_ anlegen. Ein Dokument mit anderer ID zählt nie als Kassenbeleg (auch nicht aus Altbestand).
+const istEchterKassenbeleg = (x, id) => idHatKassenPraefix(id) && x.quelle === 'kasse' && x.gesperrt === true && Array.isArray(x.gesperrt_durch) && x.gesperrt_durch.includes('kasse');
 const TAGESBERICHT = /\b(z-?bon|z-?bericht|x-?bericht|tages(abschluss|bericht)|kassen(bericht|abschluss)|finanzbericht)\b/i;
 export async function aehnlicheBelege(c, tag, zNummern, bruttoCent) {
   const { fs, uid } = c;
@@ -530,7 +534,7 @@ export async function aehnlicheBelege(c, tag, zNummern, bruttoCent) {
   const treffer = [];
   for (const d of r) {
     const x = d.daten;
-    if (!istObjekt(x) || x.typ !== 'rechnung_ausgehend' || istEchterKassenbeleg(x) || x.deleted === true || x.storniert === true) continue;
+    if (!istObjekt(x) || x.typ !== 'rechnung_ausgehend' || istEchterKassenbeleg(x, idVon(d)) || x.deleted === true || x.storniert === true) continue;
     const nr = typeof x.rechnungsnr === 'string' ? x.rechnungsnr.trim().toLowerCase() : '';
     const gleichBrutto = bruttoCent > 0 && Steuerkern.euroZuCent(Number(x.betrag)) === bruttoCent;
     if ((nr && nummern.has(nr)) || TAGESBERICHT.test(String(x.name || '')) || TAGESBERICHT.test(String(x.buchungstext || '')) || gleichBrutto) treffer.push(idVon(d));
@@ -1036,7 +1040,7 @@ export const RETOUREN_MAX_JE_VERKAUF = 100; // alle Retouren (auch stornierte) a
 async function retourenZu(fs, uid, origId) {
   const r = await fs.runQuery(`users/${uid}`, { from: [{ collectionId: 'dokumente' }], where: { fieldFilter: { field: { fieldPath: 'steuer.bezug.korrigiert_beleg_id' }, op: 'EQUAL', value: { stringValue: origId } } }, limit: RETOUREN_MAX_JE_VERKAUF + 1 });
   if (r.length > RETOUREN_MAX_JE_VERKAUF) throw new KasseLesefehler('RETOUREN_ZU_VIELE', 'Retouren: mehr als lesbar');
-  const alle = r.filter((d) => istObjekt(d.daten) && istEchterKassenbeleg(d.daten) && istObjekt(d.daten.steuer) && d.daten.steuer.beleg_art === 'korrektur' && d.daten.deleted !== true);
+  const alle = r.filter((d) => istObjekt(d.daten) && istEchterKassenbeleg(d.daten, idVon(d)) && istObjekt(d.daten.steuer) && d.daten.steuer.beleg_art === 'korrektur' && d.daten.deleted !== true);
   return { alle, aktiv: alle.filter((d) => d.daten.storniert !== true) };
 }
 // Retouren eines Retourentags (ID-Bereich kasse_<Tagesplatz>_r001 .. _r999)
@@ -1083,7 +1087,7 @@ async function retoure(c) {
     if (typeof vKurz.beleg_id !== 'string' || !vKurz.beleg_id) return { antwort: fehlerAntwort(422, 'RETOURE_OHNE_VERKAUF', cors, { feld: 'verkaufstag', grund: 'ohne_umsatzbeleg' }) };
     const origId = vKurz.beleg_id;
     const origDok = await fs.get(P.beleg(uid, origId));
-    if (!origDok || !istObjekt(origDok.daten) || !istEchterKassenbeleg(origDok.daten) || !istObjekt(origDok.daten.steuer) || origDok.daten.steuer.beleg_art !== 'tagesabschluss') throw new Error('Umsatzbeleg des Verkaufstags fehlt');
+    if (!origDok || !istObjekt(origDok.daten) || !istEchterKassenbeleg(origDok.daten, origId) || !istObjekt(origDok.daten.steuer) || origDok.daten.steuer.beleg_art !== 'tagesabschluss') throw new Error('Umsatzbeleg des Verkaufstags fehlt');
     const origSteuer = origDok.daten.steuer;
     // Steuerstatus: der Steuerfall folgt dem Original. Regelbesteuerter Verkauf, Kleinunternehmer am Retourentag: die Steuer ist nach § 17 Abs. 1 S. 1, Abs. 2 UStG
     // zu berichtigen (UStAE 19.7 Abs. 8, docs/quellen/ustae-stand-2026-10-19-19-1-bis-19-7.md Z. 261-265); das rechnet Kontolux noch nicht (wie und wo die
@@ -1200,7 +1204,7 @@ async function retoureStornieren(c) {
     if (!kasseDok || !istObjekt(kasseDok.daten)) return { antwort: fehlerAntwort(404, 'KASSE_UNBEKANNT', cors) };
     const rDok = docs.get(P.beleg(uid, retoureId));
     const rd = rDok && istObjekt(rDok.daten) ? rDok.daten : null;
-    if (!rd || !istEchterKassenbeleg(rd) || !istObjekt(rd.steuer) || rd.steuer.beleg_art !== 'korrektur' || !istObjekt(rd.retoure) || rd.kasse_id !== kasseId) return { antwort: fehlerAntwort(404, 'RETOURE_UNBEKANNT', cors, { retoure_beleg_id: retoureId }) };
+    if (!rd || !istEchterKassenbeleg(rd, retoureId) || !istObjekt(rd.steuer) || rd.steuer.beleg_art !== 'korrektur' || !istObjekt(rd.retoure) || rd.kasse_id !== kasseId) return { antwort: fehlerAntwort(404, 'RETOURE_UNBEKANNT', cors, { retoure_beleg_id: retoureId }) };
     // Wiederholung derselben Anfrage nach Erfolg: nichts schreiben
     if (rd.storniert === true && istObjekt(rd.retoure_storno) && rd.retoure_storno.anfrage_id === body.anfrage_id) return { antwort: antwort({ ok: true, idempotent: true, retoure_beleg_id: retoureId, storno_kassennummer: rd.retoure_storno.kassennummer ?? null, bewegung_id: rd.retoure_storno.bewegung_id ?? null }, 200, cors) };
     if (rd.storniert === true) return { antwort: fehlerAntwort(409, 'RETOURE_STORNIERT', cors, { retoure_beleg_id: retoureId }) };

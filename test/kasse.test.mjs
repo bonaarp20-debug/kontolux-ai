@@ -2672,6 +2672,21 @@ test('O6 N1: ein vom Client gefälschtes Dokument mit quelle kasse (ohne gesperr
   assert.equal((await v.tagRufe(abschluss(vid, '2026-11-02'))).status, 200);
 });
 
+test('M2 (AZ): ein Dokument mit quelle kasse, gesperrt true und gesperrt_durch kasse, aber ohne ID kasse_ (selbst angelegt, von einer früheren Festschreibung "gesperrt" und angehängt), gilt nicht als Kassenbeleg: Ähnlichkeitsprüfung greift; mit ID kasse_ nicht', async () => {
+  const u = umgebung();
+  const id = await u.legeKasseAn();
+  const roh = { typ: 'rechnung_ausgehend', quelle: 'kasse', betrag: 908, datum: '2026-11-02', name: 'Ladenverkauf', rechnungsnr: 'Z-17', gesperrt: true, gesperrt_durch: ['kasse', 'ust-2026-Q4'] };
+  u.fs.setze(P('dokumente/selbst_angelegt'), roh);
+  const r = await u.tagRufe(abschluss(id, '2026-11-02'));
+  assert.equal(r.status, 409, JSON.stringify(r.json));
+  assert.deepEqual([r.json.fehler[0].code, r.json.belege], ['AEHNLICHER_BELEG', ['selbst_angelegt']]);
+  // dieselben Felder unter einer echten Kassen-ID (nur der Worker kann sie anlegen) zählen als Kassenbeleg
+  const v = umgebung();
+  const vid = await v.legeKasseAn();
+  v.fs.setze(P('dokumente/kasse_echt_2026-11-02_f1'), roh);
+  assert.equal((await v.tagRufe(abschluss(vid, '2026-11-02'))).status, 200);
+});
+
 test('O6 N2: bestand_in_kasse_id lässt sich per aendern nur bei Kassen ohne Kassenbuch setzen (wie beim Anlegen); Entfernen bleibt erlaubt', async () => {
   const u = umgebung();
   const id = await u.legeKasseAn();
