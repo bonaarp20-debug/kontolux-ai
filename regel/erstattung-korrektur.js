@@ -35,6 +35,8 @@ import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
 export const ERSTATTUNG_ARTEN = Object.freeze(['erstattung', 'rueckbuchung']);
 // Quellen der Plattform-Webhooks (gleich DATEV_WEBHOOK_QUELLEN in worker.js)
 export const PLATTFORM_QUELLEN = Object.freeze(['stripe_webhook', 'mollie_webhook', 'digistore24_webhook', 'copecart_webhook', 'paypal_webhook', 'sumup_webhook', 'ablefy_webhook', 'shopify_webhook']);
+// Zeitraum, den die Antwort GESPERRT der App nennt (periode_id): die Umsatzsteuer-Voranmeldung vor der EÜR, sonst der erste (sortiert). Nur IDs der Form ust-JJJJ-MM|Qn, euer-JJJJ-MM.
+export const ersteFestePeriode = (liste) => { const l = [...liste].filter((x) => typeof x === 'string').sort(); return l.find((x) => x.startsWith('ust-')) || l[0] || null; };
 // Gründe der Markierung 'ohne_bezug' (Wert erstattung_grund)
 export const ERSTATTUNG_GRUENDE = Object.freeze(['daten_unvollstaendig', 'fremdwaehrung', 'kein_bezug', 'profil_fehlt', 'status_nicht_regel', 'nicht_gefunden', 'mehrdeutig',
   'original_nicht_bezahlt', 'original_nach_erstattung', 'original_satz_unklar', 'ueber_ursprungsentgelt', 'kern_summe', 'zeitraum_festgeschrieben', 'kern_lehnt_ab', 'drift', 'lesefehler']);
@@ -347,7 +349,8 @@ export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, b
   try {
     const liste = await listeAlle(fs, `users/${uid}/festschreibung`);
     const fest = liste.dokumente.filter((d) => ['festgeschrieben', 'sperre_laeuft'].includes(d.daten && d.daten.status)).map((d) => String(d.pfad).split('/').pop());
-    if (fest.length && wirkPerioden({ id: docId, schema_version: 2, steuer }, profil, opt).some((p) => fest.includes(p))) return { grund: 'zeitraum_festgeschrieben' };
+    const treffer = fest.length ? wirkPerioden({ id: docId, schema_version: 2, steuer }, profil, opt).filter((p) => fest.includes(p)) : [];
+    if (treffer.length) return { grund: 'zeitraum_festgeschrieben', periode_id: ersteFestePeriode(treffer) }; // periode_id: App-Auftrag (Korrektur AQ M3), die App nennt den Zeitraum im Text
   } catch { return { grund: 'lesefehler' }; }
   return { zusatz, steuer, overrides, entfernen };
 }

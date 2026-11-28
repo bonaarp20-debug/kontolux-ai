@@ -17,7 +17,7 @@ import { schreibe, kodiereFelder, FirestoreFehler, BudgetFehler } from './firest
 import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
 import { aktuellPfad } from './steuerprofil.js';
 import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
-import { korrekturBauen, istFremdwaehrungstext, PLATTFORM_QUELLEN, fremdErstattungAus } from './erstattung-korrektur.js';
+import { korrekturBauen, istFremdwaehrungstext, PLATTFORM_QUELLEN, fremdErstattungAus, ersteFestePeriode } from './erstattung-korrektur.js';
 
 export const ZUORDNEN_AKTION = 'erstattung_zuordnen';
 const DOK_ID_MUSTER = /^[A-Za-z0-9_.-]{1,200}$/;
@@ -27,7 +27,8 @@ const istTag = (x) => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && 
 export function eingabeFehler(body) {
   if (body.aktion !== ZUORDNEN_AKTION) return 'AKTION_UNBEKANNT';
   // token setzt der Router bei jedem geschützten Pfad (wie bei klaerung_beleg, vierte Korrekturrunde H-1); es wird hier nicht verwendet
-  if (!nurSchluessel(body, ['aktion', 'anfrage_id', 'erstattung_id', 'ursprung_id', 'userId', 'token'])) return 'SCHLUESSEL_UNBEKANNT';
+  if (!nurSchluessel(body, ['aktion', 'anfrage_id', 'erstattung_id', 'ursprung_id', 'altfall_bestaetigt', 'userId', 'token'])) return 'SCHLUESSEL_UNBEKANNT';
+  if (Object.hasOwn(body, 'altfall_bestaetigt') && typeof body.altfall_bestaetigt !== 'boolean' && body.altfall_bestaetigt !== undefined) return 'ALTFALL_BESTAETIGUNG_UNGUELTIG';
   if (!ANFRAGE_ID_MUSTER.test(String(body.anfrage_id || ''))) return 'ANFRAGE_ID_UNGUELTIG';
   for (const k of ['erstattung_id', 'ursprung_id']) if (typeof body[k] !== 'string' || !DOK_ID_MUSTER.test(body[k])) return 'BELEG_ID_UNGUELTIG';
   if (body.erstattung_id === body.ursprung_id) return 'BELEG_IDS_GLEICH';
@@ -36,6 +37,21 @@ export function eingabeFehler(body) {
 
 // Gründe der Ablehnung, die im Zeitraum liegen: Antwort GESPERRT statt ZUORDNUNG_ABGELEHNT
 const SPERR_GRUENDE = ['zeitraum_festgeschrieben'];
+
+// S6 (App-Auftrag 3): Altfall = Beleg, der wie eine Plattform-Erstattung aussieht, aber nicht das Kennzeichen erstattung: true trägt (aus einer Zeit vor den Markierungen oder von Hand angelegt). Er wird nur auf
+// AUSDRÜCKLICHE Bestätigung des Nutzers je Beleg (altfall_bestaetigt: true) zuordenbar, nie automatisch. Erkennung über die Textregel des Kerns (kontextSchluessel: Plattform, Eingang, Satz 'keine', Text mit
+// Erstattung/Refund/Chargeback/Rückzahlung oder Feld art 'erstattung'); der Steuerteil des Altfalls zählt nicht (er wird ersetzt, die alte Einstufung steht im Protokoll). Rückbuchungen (Chargeback) und
+// jeder Beleg, der schon eine Markierung trägt, sind keine Altfälle im Sinn dieser Öffnung (vorsichtige Variante, Frage im Bericht).
+const RUECKBUCHUNG_TEXT = /chargeback|r(ü|ue)ckbuchung|dispute/i;
+const ALTFALL_TEXTFELDER = ['buchungstext', 'bezeichnung', 'beschreibung', 'verwendungszweck', 'name'];
+function altfallPruefen(e, id) {
+  if (e.erstattung_status !== undefined || e.erstattung_grund !== undefined || e.korrektur_art !== undefined || e.deleted === true || e.storniert === true) return 'keine';
+  let k = null;
+  try { k = Steuerkern.kontextSchluessel({ ...e, id, steuer: undefined, schema_version: undefined }, null); } catch { k = null; }
+  if (!k || k.art !== 'erstattung') return 'keine';
+  if (ALTFALL_TEXTFELDER.some((f) => typeof e[f] === 'string' && RUECKBUCHUNG_TEXT.test(e[f]))) return 'rueckbuchung';
+  return 'ok';
+}
 
 export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
   const gp = grundpruefung(body, { anfrageIdPflicht: true });
@@ -59,20 +75,32 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     if (!erst) return fehlerAntwort(404, 'ERSTATTUNG_FEHLT', cors);
     if (!orig) return fehlerAntwort(404, 'URSPRUNG_FEHLT', cors);
     const e = istObjekt(erst.daten) ? erst.daten : {};
-    if (e.typ !== 'rechnung_eingehend' || e.erstattung !== true || !PLATTFORM_QUELLEN.includes(e.quelle) || e.deleted === true || e.storniert === true) return fehlerAntwort(409, 'KEINE_ERSTATTUNG', cors);
+    if (e.typ !== 'rechnung_eingehend' || !PLATTFORM_QUELLEN.includes(e.quelle) || e.deleted === true || e.storniert === true) return fehlerAntwort(409, 'KEINE_ERSTATTUNG', cors);
+    const abgelehnt0 = (grund, periode = null) => (SPERR_GRUENDE.includes(grund) ? fehlerAntwort(409, 'GESPERRT', cors, { grund, ...(periode ? { periode_id: periode } : {}) }) : fehlerAntwort(409, 'ZUORDNUNG_ABGELEHNT', cors, { grund }));
+    let altfall = false;
+    if (e.erstattung !== true) {
+      const a = body.altfall_bestaetigt === true ? altfallPruefen(e, body.erstattung_id) : 'keine';
+      if (a === 'rueckbuchung') return abgelehnt0('altfall_rueckbuchung');
+      if (a !== 'ok') return fehlerAntwort(409, 'KEINE_ERSTATTUNG', cors);
+      altfall = true;
+    }
     // Vierte Korrekturrunde M-2: "zugeordnet" ist nur eine Erstattung mit Markierung 'zugeordnet' oder ein echter Korrekturbeleg (gutschrift_erteilt mit Bezug). Jeder andere Steuerteil
     // (meist UNBEKANNT aus der Umstellung bei Kern-Modus an, aber auch eine vom Nutzer gewählte Einstufung wie Vorsteuer) ist keine Zuordnung und wird unter der updateTime-Vorbedingung
     // ersetzt. Fünfte Korrekturrunde N-A, fachliche Entscheidung: Die ausdrückliche Zuordnung zum Verkauf ist die richtigere Behandlung einer Erstattung (Minderung der Umsatzsteuer im
     // Monat der Rückzahlung statt Vorsteuer oder Unbekannt) und kommt vom Nutzer selbst; sie ersetzt deshalb jede bisherige Einstufung. Die alte steht im Protokoll (vorher_hash und
     // details.vorher_steuerfall/vorher_beleg_art), nichts geht unbemerkt verloren.
     const echterKorrektur = istObjekt(e.steuer) && e.schema_version === 2 && e.steuer.beleg_art === 'gutschrift_erteilt' && istObjekt(e.steuer.bezug) && typeof e.steuer.bezug.korrigiert_beleg_id === 'string';
-    if (e.erstattung_status === 'zugeordnet' || echterKorrektur) {
+    // App-Auftrag 1 (Korrektur AQ H1): hat sich ein Altfeld nach der Zuordnung geändert (Drift-Wächter: driftStatus 'veraltet', legacy_hash passt nicht mehr), gilt der Beleg nicht mehr als zugeordnet; die neue Zuordnung
+    // wird angenommen (auch zu demselben Verkauf: der Steuerteil wird neu gebaut), unter der updateTime-Vorbedingung, mit Audit; festgeschriebene Zeiträume der bisherigen Wirkung sperren wie sonst.
+    let drift = false;
+    try { drift = istObjekt(e.steuer) && e.schema_version === 2 && Steuerkern.driftStatus(e) === 'veraltet'; } catch { drift = false; }
+    if ((e.erstattung_status === 'zugeordnet' || echterKorrektur) && !drift) {
       const bisher = echterKorrektur ? e.steuer.bezug.korrigiert_beleg_id : e.ursprung_id;
       if (bisher === body.ursprung_id) return antwort({ ok: true, code: 'bereits_zugeordnet', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id }, 200, cors);
       return fehlerAntwort(409, 'BEREITS_ZUGEORDNET', cors);
     }
     const o = istObjekt(orig.daten) ? orig.daten : {};
-    const abgelehnt = (grund) => (SPERR_GRUENDE.includes(grund) ? fehlerAntwort(409, 'GESPERRT', cors, { grund }) : fehlerAntwort(409, 'ZUORDNUNG_ABGELEHNT', cors, { grund }));
+    const abgelehnt = abgelehnt0;
     // gleiche Plattform (Quelle), Typ Einnahme, nicht gelöscht; Währung: Erstattung und Original ohne Fremdwährungshinweis
     if (o.typ !== 'rechnung_ausgehend' || o.quelle !== e.quelle || o.deleted === true || o.storniert === true) return abgelehnt('original_ungueltig');
     // Erstattung in Fremdwährung nur mit Option fremdwaehrung und gespeicherten Angaben (Feld fremd der Erstattung); ein Original in Fremdwährung prüft korrekturBauen (Kurs endgültig?)
@@ -91,7 +119,8 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
       try {
         const liste = await listeAlle(fs, `users/${uid}/festschreibung`);
         const fest = liste.dokumente.filter((d) => ['festgeschrieben', 'sperre_laeuft'].includes(d.daten && d.daten.status)).map((d) => String(d.pfad).split('/').pop());
-        if (fest.length && wirkPerioden({ ...e, id: body.erstattung_id }, profil).some((x) => fest.includes(x))) return abgelehnt('zeitraum_festgeschrieben');
+        const treffer = fest.length ? wirkPerioden({ ...e, id: body.erstattung_id }, profil).filter((x) => fest.includes(x)) : [];
+        if (treffer.length) return abgelehnt('zeitraum_festgeschrieben', ersteFestePeriode(treffer));
       } catch (err) { if (err instanceof BudgetFehler) throw err; return fehlerAntwort(503, 'LESEFEHLER', cors); }
     }
     const art = e.korrektur_art === 'rueckbuchung' ? 'rueckbuchung' : 'erstattung';
@@ -101,7 +130,7 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
       orig: { id: body.ursprung_id, daten: o }, erst: { betrag: e.betrag, quelle: e.quelle, createdAt: e.createdAt, buchungstext: e.buchungstext, name: e.name, absender: e.absender },
       felder: kodiereFelder(e), zeit, basis, optionen, fremdErst,
     });
-    if (r.grund) return r.grund === 'lesefehler' ? fehlerAntwort(503, 'LESEFEHLER', cors) : abgelehnt(r.grund);
+    if (r.grund) return r.grund === 'lesefehler' ? fehlerAntwort(503, 'LESEFEHLER', cors) : abgelehnt(r.grund, r.periode_id || null);
     const felder = { ...r.zusatz, steuer: r.steuer, schema_version: 2, ...(r.overrides ? { betrag: r.overrides.betrag, betrag_netto: r.overrides.betrag_netto, buchungstext: r.overrides.buchungstext } : {}) };
     const maske = [...Object.keys(felder), 'erstattung_grund', ...r.entfernen]; // erstattung_grund (und bei Fremdwährung ust_unklar) ohne Wert: Feld wird gelöscht
     const write = schreibe.aendern(dokPfad(uid, body.erstattung_id), felder, maske, { updateTime: erst.updateTime });
@@ -111,7 +140,7 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
       // Fünfte Korrekturrunde N-A: vorher_hash über den bisherigen Steuerteil (und Markierung), damit die alte Einstufung nachweisbar ist; Klartext nur Steuerfall und Belegart (keine Beträge)
       vorher: { steuer: istObjekt(e.steuer) ? e.steuer : null, erstattung_status: typeof e.erstattung_status === 'string' ? e.erstattung_status : null, erstattung_grund: typeof e.erstattung_grund === 'string' ? e.erstattung_grund : null },
       nachher: { erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id }, zeit,
-      details: { weg: 'erstattung_zuordnen', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id,
+      details: { weg: 'erstattung_zuordnen', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id, ...(altfall ? { altfall: true } : {}), ...(drift ? { drift: true } : {}),
         vorher_steuerfall: istObjekt(e.steuer) && typeof e.steuer.steuerfall === 'string' ? e.steuer.steuerfall : null, vorher_beleg_art: istObjekt(e.steuer) && typeof e.steuer.beleg_art === 'string' ? e.steuer.beleg_art : null },
     });
     await fs.commit([write, ...audit.writes]);
