@@ -5,6 +5,7 @@
 // Original bezahlt/nicht gelöscht/Satz 19 oder 7/Status regel, Summe der Erstattungen höchstens Ursprungsentgelt (brutto und über den Kern, H1), Zeitraum der Rückzahlung nicht
 // festgeschrieben ('GESPERRT', erst nach Entsperren). Schalter erstattung_korrektur (mit AGB, Kern an), sonst 503 wie alle abgeschalteten regel/-Wege.
 // Idempotenz: dieselbe Zuordnung nochmal ergibt 200 'bereits_zugeordnet'; eine andere Zuordnung zu einer schon zugeordneten Erstattung 409 'BEREITS_ZUGEORDNET'.
+// Ersetzt wird jeder bisherige Steuerteil, der kein Korrekturbeleg ist (nicht nur UNBEKANNT); die alte Einstufung steht im Audit.
 // Geschrieben werden NUR steuer, schema_version, ursprung_id, erstattung_status (und die Markierungsfelder), die Altfelder bleiben, mit updateTime-Vorbedingung; im selben commit
 // ein Audit-Eintrag (Aktion erstattung_zuordnen, details nur IDs). Ratenlimit: das der Route /migration (120 je 10 Minuten).
 import * as Steuerkern from '../steuerkern/index.js';
@@ -57,8 +58,11 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     if (!orig) return fehlerAntwort(404, 'URSPRUNG_FEHLT', cors);
     const e = istObjekt(erst.daten) ? erst.daten : {};
     if (e.typ !== 'rechnung_eingehend' || e.erstattung !== true || !PLATTFORM_QUELLEN.includes(e.quelle) || e.deleted === true || e.storniert === true) return fehlerAntwort(409, 'KEINE_ERSTATTUNG', cors);
-    // Vierte Korrekturrunde M-2: "zugeordnet" ist nur eine Erstattung mit Markierung 'zugeordnet' oder ein echter Korrekturbeleg (gutschrift_erteilt mit Bezug). Ein Steuerteil
-    // UNBEKANNT (Umstellung, Kern-Modus an) ist keine Zuordnung und wird unter der updateTime-Vorbedingung ersetzt.
+    // Vierte Korrekturrunde M-2: "zugeordnet" ist nur eine Erstattung mit Markierung 'zugeordnet' oder ein echter Korrekturbeleg (gutschrift_erteilt mit Bezug). Jeder andere Steuerteil
+    // (meist UNBEKANNT aus der Umstellung bei Kern-Modus an, aber auch eine vom Nutzer gewählte Einstufung wie Vorsteuer) ist keine Zuordnung und wird unter der updateTime-Vorbedingung
+    // ersetzt. Fünfte Korrekturrunde N-A, fachliche Entscheidung: Die ausdrückliche Zuordnung zum Verkauf ist die richtigere Behandlung einer Erstattung (Minderung der Umsatzsteuer im
+    // Monat der Rückzahlung statt Vorsteuer oder Unbekannt) und kommt vom Nutzer selbst; sie ersetzt deshalb jede bisherige Einstufung. Die alte steht im Protokoll (vorher_hash und
+    // details.vorher_steuerfall/vorher_beleg_art), nichts geht unbemerkt verloren.
     const echterKorrektur = istObjekt(e.steuer) && e.schema_version === 2 && e.steuer.beleg_art === 'gutschrift_erteilt' && istObjekt(e.steuer.bezug) && typeof e.steuer.bezug.korrigiert_beleg_id === 'string';
     if (e.erstattung_status === 'zugeordnet' || echterKorrektur) {
       const bisher = echterKorrektur ? e.steuer.bezug.korrigiert_beleg_id : e.ursprung_id;
@@ -86,8 +90,12 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     const maske = [...Object.keys(felder), 'erstattung_grund']; // erstattung_grund ohne Wert: Feld wird gelöscht
     const write = schreibe.aendern(dokPfad(uid, body.erstattung_id), felder, maske, { updateTime: erst.updateTime });
     const audit = await auditSchreibvorgaenge(uid, docs.get(kopfPfad(uid)), {
-      aktion: 'erstattung_zuordnen', ziel: body.anfrage_id, vorher: null, nachher: { erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id }, zeit,
-      details: { weg: 'erstattung_zuordnen', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id },
+      aktion: 'erstattung_zuordnen', ziel: body.anfrage_id,
+      // Fünfte Korrekturrunde N-A: vorher_hash über den bisherigen Steuerteil (und Markierung), damit die alte Einstufung nachweisbar ist; Klartext nur Steuerfall und Belegart (keine Beträge)
+      vorher: { steuer: istObjekt(e.steuer) ? e.steuer : null, erstattung_status: typeof e.erstattung_status === 'string' ? e.erstattung_status : null, erstattung_grund: typeof e.erstattung_grund === 'string' ? e.erstattung_grund : null },
+      nachher: { erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id }, zeit,
+      details: { weg: 'erstattung_zuordnen', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id,
+        vorher_steuerfall: istObjekt(e.steuer) && typeof e.steuer.steuerfall === 'string' ? e.steuer.steuerfall : null, vorher_beleg_art: istObjekt(e.steuer) && typeof e.steuer.beleg_art === 'string' ? e.steuer.beleg_art : null },
     });
     await fs.commit([write, ...audit.writes]);
     return antwort({ ok: true, code: 'zugeordnet', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id }, 200, cors);

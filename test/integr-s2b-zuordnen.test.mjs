@@ -52,7 +52,7 @@ test('Erfolg: Erstattung ohne Bezug wird dem gewählten Verkauf zugeordnet, Korr
   assert.ok(audit, 'Audit-Eintrag');
   assert.equal(audit.details.erstattung_id, 'e1');
   assert.equal(audit.details.ursprung_id, 'o1');
-  assert.equal(JSON.stringify(audit).includes('59'), false, 'keine Beträge im Protokoll');
+  assert.equal(/59[.,]5|5950/.test(JSON.stringify(audit.details) + JSON.stringify(audit.nachher_hash)), false, 'keine Beträge im Protokoll (Klartext nur IDs, Steuerfall und Belegart)');
 });
 
 test('Wiederholung: dieselbe Zuordnung noch einmal = bereits_zugeordnet ohne Schreiben; eine andere Zuordnung zu einer schon zugeordneten Erstattung = 409 BEREITS_ZUGEORDNET', async () => {

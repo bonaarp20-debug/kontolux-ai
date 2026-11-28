@@ -30,6 +30,7 @@ export const api = {
   mollieEmbedded: new Map(), // Stufe 2b-I: Zahlungs-ID -> { refunds: [...], chargebacks: [...] }
 };
 
+// Fünfte Korrekturrunde N-C: bei verletzter updateTime-Vorbedingung antwortet der Mock wie das echte Firestore mit HTTP 400 FAILED_PRECONDITION (nicht 409)
 // Stufe 2b-I (vierte Korrekturrunde): updateTime je Dokument (Zähler), damit Vorbedingungen auf updateTime prüfbar sind
 const versionen = new Map();
 const ut = (pfad) => `2026-11-28T10:00:${String(versionen.get(pfad) || 0).padStart(2, '0')}.000000Z`;
@@ -89,7 +90,7 @@ globalThis.fetch = async (input, init = {}) => {
     for (const x of wr) {
       if (!x.update) continue;
       const pfad = x.update.name.slice('projects/kontolux-ai/databases/(default)/documents/'.length);
-      if (x.currentDocument?.updateTime && (!docs.has(pfad) || ut(pfad) !== x.currentDocument.updateTime)) { docs.clear(); for (const [k, v] of vorher) docs.set(k, v); return json(409, { error: { status: 'FAILED_PRECONDITION' } }); }
+      if (x.currentDocument?.updateTime && (!docs.has(pfad) || ut(pfad) !== x.currentDocument.updateTime)) { docs.clear(); for (const [k, v] of vorher) docs.set(k, v); return json(400, { error: { status: 'FAILED_PRECONDITION' } }); }
       if (x.currentDocument?.exists === true && !docs.has(pfad)) { docs.clear(); for (const [k, v] of vorher) docs.set(k, v); return json(404, { error: { status: 'NOT_FOUND' } }); }
       if (x.currentDocument?.exists === false && docs.has(pfad)) { docs.clear(); for (const [k, v] of vorher) docs.set(k, v); return json(409, { error: { status: 'ALREADY_EXISTS' } }); }
       const neu = { ...(docs.get(pfad) || {}) };
