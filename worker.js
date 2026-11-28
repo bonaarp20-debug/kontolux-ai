@@ -7800,6 +7800,18 @@ function nettoAusBrutto(brutto, mwst_satz) {
   return brutto;
 }
 
+// Datenschutz H-1 (Gegenlesung AH): Plattform-Belege tragen die Käufer-E-Mail bzw. den Käufernamen in absender. Die Tagesbeschreibung
+// (tagesdaten.beschreibung, tagesbuchungen, ausgabe_beschreibung_<Tag>) geht über den Chat-Kontext an die KI, darf also keine Käuferdaten enthalten.
+// Einnahme: "<Plattform>-Zahlung". Ausgabe: der Belegname (Produkt/Bestellnummer); ein Beleg kann mit tagesbeschreibung einen neutralen Text vorgeben.
+const TAGES_PLATTFORM_NAMEN = { stripe_webhook: 'Stripe', paypal_webhook: 'PayPal', shopify_webhook: 'Shopify', mollie_webhook: 'Mollie', digistore24_webhook: 'Digistore24', copecart_webhook: 'CopeCart', ablefy_webhook: 'Ablefy', sumup_webhook: 'SumUp' };
+export function plattformTagesBeschreibung(belegData, richtung, name) {
+  if (belegData && typeof belegData.tagesbeschreibung === 'string' && belegData.tagesbeschreibung) return belegData.tagesbeschreibung;
+  if (richtung === 'einnahme') {
+    const q = belegData && typeof belegData.quelle === 'string' ? belegData.quelle : '';
+    return `${Object.prototype.hasOwnProperty.call(TAGES_PLATTFORM_NAMEN, q) ? TAGES_PLATTFORM_NAMEN[q] : 'Plattform'}-Zahlung`;
+  }
+  return name;
+}
 export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
   // Ersatz für die Regel 'Betrag >= 0 und begrenzt' (TR-integration-006): kein Beleg mit 0, negativem, nicht endlichem oder über 10 Mio EUR liegendem Betrag.
   const bBetrag = belegData.betrag;
@@ -7879,7 +7891,7 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
   if (belegData.bezahlt) {
     try {
       const richtung = belegData.typ === 'rechnung_ausgehend' ? 'einnahme' : 'ausgabe';
-      const beschreibung = richtung === 'einnahme' ? (belegData.absender || '') : name;
+      const beschreibung = plattformTagesBeschreibung(belegData, richtung, name); // Datenschutz H-1: nie Käufer-E-Mail/-Name in tagesdaten (geht in den KI-Chat-Kontext)
       const gebuchterTag = await buchTagesBewegung(userId, adminToken, richtung, belegData.betrag, beschreibung);
       await setzeGebuchterTag(userId, adminToken, docId, gebuchterTag);
     } catch (e) {
@@ -9026,6 +9038,7 @@ async function mollieErstattungenBuchen(userId, payment, apiKey, env, adminToken
       mwst_satz: 'keine',
       quelle: 'mollie_webhook',
       name: `Mollie-${p.art}${beschreibung ? `: ${beschreibung}` : ''} ${monatJahr}`,
+      tagesbeschreibung: `Mollie-${p.art}`, // Händlertext (payment.description) kann einen Kundennamen enthalten: nicht in ausgabe_beschreibung_<Tag> (KI-Chat-Kontext)
       buchungstext: `Mollie-${p.art} zu ${payment.id}${p.text ? ` – ${p.text}` : ''}`
     };
     // BP-21a-W: Erstattung mit Bezug; Land aus dem Zahlungsobjekt, Original-ID wie writeBelegAsAdmin sie aus dem Schlüssel bildet
