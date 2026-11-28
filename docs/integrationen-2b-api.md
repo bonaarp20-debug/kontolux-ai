@@ -156,3 +156,93 @@ App-Hinweise: Kandidatenliste wie in 2.2. Nach 200 den Beleg neu lesen. Bei `ZUO
   - **Rückbuchungen:** Die Aufhebung (`chargeback.canceled`) bucht die Gegenbuchung nur in Höhe der Rückbuchungen, zu denen ein Beleg existiert. Dafür steht je Reservierung das Feld `b_<hash>` (Beleg-ID) im Summendokument; die Aufhebung liest für jede noch nicht bestätigte Reservierung diesen Beleg (ein Lesezugriff, im Regelfall keiner). Fehlt der Beleg, wird die Rückbuchung nicht angerechnet (Protokoll: "Rückbuchung ohne Beleg nicht angerechnet, bitte prüfen"); ist die Reservierung noch keine 2 Minuten alt, antwortet der Handler 503 (der Beleg kann gerade geschrieben werden). Ohne diese Prüfung hätte die Gegenbuchung die Einnahme doppelt gebucht (Probe R9). Bleibt die Rückbuchung unbelegt, ist sie unterbucht (Einnahme zu hoch um deren Betrag), nie doppelt.
   - **Restfall:** Wird eine nicht belegte Rückbuchung nach der Aufhebung (nach 2 Minuten, Aufhebung 200 verworfen) doch noch wiederholt, bucht sie ohne die Gegenbuchung; Ablefy stellt die Aufhebung nach einer 200-Antwort nicht erneut zu. Sehr selten (Wiederholung nach mehr als 2 Minuten, nachdem die Aufhebung schon kam) und im Protokoll als "bitte prüfen" sichtbar.
   - Im Protokoll steht bei jedem Belegfehler mit stehender Reservierung "Ablefy-Reservierung ohne bestätigten Beleg" (ohne Personenbezug); damit ist die Grenze auszählbar.
+
+---
+
+# Nachtrag Stufe 2b-II (Worker, 28.11.2026): Fremdwährung, Kurstabelle, Erstattungen in Fremdwährung, Kleinunternehmer, Restbetragsregel
+
+Alles hinter Schaltern in `config/features` (fehlt oder nicht lesbar = aus). Bericht: `docs/stufe2b2-worker-bericht.md`. Kern der Kopie: `2026.11.28-28`. **Mit beiden neuen Schaltern aus ist jede Ausgabe des Workers byte-gleich zum Stand `bee6c57`** (Rückfalltest `test/integr-2b2-rueckfall.test.mjs`). Einschränkung: `erstattung_korrektur` schaltet jetzt auch die Kern-Option `plattform_erstattung` ein (Restbetragsregel K9, Kleinunternehmer K10, Rückbuchungs-Hinweis K11): dort ändern sich die Fälle 50 + 50 auf 100, Kleinunternehmer-Erstattungen und Rückbuchungen (siehe 12.3).
+
+## 11. Schalter
+
+| Name | Wirkung | AGB | Kern |
+|---|---|---|---|
+| `fremdwaehrung` | schreibt das Feld `fremd` an Einnahmen in Fremdwährung, trägt den BMF-Kurs nach (sofort und im Tageslauf), Erstattungen in Fremdwährung als Korrekturbeleg, DATEV mit Kursdifferenz. Kern-Option `fremdwaehrung` | ja (wie `erstattung_korrektur`: Zustimmung ab Fassung `2026-11-15-1`, `FEATURES_AGB_2B2`, vorläufig bis zur AGB-Prüfung O8/J1) | ja (`kern_max 'aus'` schaltet ihn aus) |
+| `ust_kurse` | Kurstabelle `config/ust_kurse_<JJJJ>` füllen (Cron), Endpunkt `POST /ust-kurs` | nein | nein |
+
+Für die App (`regel/loader.js`, A1): beide Namen in `FEATURES` und `STANDARD_AUS`; `fremdwaehrung` und `erstattung_korrektur` in die AGB-Liste (Release B). Der Worker bindet beide Kern-Optionen an die Zustimmung zur Fassung B (`FEATURES_AGB_2B2`, `kernOptionenFuerKonto`), genau wie die Kern-Liste `KERN_FEATURES_AGB.B`. Sonst weicht die Festschreibung mit `KERN_OPTIONEN_ABWEICHUNG` ab. Funktionsanzahl im Lader: 27 plus `erstattung_korrektur`, `fremdwaehrung_sperre`, `fremdwaehrung`, `ust_kurse` = 31, Grenze im Dokument 40.
+
+**Einschalt-Reihenfolge (Bauplan 8.1):** Worker deployen (alle neuen Schalter aus), App deployen, `ust_kurse` an (Tabelle füllt sich ohne Wirkung), `erstattung_korrektur` für ein Testkonto, Gate, alle; dann `fremdwaehrung` für ein Testkonto, Gate, alle. `fremdwaehrung_sperre` kann an bleiben (vorläufige Belege tragen sie ohnehin).
+
+## 12. Neue Felder und Antworten
+
+### 12.1 Feld `fremd` an Einnahmen in Fremdwährung (nur mit `fremdwaehrung`)
+
+Oberste Ebene des Dokuments, nicht in `steuer`. Datenvertrag Bauplan Y 2.1:
+
+| Feld | Inhalt |
+|---|---|
+| `version` | `1` |
+| `waehrung` | `USD`, `GBP`, `JPY` … (nie `EUR`) |
+| `betrag_cent` | Kundenbetrag in 1/100 der Währungseinheit (JPY 10.000 = 1.000.000). `null` bei Währungen mit drei Nachkommastellen (`status 'nicht_unterstuetzt'`) |
+| `art` | `'brutto'` (immer; bei Digistore24/CopeCart: Verkäuferanteil mit USt in der Währung, wie die Handler ihn schon bilden) |
+| `satz_bp` | `1900`, `700` oder `0` (Kleinunternehmer) aus der Integrationseinstellung. Ohne gewählten Satz: **kein** Feld `fremd`, der Beleg bleibt offen wie heute |
+| `kurs` | **immer Text** (`'1.1202'`) oder `null`. Eine Zahl würde der Kern still verwerfen |
+| `kurs_quelle` | `'bmf_monat'`; `'ezb_periodenende_oss'` nur bei `status 'oss_ezb'` (Shopify-Kunde in der EU mit `plattform`-Feature, kein BMF-Nachtrag) |
+| `kurs_monat`, `kurs_bezug`, `kurs_beleg { gz, datum_schreiben, url, version_param, abruf, sha256 }`, `euro_cent` | vom Nachtrag; `euro_cent` nur Anzeige, der Kern rechnet nach |
+| `status` | `vorlaeufig_kurs_fehlt` · `endgueltig` · `nicht_unterstuetzt` · `mischsatz` · `klaerung_managed_markets` · `oss_ezb` |
+| `plattform` | `{ euro_brutto_cent, euro_netto_cent, gebuehr_euro_cent, kurs_text, quelle_feld }`, alles optional. `euro_brutto_cent` = Gutschrift vor gesondert ausgewiesener Gebühr |
+
+Nach dem Nachtrag (`status 'endgueltig'`) tragen die **Altfelder** den Euro-Betrag (Träger der Zahl für alle Aufrufer von `belegFuerKern`): `betrag` = BMF-Euro, `betrag_netto`, `mwst_satz`, `kategorie`, `sachkonto`; `ust_unklar` ist gelöscht; der Buchungstext ohne die Fremdwährungs-Hinweise, mit "Umgerechnet aus 59,50 USD zum Monatskurs des Bundesfinanzministeriums für Oktober 2026 (1 EUR = 1,1202 USD)". Vorher (`vorlaeufig_kurs_fehlt` und die anderen Status außer `endgueltig`): Sofortsperre wie in 2b-I (`ust_unklar`, Hinweistext, Altfeld `betrag` = Fremdbetrag als Zahl, **nicht** als Euro lesen). Erkennung in der App: `fremd.status`, nicht der Text.
+
+Die App darf Altfelder eines Belegs mit `fremd.status 'endgueltig'` nicht ändern (Betrag, Satz, Kategorie): der Kern schließt den Beleg sonst mit `W_FREMD_BETRAG_ABWEICHEND` aus.
+
+### 12.2 Erstattung in Fremdwährung (nur mit `fremdwaehrung` und `erstattung_korrektur`)
+
+- Original mit `fremd.status 'endgueltig'` und derselben Währung: Korrekturbeleg wie in 2.2, zusätzlich `steuer.rueckzahlung = { datum, betrag_cent, abfluss_cent }`. `betrag_cent` = Ursprungsanteil (Ursprungskurs, `fremdAnteilEuroCent`, der Teil, der den Fremdbetrag aufbraucht, nimmt den Rest). `abfluss_cent` = tatsächlicher Abfluss laut Plattform (Stripe: `balance_transaction` der Erstattung, nur mit API-Schlüssel; PayPal: `seller_payable_breakdown`; Mollie: `settlementAmount` der Erstattung); fehlt er: gleich `betrag_cent`, im Buchungstext "Abfluss in Euro nicht gemeldet".
+- Altfelder der Erstattung: `betrag` = **Abfluss** (nicht der Ursprungsanteil), `betrag_netto` gleich, `ust_unklar` gelöscht, Hinweise aus dem Buchungstext, dafür "Erstattung 29,75 USD zum Kurs des Verkaufs (2026-10): Minderung 26,56 EUR, abgeflossen 26,00 EUR". `legacy_hash` über diese Altfelder.
+- Feld `fremd` an der Erstattung: `{ version 1, waehrung, betrag_cent (Währung), art 'brutto', kurs, kurs_regel 'ursprungskurs', kurs_monat, euro_cent, plattform { euro_brutto_cent: Abfluss } }`.
+- Neuer Grund `erstattung_grund 'kurs_offen'`: Das Original hat noch keinen Kurs. Der Beleg trägt dann `fremd` (Betrag in der Währung) und `erstattung_bezug { ref, beleg_ids }`; der Kursnachtrag im Tageslauf baut den Korrekturbeleg, sobald das Original endgültig ist (der Grund wird dabei gelöscht). Ist er dann nicht baubar, wechselt der Grund (`ueber_ursprungsentgelt` usw.).
+- Erstattung in Euro zu einem Verkauf in Fremdwährung und umgekehrt: `erstattung_grund 'fremdwaehrung'`. Original ohne `fremd`: wie in 2b-I.
+- `erstattung_zuordnen` (Abschnitt 6) gilt mit denselben Regeln (Fremdwährung aus dem Feld `fremd` der Erstattung, Kleinunternehmer, Restbetrag); neuer Ablehnungsgrund `kurs_offen` (409 `ZUORDNUNG_ABGELEHNT`).
+
+### 12.3 Kern-Optionen des Kontos in der Erstattung (AL M1)
+
+Der Worker übergibt dem Kern jetzt die Kern-Optionen des Kontos (`kernOptionenFuerKontoLaden`) statt `{}`:
+- **Restbetragsregel (K9):** 50 + 50 auf 100,00 und 33,33 + 33,33 + 33,34 sind Korrekturbelege; der letzte Teil nimmt Netto und USt als Rest, die Summe der Minderungen ist das Original auf den Cent. Der Grund `kern_summe` bleibt als Sicherung, tritt aber bei glatten Teilerstattungen nicht mehr auf. Bei mehr als dem Original: `ueber_ursprungsentgelt`. Das gespeicherte `steuer` jedes Teils bleibt die Einzelrechnung; der Rest entsteht in der Kern-Wirkung.
+- **Kleinunternehmer (K10):** Original und Rückzahlung im Status `ku`: Korrekturbeleg mit `steuerfall 'A_KU'` (kein USt-Teil, EÜR Kz 183, Vermerke `ku_umsatz_minderung` bzw. `ku_umsatz_ueberhang`). Der Grund `status_nicht_regel` bleibt bei einem Statuswechsel zwischen Verkauf und Rückzahlung.
+- **Rückbuchung (K11):** Kennzeichen `rueckbuchung` am Korrekturbeleg, der Kern hängt `W_RUECKBUCHUNG` an; keine Zeile 51.
+
+### 12.4 Klärliste und Festschreibung
+
+- `users/{uid}/klaerliste_kurs/{belegId}` `{ beleg_id, grund 'zeitraum_festgeschrieben', perioden, waehrung, kurs_monat, euro_cent, erkannt_am }`: Der Kursnachtrag hat einen Beleg **nicht** geändert, weil ein UStVA- oder EÜR-Zeitraum festgeschrieben ist (V7). Die App zeigt die Liste (A5); der Nachtrag wiederholt sich täglich, nach Entsperren des Zeitraums läuft er durch.
+- `POST /festschreibung` `festschreiben`: Antwort `UNVOLLSTAENDIG_NICHT_BESTAETIGT` und Protokolleintrag `festschreibung_start` tragen `vorlaeufige_kurs_belege` (Zahl, nur wenn > 0): Belege in Fremdwährung ohne Kurs im Zeitraum. Sie sind Zwischenstand (zählen nirgends), die Festschreibung sperren sie nicht.
+- Sammelklärung: Belege mit `fremd.status` ungleich `endgueltig` und Belege mit Fremdwährungshinweis klärt sie nicht (Code `fremdwaehrung`), auch ohne den Schalter `fremdwaehrung_sperre`, sobald `fremdwaehrung` an ist.
+- Protokoll `audit_v2`: Aktion `kurs_nachtrag` (details nur Zähler, Monate und bis zu fünf IDs, keine Beträge).
+
+## 13. Neue Route `POST /ust-kurs` (Firebase-ID-Token, bestätigte E-Mail, Ratenlimit 60 je 10 Minuten)
+
+Body `{ "monat": "2026-10", "waehrung": "USD" }`. Nur mit Schalter `ust_kurse` (sonst 503 `VORUEBERGEHEND_ABGESCHALTET` / `FEATURE_AUS`).
+
+| Status | Antwort |
+|---|---|
+| 200 | `{ ok: true, kurs: '1.1202', monat, waehrung, quelle: 'BMF', lizenz: 'DL-DE-BY-2.0', quelle_text, beleg { gz, datum_schreiben, url, version_param, abruf, sha256 } }` |
+| 404 | `KURS_NICHT_VERFUEGBAR` (Monat noch nicht veröffentlicht); wenn ein früherer Monat vorliegt, zusätzlich `schaetzung { monat, kurs, nur_schaetzung: true }` (nur zur Anzeige, nie in einer Summe) |
+| 404 | `WAEHRUNG_AUSGESETZT` (RUB) |
+| 400 | `SCHLUESSEL_UNBEKANNT`, `MONAT_UNGUELTIG`, `WAEHRUNG_UNGUELTIG` |
+| 401/403 | kein Token / E-Mail nicht bestätigt |
+
+Die Lizenzzeile "Umrechnungskurse: Bundesministerium der Finanzen, Datenlizenz Deutschland – Namensnennung – Version 2.0" gehört in Hilfe oder Impressum und an den Beleg (`quelle_text`).
+
+## 14. Cron und Betrieb
+
+- Cron `0 3 * * *` (bestehend, `wrangler.toml` unverändert): nach den Löschläufen (1) Kurstabelle (Feature `ust_kurse`): fehlende Monate Januar bis Vormonat von der BMF-Portalseite holen (Link mit Versionsparameter jedes Mal neu gelesen), CSV (ISO-8859-1) streng prüfen, gegen das EZB-Monatsmittel prüfen (über 0,5 %: nicht übernehmen, Alarm; EZB nicht erreichbar: nichts übernehmen), ablegen (nie überschreiben, Abweichung nur Alarm); am fünften Werktag ohne Vormonat Alarm. (2) Kursnachtrag für Konten aus der KV-Liste `kursoffen:v1:<uid>` (höchstens 30 Konten und 40 Belege je Konto und Lauf, Cursor `kursoffen-cursor:v1`).
+- Alarmweg (O5): Log `ust_kurse_alarm` und Admin-Protokoll (`ust_kurse_<code>`, nur Monat, Währung, Zahl), keine Mail. Codes: `link_fehlt`, `format_geaendert`, `ezb_abweichung`, `kurs_geaendert`, `kurs_fehlt_5_werktag`.
+- Notaus: `fremdwaehrung` aus stoppt Nachtrag, Feld `fremd` und Erstattungen in Fremdwährung; schon nachgetragene Belege bleiben in Euro. Die Kern-Optionen werden dann ausgeschaltet: **die Kursdifferenz fehlt in EÜR und DATEV** (Gewinn um die Differenz zu hoch), die Umsatzsteuer bleibt richtig (Altfelder in Euro). Beim Wiedereinschalten rechnet der Kern wieder mit. `erstattung_korrektur` aus: der letzte Teil einer glatten Teilerstattung wird wieder `kern_summe`, Kleinunternehmer-Erstattungen `status_nicht_regel`; DATEV bucht Korrekturbelege des Webhook-Wegs weiter über B-1 (Kontolux und DATEV laufen dann bei Restbeträgen um 1 Cent auseinander).
+
+## 15. DATEV (Stufe 2b-II)
+
+- Einnahme in Fremdwährung mit `fremd.status 'endgueltig'`: wie eine Euro-Einnahme (Altfelder). Mit `fremd.status` `vorlaeufig_kurs_fehlt`, `mischsatz`, `klaerung_managed_markets`, `nicht_unterstuetzt`, `oss_ezb`: **nicht im Stapel**, Warnung "N Plattformbeleg(e) in Fremdwährung ohne endgültigen Kurs stehen NICHT im Stapel".
+- Kursdifferenz (nur mit der Kern-Option `fremdwaehrung` des Kontos): eigene Zeile am Zahlungstag, ohne Schlüssel, gegen das Bankkonto der Einnahme; Aufwand (Haben) bei negativer, Ertrag (Soll) bei positiver Differenz. **Konten (O6 offen, Sekundärquelle steuerschroeder.de, Rechtsstand 30.06.2026): SKR03 2150 (Aufwand) / 2660 (Ertrag), SKR04 6880 / 4840.** Ob für realisierte Differenzen das Paar "nicht § 256a HGB" (2151/2661, 6881/4847) gehört, ist an einer Stelle änderbar (`KURSDIFFERENZ_KONTEN`, `regel/datev-export-regeln.js`) und die Warnung nennt die Konten. Ohne Euro-Gutschrift der Plattform (oder Netto ohne Gebührenangabe) keine Zeile, Warnung "ohne Euro-Betrag der Plattform".
+- Erstattung in Fremdwährung: B-1 mit `rueckzahlung.betrag_cent`, dazu Kursdifferenz-Zeile in Höhe der Differenz zu `abfluss_cent`.
+- Teilerstattungen bis zum vollen Betrag: Warnung zur 1-Cent-Abweichung (DATEV rechnet die USt je Zeile), keine Zusatzbuchung.

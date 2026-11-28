@@ -1,0 +1,109 @@
+# Stufe 2b-II, Worker-Teil: Bericht (28.11.2026)
+
+Gebaut im Worker-Arbeitsbaum `/Users/jona/Desktop/integr-wt/KontoluxWorker`, Zweig `integrationen` (Basis `bee6c57`). Bauplan `docs/integrationen-analyse/Y-bauplan-2b2.md` (W1 bis W6, Datenvertrag 2.1 bis 2.3), Kern-Bericht `docs/stufe2b2-kern-bericht.md` (Auftrag W4, Abschnitt 8), Gegenlesung AL (M1). Kein Deploy, kein Push, kein Tag, kein Netz. `wrangler.toml`, `firestore.rules` und `config/features` sind nicht geändert; beide neuen Schalter (`fremdwaehrung`, `ust_kurse`) sind aus. Das ist keine Steuerberatung, Hinweistexte sind Entwürfe. API-Beschreibung: `docs/integrationen-2b-api.md` (Nachtrag ab Abschnitt 11).
+
+## 1. Kern-Kopie (Schritt 0)
+
+Die uncommittete -27-Kopie wurde mit `git restore steuerkern` verworfen, dann `node scripts/sync-steuerkern.mjs --ausfuehren --nach /Users/jona/Desktop/integr-wt/KontoluxWorker` (nur dieser Pfad) aus dem App-Worktree (Kern `2026.11.28-28`, Commit `c0700e7`). Der Handedit-Schutz blockierte nicht. `sync --pruefen --streng` OK (auch mit `--nach` auf den Worktree), `pruefe-kern-paritaet --streng` OK, `test/steuerkern-paritaet.test.mjs` grün. Eigener Commit `9140306`. Das Hauptverzeichnis `/Users/jona/Desktop/KontoluxWorker` wurde nicht beschrieben (`git status` dort leer).
+
+## 2. Commits (alle mit Co-Authored-By-Zeile, alle lokal)
+
+| Hash | Inhalt |
+|---|---|
+| `9140306` | Kern-Kopie -28 (nur generiert) |
+| `1956b77` | Rückfalltest gegen `bee6c57` (Szenarien plus Golden) |
+| `b0c6d18` | W6: Schalter, Kern-Abhängigkeit, AGB-Bindung, Versionsliste -28 |
+| `5d9aa4e` | W1: Kurstabelle, Parser, EZB-Gegenprobe, Cron, `POST /ust-kurs` |
+| `2f8c508` | W2/W3: Feld `fremd` (alle Plattformen), Kursnachtrag |
+| `a4fbcea` | W4: Erstattungen (K9, K10, K11, Fremdwährung), alle Punkte aus AL M1 |
+| `4c47b1f` | W5: DATEV |
+| `933e114` | W6 Rest: Sammelklärung, Festschreibung |
+
+Dazu die Doku (dieser Bericht, API-Nachtrag), siehe letzter Commit.
+
+## 3. Was gebaut ist
+
+### Rückfalltest (Vorgabe: Schalter aus, byte-gleich zu `bee6c57`)
+`test/integr-2b2-szenarien.mjs` fährt acht Plattformen (Stripe, PayPal, Mollie, Digistore24, CopeCart, Shopify, Ablefy je EUR und USD, Stripe JPY und Kleinunternehmer, Erstattungen in EUR und USD) in vier Schalterkombinationen (`fremdwaehrung_sperre` und `erstattung_korrektur` je an/aus, die neuen Schalter fehlen) und dumpt die Dokumente des Kontos (normiert: `createdAt`, Datum, zufällige IDs, Kern-Version). Das Golden `test/integr-2b2-rueckfall-golden.json` wurde **vor dem Umbau** erzeugt und zusätzlich gegen einen frischen Checkout von `bee6c57` bestätigt (`bee6c57 == Golden: true`). `test/integr-2b2-rueckfall.test.mjs` vergleicht byte-genau, grün über alle Schritte.
+
+### W6 (Schalter und Listen, `regel/gemeinsam.js`)
+`FEATURE_FREMDWAEHRUNG`, `FEATURE_UST_KURSE`, `FEATURES_INTEGRATIONEN_2B2`; `fremdwaehrung` in `KERN_ABHAENGIG`; `FEATURES_AGB_2B2 = [erstattung_korrektur, fremdwaehrung]` bindet beide Kern-Optionen an die Zustimmung zur Fassung B (`kernOptionenFuerKonto`, `kernOptionenBrauchenZustimmung`), wie die Kern-Liste `KERN_FEATURES_AGB.B`; `FEATURES_AGB_RELEASE_B` (paritätsgetestet gegen den Lader) bleibt unverändert. `test/kern-20-texte.test.mjs` und `test/eb-kern-optionen.test.mjs` auf -27/-28 und die zwei neuen Optionen. Festschreibung nennt `vorlaeufige_kurs_belege` (Antwort `UNVOLLSTAENDIG_NICHT_BESTAETIGT` und Protokoll), sperrt nicht. Sammelklärung sperrt vorläufige Belege über `fremd.status` (auch ohne `fremdwaehrung_sperre`).
+
+### W1 (`regel/ust-kurse.js`)
+Parser für die BMF-CSV (ISO-8859-1, Semikolon, Dezimalkomma, Zellen "1,1202 USD", Kopf mit Fußnotenmarken): prüft Kopf (zwölf Monate in Folge) und jede Zelle streng (Ziffern in falschem Format, wechselnde Währung, Kurs 0, weniger als 20 Währungen: Abbruch mit Alarm, nie raten); Kurs als Text mit Punkt, nie gerundet. Link von der Portalseite jedes Mal neu gelesen (nur Host `www.bundesfinanzministerium.de`, `&amp;` aufgelöst). EZB-Gegenprobe: eine Mehrwährungs-Abfrage je Monat (`D.USD+GBP+….EUR.SP00.A`), Monatsmittel, über 0,5 %: nicht übernehmen, Alarm; EZB nicht erreichbar: nichts übernehmen. Ablage `config/ust_kurse_<JJJJ>` nach Bauplan 5.2 (ganzer Jahresstand mit `updateTime`-Vorbedingung, gespeicherter Monat wird nie überschrieben, abweichende Neuabfrage nur Alarm `kurs_geaendert`). Alarm am fünften Werktag ohne Vormonat (einmal je Tag über KV). Tageslauf im bestehenden Cron `0 3 * * *` (Zweig `GESPERRT_LOESCH_CRON`, `wrangler.toml` unverändert). `POST /ust-kurs` (Token, E-Mail, Ratenlimit 60/10 min, KV `ustkurs:v1:<JJJJ-MM>:<W>`, Antwort mit Quelle und Lizenz, bei fehlendem Monat `schaetzung` mit Vormonatskurs nur zur Anzeige).
+
+### W2 (`regel/fremd-feld.js`, Hooks in `worker.js`)
+`fremdwaehrungAnwenden` merkt Währung und Kundenbetrag in `belegData.fremdInfo` (nur Daten, wird nie geschrieben, solange der Schalter aus ist). Die Handler ergänzen die Euro-Gutschrift der Plattform: Stripe (nur mit API-Schlüssel: `balance_transaction` über die Charge), PayPal (`seller_receivable_breakdown`), Mollie (`settlementAmount`), Shopify (V5: `total_price_set.presentment_money` für Shop in EUR und Kunde in Fremdwährung, `shop_money` als Plattform-Gutschrift; Managed Markets über dokumentierte Kennungen, `channel_liable`, Mischsatz); Digistore24, CopeCart, Ablefy ohne Euro-Angabe (nicht belegt). `writeBelegAsAdmin` schreibt `fremd` (Status `vorlaeufig_kurs_fehlt`, Sofortsperre S0 bleibt), merkt das Konto im KV vor und trägt den Kurs sofort nach, wenn der Monat in der Tabelle steht. Grenzfälle: JPY (Rohwert mal 100), drei Nachkommastellen und Währungen ohne BMF-Kurs (`nicht_unterstuetzt`), kein gewählter Satz (kein `fremd`, bleibt offen wie heute), Auslandskunde (kein `fremd`, außer Shopify-EU-Kunde mit `plattform`: `oss_ezb`, kein BMF-Nachtrag).
+
+### W3 (`regel/kurs-nachtrag.js`)
+Monat aus dem Kern-Beleg (`Steuerkern.fremdKursMonat`, Ist = Zahlung, Soll = Leistung, Berliner Tag; gespeichertes `steuer` zählt nur mit Leistungstag, sonst der Beleg aus den Altfeldern), Euro-Betrag aus `Steuerkern.fremdUmrechnen`. Im selben PATCH mit `updateTime`-Vorbedingung: `fremd` (Kurs als Text, Monat, Bezug, `kurs_beleg`, `euro_cent`, `endgueltig`) und Altfelder (`betrag`, `betrag_netto`, `mwst_satz`, `kategorie`, `sachkonto`, `ust_unklar` weg, Hinweise raus; `betrag` als `doubleValue`). **Vorher prüft der Kern nach** (`alleWirkungen` mit Option `fremdwaehrung`): würde er den Beleg ausschließen, wird nichts geschrieben. Festgeschriebener UStVA- oder EÜR-Zeitraum (neue und bisherige Wirkung): Beleg bleibt, Eintrag in `users/{uid}/klaerliste_kurs/{belegId}` (V7). Ein Audit-Eintrag je Schreibvorgang (`kurs_nachtrag`, nur Zähler, Monate, IDs). Kern-Modus `an`: gespeichertes `steuer` wird über den Schreibweg neu gebildet (sonst entfernt), damit der Drift-Wächter passt. Tageslauf: Konten aus der KV-Liste `kursoffen:v1:<uid>` (30 Konten, 40 Belege, Cursor), monatlicher Prüflauf der schon endgültigen Belege auf geänderten Kursmonat (Soll/Ist-Wechsel). Danach der Nachbau wartender Erstattungen (`kurs_offen`).
+
+### W4 (`regel/erstattung-korrektur.js`, `regel/erstattung-zuordnen.js`) und AL M1
+- **`kernNimmtKorrekturAn`** nimmt K10-Kleinunternehmer-Erstattungen an (keine USt-Minderung, Kz 183 berechnet, Vermerke `ku_umsatz_minderung`/`ku_umsatz_ueberhang` mit Status `information` erlaubt, alles andere nicht) und bekommt die **Kern-Optionen des Kontos** (`kontoKern`, über `kernOptionenFuerKontoLaden`, auch in `erstattung_zuordnen`) statt `{}`: K9 greift, `kern_summe` fällt bei glatten Teilerstattungen weg.
+- **`migrationsPlan(…, { kern_version, regeln: { plattform_erstattung } })`**, Kleinunternehmer-Zweig: Original und Rückzahlung im Status `ku`, Steuerfall `A_KU`; Statuswechsel dazwischen bleibt `status_nicht_regel`.
+- **Fremdwährung:** Ursprungsanteil mit `fremdAnteilEuroCent(…, { fruehere_fremd_cent, fruehere_euro_cent })` (der letzte Teil nimmt den Rest), `steuer.rueckzahlung.abfluss_cent` (Abfluss laut Plattform, sonst gleich dem Ursprungsanteil mit Hinweis im Buchungstext), **Altfeld `betrag` = Abfluss** (Datenvertrag Y 2.3), `betrag_netto` gleich, `ust_unklar` weg, Hinweise im Buchungstext ersetzt, `legacy_hash` über diese Altfelder, Feld `fremd` an der Erstattung (`kurs_regel 'ursprungskurs'`). **Drift-Gegenprobe:** `steuerGueltig` mit den Optionen plus feste Gleichungen (`betrag` Altfeld = `abfluss_cent`, `rueckzahlung.betrag_cent` = Ursprungsanteil), sonst Grund `drift`. `ueber_ursprungsentgelt` wird gegen die Fremdbeträge des Originals (und den Ursprungs-Euro) geprüft, nie gegen Abflüsse.
+- **Neuer Grund `kurs_offen`:** Original noch ohne Kurs. Beleg trägt `fremd` und `erstattung_bezug`; der Tageslauf baut den Korrekturbeleg nach dem Kursnachtrag (Grund wird gelöscht). Euro-Erstattung zu Fremdwährungs-Original und umgekehrt: `fremdwaehrung`.
+- `steuerGueltig` in `regel/drift.js` nimmt optional Optionen entgegen. Stripe/PayPal/Mollie liefern den Abfluss (Stripe: `balance_transaction` der Erstattung nur mit Schlüssel).
+
+### W5 (DATEV, `worker.js`, `regel/datev-export-regeln.js`)
+Erkennung nicht mehr nur über den Text: `fremd.status` ungleich `endgueltig` hält Belege aus dem Stapel (Warnung "ohne endgültigen Kurs"); nach dem Nachtrag wie eine Euro-Einnahme. Kursdifferenz als eigene Zeile (Datum Zahlungstag, ohne Schlüssel, Bankkonto der Einnahme; Aufwand Haben, Ertrag Soll) auf SKR03 2150/2660 und SKR04 6880/4840 (`KURSDIFFERENZ_KONTEN`, eine Stelle, Warnung nennt die Konten), nur mit der Kern-Option `fremdwaehrung` (Notaus). Ohne Euro-Gutschrift oder bei Netto ohne Gebührenangabe keine Zeile, Warnung. Erstattung in Fremdwährung über B-1 (Ursprungsanteil), Differenz zum Abfluss als Kursdifferenz-Zeile. Warnung zur 1-Cent-Abweichung bei Teilerstattungen bis zum vollen Betrag (DATEV rechnet je Zeile), keine Zusatzbuchung.
+
+## 4. Tests: rot, dann grün
+
+Alle neuen Tests wurden vor dem Code geschrieben und liefen rot (fehlende Module, fehlendes Verhalten); die Pfade danach grün.
+
+| Datei | Tests | Inhalt |
+|---|---|---|
+| `integr-2b2-rueckfall.test.mjs` | 2 | byte-gleich zu `bee6c57` |
+| `integr-2b2-schalter.test.mjs` | 9 | W6, Sammelklärung, Festschreibung |
+| `integr-2b2-kurse.test.mjs` | 15 | W1 (Parser, Link, EZB, Lauf, Alarm, Endpunkt) |
+| `integr-2b2-router.test.mjs` | 2 | `/ust-kurs` über den Router, Cron |
+| `integr-2b2-fremd.test.mjs` | 29 | W2/W3, G1, G5, G6, G8, G9 von Hand gerechnet, alle Plattformen |
+| `integr-2b2-erstattung.test.mjs` | 13 | W4: K9, K10, K11, K8 (G17, G18, E9), kurs_offen, Zuordnung |
+| `integr-2b2-datev.test.mjs` | 9 | W5 (auch im Zeitraum-Lauf) |
+
+Bestehende Tests angepasst, weil sie das **alte** Verhalten festhielten, das W4 laut Bauplan ablöst: sechs Tests in `integr-s2b-erstattung/-zuordnen/-gegenlesung` (50 + 50 auf 100 und 33,33 + 33,33 + 33,34 sind jetzt Korrekturbelege statt `kern_summe`, die Rest-Zahlen stehen in den Kern-Wirkungen G13 bis G15; Kleinunternehmer ist jetzt `A_KU` statt `status_nicht_regel`), `test/ec-release-c.test.mjs` (Bindung der 2b-II-Regeln) und das Test-Mock `test/integr-s1-helfer.mjs` (Abfragen liefern die echte `updateTime`, nötig für die Vorbedingung des Nachtrags). Kein Wert und keine Erwartungszahl wurde an den Code angepasst.
+
+**Endzahlen** (Worker-Arbeitsbaum, Stand letzter Code-Commit):
+- Ausgangslage mit der -28-Kopie vor W6: 1.394 bestanden, 2 rot (die beiden Auftrags-Fälle `kernOptionenFuer` und `kern-20-texte`).
+- `npm test`: **1.476 von 1.476 bestanden** (Hauptlauf), **149 von 149** im Zeitraum-Lauf (`DATEV_LESEMODUS=zeitraum`, DATEV-Dateien inklusive der neuen), Testskripte **18 ok**, 0 fehlgeschlagen. Ebenso mit `TZ=UTC`.
+- `node test-integrationen-lokal.mjs`: **86 bestanden**, 0 fehlgeschlagen (auch mit `TZ=UTC`).
+- `node scripts/deploy-check.mjs`: OK.
+- App-Worktree: `sync-steuerkern --pruefen --streng` OK (App, Worker-Worktree), `pruefe-kern-paritaet --streng` OK, `test-steuerkern-alle.mjs` 93 von 93 OK (die vier Paritätstests, die mit der alten Kopie rot waren, sind grün).
+
+## 5. Abweichungen vom Bauplan (mit Grund)
+
+1. **Arbeitsliste des Nachtrags über KV statt Abfrage über alle Konten.** Der Bauplan nennt "Belege mit `vorlaeufig_kurs_fehlt`" ohne Weg. Eine Sammlungsgruppen-Abfrage auf `fremd.status` bräuchte einen Firestore-Index (nicht änderbar). Stattdessen merkt `writeBelegAsAdmin` das Konto im KV (`kursoffen:v1:<uid>`, wie die SumUp-Liste), der Lauf liest je Konto mit einer Abfrage unter `users/{uid}` (kein Index nötig). Der Merker wird nach einem sauberen Monatslauf entfernt und beim nächsten Fremdwährungsbeleg neu angelegt.
+2. **Sofortiger Kursnachtrag nach dem Schreiben** statt Rechnen im Schreibweg: ein Codepfad für Webhook und Tageslauf, derselbe Kern-Beleg (Leistungstag aus `plattform_daten` bei Shopify im Modus `an`).
+3. **Sofortsperre S0 gilt immer, sobald `fremd` geschrieben wird**, auch ohne `fremdwaehrung_sperre`; sonst zählte ein vorläufiger Beleg den Fremdbetrag als Euro.
+4. **Zweite AGB-Liste `FEATURES_AGB_2B2`** statt Erweiterung von `FEATURES_AGB_RELEASE_B` (Paritätstest gegen den Lader der App, A1 trägt beide Namen selbst ein).
+5. **`erstattung_korrektur` schaltet K9/K10/K11 mit** (Kern-Option `plattform_erstattung`): wie im Bauplan 3 beschrieben. Mit nur diesem Schalter an ändern sich also die Fälle 50 + 50, Kleinunternehmer und Rückbuchungen; die Golden-Szenarien (Einzelerstattungen) bleiben byte-gleich.
+6. **Kein `fremd` ohne gewählten Satz.** Der Beleg bleibt offen wie heute (Satz offen), statt vorläufig zu warten.
+7. **DATEV-Kursdifferenz gegen das Bankkonto der Einnahme** ("Gegenkonto wie die Einnahme"): der Export kennt kein Plattform-Verrechnungskonto. Die Konten stehen unter O6 offen (Sekundärquelle).
+8. **BMF `gz` und `datum_schreiben` bleiben `null`:** die CSV enthält sie nicht, die Portalseite war nicht abrufbar. Hash, URL, Versionsparameter und Abrufzeit werden gespeichert.
+9. **Alarmweg (O5) festgelegt:** Log und Admin-Protokoll, keine Mail.
+10. **Tagesbewegung** (`tagesdaten`/Dashboard-Kasse) einer Einnahme in Fremdwährung behält den Fremdbetrag (bestand schon so seit Stufe 1; nur Zuflüsse, keine Korrektur möglich); bei zugeordneten Erstattungen bucht sie den Abfluss in Euro.
+11. **Feld `fremd` an der Erstattung ohne `kurs_quelle`:** der Kern prüft Erstattungen nicht wie Einnahmen (K5), er liest nur `fremd` am Original (K8).
+12. **EZB-Gegenprobe alles oder nichts je Monat:** bei Abweichung einer Währung über 0,5 % wird der ganze Monat nicht übernommen.
+
+## 6. Gate-Punkte (Browser-Gate und Betrieb)
+
+B1 bis B14 aus dem Bauplan 8.3, soweit der Worker betroffen ist, dazu:
+- **B2/W1:** Parser gegen die **echte** BMF-CSV 2026 und die echte Portalseite (Format ist nachgebaut), EZB-Mehrwährungs-URL live, Kurs Okt 2026 gegen die CSV und das Schreiben (GZ …/143), manipulierter Wert lokal (Alarm, kein Überschreiben). Cron-Lauf mit Budget (Cloudflare Paid; Free-Plan-Grenze 50 Unteranfragen würde nicht reichen).
+- **B3/B8:** Stripe-Testkonto mit API-Schlüssel (`balance_transaction` der Zahlung und der Erstattung, `latest_charge`), PayPal-Sandbox (`seller_receivable_breakdown`, `seller_payable_breakdown`), Mollie (`settlementAmount` von Zahlung und Erstattung).
+- **B6:** Shopify-Entwicklungsshop: `presentment_money` im Webhook (O1), Managed-Markets-Kennung (O2), Erstattung zu einer Bestellung in Fremdwährung (heute `fremdwaehrung`).
+- **B7:** 50 + 50 über echte Webhooks; DATEV mit dem 1-Cent-Hinweis.
+- **B9/B10:** Kleinunternehmer (selbes Jahr, Vorjahr nahe 80 %), Mollie-Rückbuchung (`W_RUECKBUCHUNG`).
+- **B12:** Altfall in festgeschriebenem Monat und Klärliste (`klaerliste_kurs`) anzeigen (App A5), Firestore-Regeln für die neue Sammlung `klaerliste_kurs` und das Feld `fremd` (Regeln werden nicht geändert; Clients dürfen die Sammlung nicht schreiben: vor dem Deploy mit dem Emulator prüfen).
+- **B13/B14:** DATEV-Zeilen auf 2150/2660 bzw. 6880/4840 (O6), Notaus `fremdwaehrung` und `erstattung_korrektur`: Verhalten wie in API 14.
+- **Deploy-Fenster:** Worker -28 mit allen Schaltern aus gegen App -26: Festschreibung ohne `KERN_OPTIONEN_ABWEICHUNG` (die Rückfall-Zahlen sind belegt).
+
+## 7. Offene Fragen
+
+- **O1 bis O3, O9:** Plattform-Payloads (Shopify `presentment_money` und Managed-Markets-Kennung, PayPal `seller_receivable_breakdown`/`seller_payable_breakdown`, Stripe `balance_transaction` der Erstattung, Mollie `settlementAmount`) sind nach der Dokumentation **nachgebaut**. Fehlt ein Feld, gilt der sichere Weg: keine Euro-Angabe, keine Kursdifferenz, Warnung `W_EUR_ABGLEICH_OFFEN`; fehlt `presentment_money`, bleibt Shopify beim heutigen Verhalten. Mit echten Daten die Extraktionsfunktionen (`plattformAngaben`, `abflussAngaben`) und die Tests gegen die Fixtures abgleichen.
+- **O6:** DATEV-Konten für die Kursdifferenz (Paar ohne Zusatz oder "nicht § 256a HGB") gegen die DATEV-Originalkontenrahmen 2026.
+- **O8/J1:** AGB-Bindung (`FEATURES_AGB_2B2`, Fassung B) ist vorläufig; Zuordnung nach der AGB-Prüfung.
+- **Shopify-Erstattung zu einer Bestellung in Fremdwährung (V5):** die Erstattung trägt vermutlich die Shop-Währung (EUR); sie wird dann `fremdwaehrung` (ohne Bezug), bis echte Refund-Payloads vorliegen.
+- **Erstattung ohne Abfluss-Angabe** (Digistore24, CopeCart, Ablefy, Stripe ohne Schlüssel) rechnet die EÜR mit dem Ursprungsanteil, der Gewinn weicht dann um die Umrechnungskosten ab, bis Stufe 3 (Auszahlungsabgleich) sie bucht (Entscheidung J2: berechnet mit Hinweis).
+- **Tagesbewegung** der Einnahme in Fremdwährung (Abweichung 10): soll sie nach dem Nachtrag auf den Euro-Betrag korrigiert werden? Heute nicht möglich ohne Abgang-Buchung.
+- Die Kern-Version ist `-28`; ein Deploy-Tag mit anderem Datum verlangt neue Vektoren und neue Kopie (Kern-Bericht Abschnitt 8).
