@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { erinnerungFenster, erinnerungMail } from '../regel/plattformbericht-erinnerung.js';
 import { kettepruefen } from '../regel/audit.js';
-import { welt, lauf, konto, abbild, mitKonsole, STATUS, GEHEIM, uidN, mailVon, MERKER, MONAT, FASSUNG, ZUSTIMMUNG, CONFIG_AN, HEUTE } from './integr-s3-erinnerung-helfer.mjs';
+import { welt, lauf, konto, KONTO, abbild, mitKonsole, STATUS, GEHEIM, uidN, mailVon, MERKER, MONAT, FASSUNG, ZUSTIMMUNG, CONFIG_AN, HEUTE } from './integr-s3-erinnerung-helfer.mjs';
 
 // ── Fenster ──────────────────────────────────────────────────────────────────────────────────────────────
 test('Fenster: nur der 8. bis 14. (Berliner Datum), Bezug ist der Vormonat, auch über den Jahreswechsel', () => {
@@ -57,19 +57,19 @@ test('Ohne ausdrückliche Einwilligung keine Mail: Standard, fehlender Zeitpunkt
   };
   for (const [name, o] of Object.entries(faelle)) {
     const w = welt({ konten: 0 });
-    konto(w.fs, uidN(1), { plattformen: { stripe: o } });
+    konto(w.fs, uidN(1), { einwilligung: o });
     w.adressen.set(uidN(1), mailVon(uidN(1)));
     const e = await lauf(w);
     assert.equal(w.mails.length, 0, name);
     assert.equal(e.gesendet, 0, name);
-    assert.equal(w.fs.lies(STATUS(uidN(1)))[MERKER], undefined, `${name}: kein Merker`);
+    assert.equal(w.fs.lies(KONTO(uidN(1)))[MERKER], undefined, `${name}: kein Merker`);
   }
 });
 
 test('Zustimmung als echter Zeitstempel (timestampValue) zählt wie Text', async () => {
   const w = welt({ konten: 0 });
   konto(w.fs, uidN(1));
-  const roh = w.fs.docs.get(STATUS(uidN(1)));
+  const roh = w.fs.docs.get(KONTO(uidN(1)));
   roh.fields.erinnerung_mail_zustimmung_am = { timestampValue: ZUSTIMMUNG };
   w.adressen.set(uidN(1), mailVon(uidN(1)));
   assert.equal((await lauf(w)).gesendet, 1);
@@ -77,7 +77,7 @@ test('Zustimmung als echter Zeitstempel (timestampValue) zählt wie Text', async
 
 test('Konten mit und ohne Einwilligung gemischt: nur die mit Einwilligung bekommen die Mail', async () => {
   const w = welt({ konten: 0 });
-  konto(w.fs, uidN(1)); konto(w.fs, uidN(2), { plattformen: { stripe: { erinnerung_mail: false } } }); konto(w.fs, uidN(3), { plattformen: { stripe: { erinnerung_mail_zustimmung_am: undefined } } });
+  konto(w.fs, uidN(1)); konto(w.fs, uidN(2), { einwilligung: { erinnerung_mail: false } }); konto(w.fs, uidN(3), { einwilligung: { erinnerung_mail_zustimmung_am: undefined } });
   for (const n of [1, 2, 3]) w.adressen.set(uidN(n), mailVon(uidN(n)));
   await lauf(w);
   assert.deepEqual(w.mails.map((m) => m.uid), [uidN(1)]);
@@ -87,13 +87,13 @@ test('Nie nach Widerruf: erinnerung_mail wieder false (auch mit erhaltener Zusti
   const w = welt();
   assert.equal((await lauf(w)).gesendet, 1);
   // Widerruf in den Einstellungen (Vertrag: erinnerung_mail false, Zustimmung gelöscht)
-  const d = w.fs.lies(STATUS(uidN(1)));
-  w.fs.setze(STATUS(uidN(1)), { ...d, erinnerung_mail: false, erinnerung_mail_zustimmung_am: undefined });
+  const d = w.fs.lies(KONTO(uidN(1)));
+  w.fs.setze(KONTO(uidN(1)), { ...d, erinnerung_mail: false, erinnerung_mail_zustimmung_am: undefined });
   const e = await lauf(w, { heute: '2026-12-10', jetzt: '2026-12-10T03:00:00.000Z' });
   assert.equal(e.gesendet, 0);
   assert.equal(w.mails.length, 1);
   // erneutes Ja im Dezember (neue Zustimmung): wieder berechtigt; der Merker gilt je Monat, die Mail geht also nochmals an, aber nur auf ausdrückliches neues Ja
-  w.fs.setze(STATUS(uidN(1)), { ...w.fs.lies(STATUS(uidN(1))), erinnerung_mail: true, erinnerung_mail_zustimmung_am: '2026-12-11T08:00:00.000Z', erinnerung_hinweis_version: FASSUNG });
+  w.fs.setze(KONTO(uidN(1)), { ...w.fs.lies(KONTO(uidN(1))), erinnerung_mail: true, erinnerung_mail_zustimmung_am: '2026-12-11T08:00:00.000Z', erinnerung_hinweis_version: FASSUNG });
   assert.equal((await lauf(w, { heute: '2026-12-12', jetzt: '2026-12-12T03:00:00.000Z' })).gesendet, 1);
 });
 
@@ -136,7 +136,7 @@ test('Schalter nicht lesbar (Firestore-Fehler): fail-closed, keine Mail, kein Wu
 test('Einmal je Monat und Konto: zweiter Lauf am selben Tag und an den Folgetagen sendet nichts, der Merker steht im Status', async () => {
   const w = welt();
   assert.equal((await lauf(w)).gesendet, 1);
-  assert.ok(typeof w.fs.lies(STATUS(uidN(1)))[MERKER] === 'string' && w.fs.lies(STATUS(uidN(1)))[MERKER].startsWith('2026-11-10'));
+  assert.ok(typeof w.fs.lies(KONTO(uidN(1)))[MERKER] === 'string' && w.fs.lies(KONTO(uidN(1)))[MERKER].startsWith('2026-11-10'));
   assert.equal((await lauf(w)).gesendet, 0);
   for (const t of ['2026-11-11', '2026-11-14']) assert.equal((await lauf(w, { heute: t })).gesendet, 0);
   assert.equal(w.mails.length, 1);
@@ -155,17 +155,19 @@ test('Zwei gleichzeitige Läufe senden zusammen genau eine Mail je Konto (Merker
   assert.equal(new Set(w.mails.map((m) => m.uid)).size, 4);
 });
 
-test('Eine Mail je Konto für alle Plattformen; Merker auf allen genannten Plattformen; ein Merker irgendwo sperrt das Konto', async () => {
+test('Eine Mail je Konto für alle Plattformen; der Merker steht im Kontodokument (nicht je Plattform); ein Merker im Kontodokument sperrt das Konto', async () => {
   const w = welt({ konten: 0 });
   konto(w.fs, uidN(1), { plattformen: { stripe: {}, paypal: {} } });
   w.adressen.set(uidN(1), mailVon(uidN(1)));
   assert.equal((await lauf(w)).gesendet, 1);
   assert.equal(w.mails.length, 1);
   assert.match(w.mails[0].html, /Stripe/); assert.match(w.mails[0].html, /PayPal/);
-  assert.ok(w.fs.lies(STATUS(uidN(1), 'stripe'))[MERKER] && w.fs.lies(STATUS(uidN(1), 'paypal'))[MERKER]);
-  // Konto, in dem nur eine Plattform den Merker trägt, bekommt keine zweite Mail
+  assert.ok(w.fs.lies(KONTO(uidN(1)))[MERKER]);
+  assert.equal(w.fs.lies(STATUS(uidN(1), 'stripe'))[MERKER], undefined, 'Plattformdokumente tragen keinen Merker mehr');
+  assert.equal(w.fs.lies(STATUS(uidN(1), 'paypal'))[MERKER], undefined);
+  // Konto mit Merker dieses Monats bekommt keine zweite Mail
   const v = welt({ konten: 0 });
-  konto(v.fs, uidN(2), { plattformen: { stripe: { [MERKER]: '2026-11-09T03:00:00.000Z' }, paypal: {} } });
+  konto(v.fs, uidN(2), { plattformen: { stripe: {}, paypal: {} }, einwilligung: { [MERKER]: '2026-11-09T03:00:00.000Z' } });
   v.adressen.set(uidN(2), mailVon(uidN(2)));
   assert.equal((await lauf(v)).gesendet, 0);
 });
@@ -198,7 +200,7 @@ test('Plattform nicht (mehr) verbunden (kein webhook_secrets-Dokument): keine Ma
 
 test('Plattform ausgeschaltet (enabled false) oder Schalter nur bei einer von zwei Plattformen: nur die berechtigte Plattform steht in der Mail', async () => {
   const w = welt({ konten: 0 });
-  konto(w.fs, uidN(1), { plattformen: { stripe: {}, paypal: {}, shopify: { erinnerung_mail: undefined } } });
+  konto(w.fs, uidN(1), { plattformen: { stripe: {}, paypal: {}, shopify: {} } });
   w.fs.setze(GEHEIM(uidN(1), 'paypal'), { enabled: false });
   w.adressen.set(uidN(1), mailVon(uidN(1)));
   await lauf(w);
@@ -213,7 +215,7 @@ test('Gesperrtes oder gelöschtes Konto (keine Adresse): keine Mail, kein Merker
   w.adressen.delete(uidN(1));
   const e = await lauf(w);
   assert.deepEqual(w.mails.map((m) => m.uid), [uidN(2)]);
-  assert.equal(w.fs.lies(STATUS(uidN(1)))[MERKER], undefined);
+  assert.equal(w.fs.lies(KONTO(uidN(1)))[MERKER], undefined);
   assert.equal(e.gesendet, 1);
 });
 
@@ -249,7 +251,7 @@ test('Unteranfragen-Budget: bei Erschöpfung Abbruch ohne Fehler; jede gesendete
   const e = await lauf(w, { grenzen: { unteranfragen: 40 } });
   assert.equal(e.abbruch, 'budget');
   assert.ok(w.mails.length > 0 && w.mails.length < 20, String(w.mails.length));
-  for (const m of w.mails) assert.ok(w.fs.lies(STATUS(m.uid))[MERKER], 'Merker steht');
+  for (const m of w.mails) assert.ok(w.fs.lies(KONTO(m.uid))[MERKER], 'Merker steht');
   assert.ok(w.fs.log.anfragen <= 40, `${w.fs.log.anfragen} Anfragen`);
   const rest = await lauf(w);
   assert.equal(w.mails.length, 20);
@@ -263,7 +265,7 @@ test('Versand schlägt für ein Konto fehl: Merker zurückgenommen, die anderen 
   w.sendeFehler.add(uidN(1));
   const e = await lauf(w);
   assert.equal(e.gesendet, 2); assert.equal(e.fehler, 1);
-  assert.equal(w.fs.lies(STATUS(uidN(1)))[MERKER], undefined, 'Merker zurückgenommen');
+  assert.equal(w.fs.lies(KONTO(uidN(1)))[MERKER], undefined, 'Merker zurückgenommen');
   w.sendeFehler.clear();
   const e2 = await lauf(w, { heute: '2026-11-11' });
   assert.equal(e2.gesendet, 1);
@@ -275,7 +277,7 @@ test('Versand wirft (mehrdeutig, AY B-N3): zählt als Fehler, der Merker BLEIBT 
   w.sendeWirft.add(uidN(1));
   const e = await lauf(w);
   assert.equal(e.gesendet, 1); assert.equal(e.fehler, 1);
-  assert.ok(w.fs.lies(STATUS(uidN(1)))[MERKER], 'Merker bleibt');
+  assert.ok(w.fs.lies(KONTO(uidN(1)))[MERKER], 'Merker bleibt');
 });
 
 test('Massenfehler (Dienst down): nach grenzen.fehler Fehlversuchen Abbruch, kein Durchprobieren aller Konten', async () => {
@@ -298,7 +300,7 @@ test('Adressabfrage schlägt fehl (wirft): zählt als Fehler, kein Merker, kein 
   const e = await lauf(w);
   assert.deepEqual(w.mails.map((m) => m.uid), [uidN(2)]);
   assert.equal(e.fehler, 1);
-  assert.equal(w.fs.lies(STATUS(uidN(1)))[MERKER], undefined);
+  assert.equal(w.fs.lies(KONTO(uidN(1)))[MERKER], undefined);
 });
 
 test('Merker kann nicht geschrieben werden: dann wird NICHT gesendet (Merker immer vor dem Versand)', async () => {
@@ -316,7 +318,7 @@ test('Merker lässt sich nach Fehlschlag nicht zurücknehmen: bleibt stehen, nie
   let commits = 0;
   w.fs.haken.fehler = (url) => { if (url.endsWith(':commit') && ++commits >= 2) return new Response('{}', { status: 500 }); return null; };
   await lauf(w);
-  assert.ok(w.fs.lies(STATUS(uidN(1)))[MERKER]);
+  assert.ok(w.fs.lies(KONTO(uidN(1)))[MERKER]);
   w.fs.haken.fehler = null; w.sendeFehler.clear();
   assert.equal((await lauf(w, { heute: '2026-11-11' })).gesendet, 0);
   assert.equal(w.mails.length, 0);
@@ -386,14 +388,15 @@ test('Audit: je Mail ein verketteter Eintrag (reserviert), bei Rücknahme ein zw
   assert.equal((await kettepruefen(e)).ok, true);
 });
 
-test('Erinnerung ändert nichts außer dem Merker (und Audit): übrige Felder im Status unverändert', async () => {
+test('Erinnerung ändert nichts außer dem Merker im Kontodokument (und Audit): übrige Felder unverändert, Plattformdokumente unberührt', async () => {
   const w = welt({ konten: 1 });
-  const vor = w.fs.lies(STATUS(uidN(1)));
+  const vor = w.fs.lies(KONTO(uidN(1))); const plattformVor = JSON.stringify(w.fs.lies(STATUS(uidN(1))));
   await lauf(w);
-  const nach = w.fs.lies(STATUS(uidN(1)));
+  const nach = w.fs.lies(KONTO(uidN(1)));
   const { [MERKER]: m, ...rest } = nach;
   assert.ok(m);
   assert.deepEqual(rest, vor);
+  assert.equal(JSON.stringify(w.fs.lies(STATUS(uidN(1)))), plattformVor);
 });
 
 test('CONFIG_AN-Konstante der Tests passt zur Schalterlogik (Kontrolle: mit beiden an wird gesendet)', async () => {

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { abmeldeTokenErzeugen, abmeldeTokenPruefen, erinnerungAbmelden, TOKEN_GUELTIG_TAGE } from '../regel/plattformbericht-erinnerung.js';
 import { kettepruefen } from '../regel/audit.js';
-import { welt, konto, STATUS, uidN, mailVon, SCHLUESSEL, JETZT, MERKER, FASSUNG, ZUSTIMMUNG, CONFIG_AN, TEST_ANBIETER, abbild, mitKonsole } from './integr-s3-erinnerung-helfer.mjs';
+import { welt, konto, STATUS, KONTO, uidN, mailVon, SCHLUESSEL, JETZT, MERKER, FASSUNG, ZUSTIMMUNG, CONFIG_AN, TEST_ANBIETER, abbild, mitKonsole } from './integr-s3-erinnerung-helfer.mjs';
 import { erzeugeTestEnv } from './harness.mjs';
 
 const T = (uid = uidN(1), jetzt = JETZT, schluessel = SCHLUESSEL) => abmeldeTokenErzeugen({ uid, schluessel, jetzt });
@@ -49,20 +49,21 @@ const bereit = () => {
   return w;
 };
 
-test('Abmelden: erinnerung_mail false und Zustimmung gelöscht bei allen Plattformen des Kontos, alles andere und fremde Konten unberührt', async () => {
+test('Abmelden: erinnerung_mail false und Zustimmung gelöscht im Kontodokument (kontoweit), Fassung, Merker und alles andere und fremde Konten unberührt', async () => {
   const w = bereit();
   const fremd = abbild({ docs: new Map([...w.fs.docs].filter(([k]) => k.startsWith(`users/${uidN(2)}/`))) });
-  const alt = w.fs.lies(STATUS(uidN(1)));
+  w.fs.setze(KONTO(uidN(1)), { ...w.fs.lies(KONTO(uidN(1))), 'erinnerung_2026-10_am': '2026-11-09T03:00:00.000Z' });
+  const alt = w.fs.lies(KONTO(uidN(1)));
+  const plattformVor = JSON.stringify([w.fs.lies(STATUS(uidN(1), 'stripe')), w.fs.lies(STATUS(uidN(1), 'paypal'))]);
   const r = await erinnerungAbmelden({ token: 'T', fetchFn: w.fs.fetchFn, uid: uidN(1), jetzt: JETZT });
-  assert.deepEqual({ ok: r.ok, geaendert: r.geaendert }, { ok: true, geaendert: 2 });
-  for (const p of ['stripe', 'paypal']) {
-    const d = w.fs.lies(STATUS(uidN(1), p));
-    assert.equal(d.erinnerung_mail, false);
-    assert.equal(d.erinnerung_mail_zustimmung_am, undefined, 'Zustimmung gelöscht (Vertrag 6.1)');
-  }
-  const { erinnerung_mail, erinnerung_mail_zustimmung_am, ...rest } = w.fs.lies(STATUS(uidN(1)));
+  assert.deepEqual({ ok: r.ok, geaendert: r.geaendert }, { ok: true, geaendert: 1 });
+  const d = w.fs.lies(KONTO(uidN(1)));
+  assert.equal(d.erinnerung_mail, false);
+  assert.equal(d.erinnerung_mail_zustimmung_am, undefined, 'Zustimmung gelöscht (Vertrag 6.1a)');
+  const { erinnerung_mail, erinnerung_mail_zustimmung_am, ...rest } = d;
   const { erinnerung_mail: a, erinnerung_mail_zustimmung_am: b, ...restAlt } = alt;
-  assert.deepEqual(rest, restAlt, 'übrige Felder (Archivwahl, Monate, Fassung) bleiben');
+  assert.deepEqual(rest, restAlt, 'Fassung, Merker und übrige Felder bleiben');
+  assert.equal(JSON.stringify([w.fs.lies(STATUS(uidN(1), 'stripe')), w.fs.lies(STATUS(uidN(1), 'paypal'))]), plattformVor, 'Plattformdokumente bleiben unberührt');
   assert.equal(abbild({ docs: new Map([...w.fs.docs].filter(([k]) => k.startsWith(`users/${uidN(2)}/`))) }), fremd, 'anderes Konto unberührt');
 });
 
@@ -87,7 +88,7 @@ test('Abmelden schreibt einen verketteten Audit-Eintrag ohne Adresse (nur Weg un
   const e = w.fs.pfade(`users/${uidN(1)}/audit_v2/e`).map((p) => w.fs.lies(p));
   assert.equal(e.length, 1);
   assert.equal(e[0].aktion, 'bericht_erinnerung_abmeldung');
-  assert.deepEqual(e[0].details, { weg: 'link', plattformen: 2 });
+  assert.deepEqual(e[0].details, { weg: 'link', konten: 1 });
   assert.equal((await kettepruefen(e)).ok, true);
   assert.ok(!/@|example\.com/.test(JSON.stringify(e)));
 });
@@ -138,14 +139,14 @@ test('Worker-Cron "0 3 * * *" im Fenster mit beiden Schaltern an: Mail über Res
   assert.equal(mails.length, 2);
   assert.deepEqual(mails.map((m) => m.to[0]).sort(), [mailVon(uidN(1)), mailVon(uidN(2))]);
   assert.match(mails[0].headers['List-Unsubscribe'], new RegExp(`^<${BASIS}/bericht-erinnerung-abmelden\\?t=`));
-  assert.ok(w.fs.lies(STATUS(uidN(1)))[MERKER] && w.fs.lies(STATUS(uidN(2)))[MERKER]);
+  assert.ok(w.fs.lies(KONTO(uidN(1)))[MERKER] && w.fs.lies(KONTO(uidN(2)))[MERKER]);
 });
 
 test('Worker-Cron mit Schalter aus (config/features ohne bericht_erinnerung): keine Erinnerungsmail, kein Merker', async () => {
   const { w, env, resend, ende } = await workerWelt({ config: { kern_max: 'an', features: { bericht_import: 'an' } } });
   try { await cronMitAnbieter(env); } finally { ende(); }
   assert.equal(resend.filter((m) => /Auszahlungsbericht/.test(m.subject)).length, 0);
-  assert.equal(w.fs.lies(STATUS(uidN(1)))[MERKER], undefined);
+  assert.equal(w.fs.lies(KONTO(uidN(1)))[MERKER], undefined);
 });
 
 test('Worker-Cron außerhalb des Fensters (15.): keine Mail', async () => {
@@ -158,7 +159,7 @@ test('Worker-Cron: gesperrtes Konto (Konto deaktiviert) bekommt nichts', async (
   const { w, env, resend, ende } = await workerWelt({ gesperrt: true });
   try { await cronMitAnbieter(env); } finally { ende(); }
   assert.equal(resend.filter((m) => /Auszahlungsbericht/.test(m.subject)).length, 0);
-  assert.equal(w.fs.lies(STATUS(uidN(1)))[MERKER], undefined);
+  assert.equal(w.fs.lies(KONTO(uidN(1)))[MERKER], undefined);
 });
 
 test('Worker-Cron: die anderen Cron-Zeitpläne lösen keine Erinnerung aus', async () => {
@@ -183,8 +184,8 @@ test('Route: GET zeigt nur eine Bestätigungsseite (Mail-Scanner dürfen nichts 
     const p = await W.fetch(new Request(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click' }), env, ctx);
     assert.equal(p.status, 200);
     assert.match(await p.text(), /keine .*Erinnerung|abgemeldet/i);
-    assert.equal(w.fs.lies(STATUS(uidN(1))).erinnerung_mail, false);
-    assert.equal(w.fs.lies(STATUS(uidN(2))).erinnerung_mail, true, 'anderes Konto bleibt');
+    assert.equal(w.fs.lies(KONTO(uidN(1))).erinnerung_mail, false);
+    assert.equal(w.fs.lies(KONTO(uidN(2))).erinnerung_mail, true, 'anderes Konto bleibt');
   } finally { ende(); }
 });
 
@@ -226,6 +227,6 @@ test('Worker-Cron "0 3 * * *" über scheduled mit der Standardkonstante (PLATZHA
   const { w, env, resend, ende } = await workerWelt();
   try { await (await worker()).scheduled({ cron: '0 3 * * *' }, env, ctx); } finally { ende(); }
   assert.equal(resend.filter((m) => /Auszahlungsbericht/.test(m.subject)).length, 0);
-  assert.equal(w.fs.lies(STATUS(uidN(1)))[MERKER], undefined);
-  assert.equal(w.fs.lies(STATUS(uidN(2)))[MERKER], undefined);
+  assert.equal(w.fs.lies(KONTO(uidN(1)))[MERKER], undefined);
+  assert.equal(w.fs.lies(KONTO(uidN(2)))[MERKER], undefined);
 });

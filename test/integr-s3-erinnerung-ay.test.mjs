@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { erinnerungMail, erinnerungLauf, adresseFuerErinnerung, abmeldeTokenErzeugen, abmeldeTokenPruefen, erinnerungAbmelden, ANBIETER, TOKEN_GUELTIG_TAGE } from '../regel/plattformbericht-erinnerung.js';
-import { welt, konto, lauf, STATUS, uidN, mailVon, SCHLUESSEL, JETZT, MERKER, TEST_ANBIETER, mitKonsole } from './integr-s3-erinnerung-helfer.mjs';
+import { welt, konto, lauf, STATUS, KONTO, uidN, mailVon, SCHLUESSEL, JETZT, MERKER, TEST_ANBIETER, mitKonsole } from './integr-s3-erinnerung-helfer.mjs';
 import { erzeugeTestEnv } from './harness.mjs';
 
 // ── B-M3: Anbieterkennzeichnung ──────────────────────────────────────────────────────────────────────────
@@ -72,7 +72,7 @@ test('B-N3 Versand wirft: Merker bleibt, am Folgetag keine zweite Mail; ein sich
   w.sendeWirft.add(uidN(1));
   const e = await lauf(w);
   assert.equal(e.gesendet, 0); assert.equal(e.fehler, 1); assert.equal(e.unklar, 1);
-  assert.ok(w.fs.lies(STATUS(uidN(1)))[MERKER]);
+  assert.ok(w.fs.lies(KONTO(uidN(1)))[MERKER]);
   w.sendeWirft.clear();
   const e2 = await lauf(w, { heute: '2026-11-11' });
   assert.equal(e2.gesendet, 0, 'kein Doppelversand');
@@ -80,7 +80,7 @@ test('B-N3 Versand wirft: Merker bleibt, am Folgetag keine zweite Mail; ein sich
   const v = welt({ konten: 1 });
   v.sendeFehler.add(uidN(1));
   await lauf(v);
-  assert.equal(v.fs.lies(STATUS(uidN(1)))[MERKER], undefined);
+  assert.equal(v.fs.lies(KONTO(uidN(1)))[MERKER], undefined);
   v.sendeFehler.clear();
   assert.equal((await lauf(v, { heute: '2026-11-11' })).gesendet, 1);
 });
@@ -94,7 +94,7 @@ test('B-N4 Resend 429 ("rate"): kein Fehler, Merker zurückgenommen, Lauf endet 
   const e = await lauf(w);
   assert.equal(e.fehler, 0); assert.equal(e.abbruch, 'rate'); assert.equal(e.gesendet, 0); assert.equal(e.geprueft, 1, 'nur ein Konto versucht');
   assert.equal(w.gesendetAn.length, 0);
-  assert.ok(w.uids.every((u) => w.fs.lies(STATUS(u))[MERKER] === undefined), 'kein Merker bleibt stehen');
+  assert.ok(w.uids.every((u) => w.fs.lies(KONTO(u))[MERKER] === undefined), 'kein Merker bleibt stehen');
   rate = false;
   const e2 = await lauf(w, { heute: '2026-11-11' });
   assert.equal(e2.gesendet, 8);
@@ -122,23 +122,24 @@ test('B-N5 Ungültiger oder abgelaufener Link: 400 mit Hinweis auf die anderen W
 });
 
 // ── B-N9: überlebende Mutanten ───────────────────────────────────────────────────────────────────────────
-test('B-N9 erinnerung_mail als Text "true" an einer anderen Plattform zählt nicht neben einem echten true (Mail und Merker nur für die echte Plattform)', async () => {
+test('B-N9 erinnerung_mail als Text "true" im Kontodokument zählt nicht als Einwilligung (kein Mail, kein Merker)', async () => {
   const w = welt({ konten: 0 });
-  konto(w.fs, uidN(1), { plattformen: { stripe: {}, paypal: { erinnerung_mail: 'true' } } });
+  konto(w.fs, uidN(1), { plattformen: { stripe: {}, paypal: {} }, einwilligung: { erinnerung_mail: 'true' } });
   w.adressen.set(uidN(1), mailVon(uidN(1)));
   await lauf(w);
-  assert.equal(w.mails.length, 1);
-  assert.match(w.mails[0].html, /Stripe/); assert.doesNotMatch(w.mails[0].html, /PayPal/);
-  assert.ok(w.fs.lies(STATUS(uidN(1), 'stripe'))[MERKER]); assert.equal(w.fs.lies(STATUS(uidN(1), 'paypal'))[MERKER], undefined);
+  assert.equal(w.mails.length, 0);
+  assert.equal(w.fs.lies(KONTO(uidN(1)))[MERKER], undefined);
 });
 
-test('B-N9 Abmeldung: ein Statusdokument mit erinnerung_mail "true" (Text) und ohne Zustimmung wird nicht angefasst, das echte schon', async () => {
+test('B-N9 Abmeldung: ein Kontodokument mit erinnerung_mail "true" (Text) und ohne Zustimmung wird nicht angefasst, ein echtes schon', async () => {
   const w = welt({ konten: 0 });
-  konto(w.fs, uidN(1), { plattformen: { stripe: {}, paypal: { erinnerung_mail: 'true', erinnerung_mail_zustimmung_am: undefined } } });
+  konto(w.fs, uidN(1), { plattformen: { stripe: {}, paypal: {} }, einwilligung: { erinnerung_mail: 'true', erinnerung_mail_zustimmung_am: undefined } });
   const r = await erinnerungAbmelden({ token: 'T', fetchFn: w.fs.fetchFn, uid: uidN(1), jetzt: JETZT });
-  assert.equal(r.geaendert, 1);
-  assert.equal(w.fs.lies(STATUS(uidN(1), 'paypal')).erinnerung_mail, 'true');
-  assert.equal(w.fs.lies(STATUS(uidN(1), 'stripe')).erinnerung_mail, false);
+  assert.equal(r.geaendert, 0);
+  assert.equal(w.fs.lies(KONTO(uidN(1))).erinnerung_mail, 'true');
+  konto(w.fs, uidN(2));
+  assert.equal((await erinnerungAbmelden({ token: 'T', fetchFn: w.fs.fetchFn, uid: uidN(2), jetzt: JETZT })).geaendert, 1);
+  assert.equal(w.fs.lies(KONTO(uidN(2))).erinnerung_mail, false);
 });
 
 test('B-N9 Token gilt genau 400 Tage: eine Sekunde vorher gültig, eine danach abgelaufen', async () => {
@@ -179,7 +180,7 @@ async function workerLauf({ verifiziert, google = false, status429 = false, rese
 test('B-M4 Worker-Cron: unbestätigte Adresse bekommt keine Mail und keinen Merker; bestätigte und Google-Konten bekommen sie', async () => {
   const a = await workerLauf({ verifiziert: false });
   assert.equal(a.resend.length, 0);
-  assert.equal(a.w.fs.lies(STATUS(uidN(1)))[MERKER], undefined);
+  assert.equal(a.w.fs.lies(KONTO(uidN(1)))[MERKER], undefined);
   assert.equal((await workerLauf({ verifiziert: true })).resend.length, 2);
   assert.equal((await workerLauf({ verifiziert: false, google: true })).resend.length, 2);
 });
@@ -187,9 +188,9 @@ test('B-M4 Worker-Cron: unbestätigte Adresse bekommt keine Mail und keinen Merk
 test('B-N4 Worker-Cron: Resend antwortet 429: Merker zurückgenommen, kein Fehler-Abbruch; Netzfehler beim Versand (mehrdeutig): Merker bleibt', async () => {
   const r = await workerLauf({ verifiziert: true, status429: true });
   assert.equal(r.resend.length, 1, 'nach dem ersten 429 keine weiteren Versuche');
-  assert.ok(r.w.uids.every((u) => r.w.fs.lies(STATUS(u))[MERKER] === undefined));
+  assert.ok(r.w.uids.every((u) => r.w.fs.lies(KONTO(u))[MERKER] === undefined));
   const n = await workerLauf({ verifiziert: true, resendWirft: true });
-  assert.ok(n.w.fs.lies(STATUS(uidN(1)))[MERKER] || n.w.fs.lies(STATUS(uidN(2)))[MERKER], 'Merker bleibt nach Ausnahme');
+  assert.ok(n.w.fs.lies(KONTO(uidN(1)))[MERKER] || n.w.fs.lies(KONTO(uidN(2)))[MERKER], 'Merker bleibt nach Ausnahme');
 });
 
 // ── BB-M2: kein Versand mit Platzhalter oder leeren Anbieterangaben ──────────────────────────────────────
@@ -215,13 +216,13 @@ test('BB-M2 Platzhalter nur im Namen, nur in der Anschrift (auch klein geschrieb
     const r = await lauf(w, { anbieter: a });
     assert.equal(r.abbruch, 'anbieter_fehlt', JSON.stringify(a));
     assert.equal(w.mails.length, 0);
-    assert.equal(w.fs.lies(STATUS(uidN(1)))[MERKER], undefined);
+    assert.equal(w.fs.lies(KONTO(uidN(1)))[MERKER], undefined);
   }
   const ok = welt();
   const r = await lauf(ok);
   assert.equal(r.abbruch, null);
   assert.equal(r.gesendet, 1);
-  assert.ok(ok.fs.lies(STATUS(uidN(1)))[MERKER]);
+  assert.ok(ok.fs.lies(KONTO(uidN(1)))[MERKER]);
 });
 
 test('BB-M2 ausserhalb des Fensters und mit Schalter aus bleiben die Ergebnisse unverändert (aussenFenster, aus), auch mit Platzhalter', async () => {
