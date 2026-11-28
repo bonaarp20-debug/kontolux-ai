@@ -218,6 +218,9 @@ export const FEATURES_INTEGRATIONEN = Object.freeze([FEATURE_INTEGRATIONEN_VERWA
 //     AGB-Bindung: die Sperre nimmt nur Beträge aus den Summen (Zwischenwert), sie bucht nichts.
 export const FEATURE_ERSTATTUNG_KORREKTUR = 'erstattung_korrektur';
 export const FEATURE_FREMDWAEHRUNG_SPERRE = 'fremdwaehrung_sperre';
+// Notaus nur für den Altfall-Weg von erstattung_zuordnen (altfall_bestaetigt: true, Beleg ohne Kennzeichen erstattung: true). Fehlt der Name oder ist die Konfig nicht lesbar = aus
+// (nicht in FEATURE_STANDARD); wirkt zusätzlich zu erstattung_korrektur und nur auf diesen Weg. Fälle mit Kennzeichen hängen davon nicht ab. Kein Eintrag in FEATURES_*: schaltet nichts anderes.
+export const FEATURE_ERSTATTUNG_ALTFALL = 'erstattung_altfall';
 export const FEATURES_INTEGRATIONEN_2B = Object.freeze([FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG_SPERRE]);
 export const FEATURES_AGB_ERSTATTUNG = Object.freeze([FEATURE_ERSTATTUNG_KORREKTUR]);
 // Integrationen Stufe 2b-II (Fremdwährung im Kern, Kursdifferenz, Erstattungen in Fremdwährung). Beide Namen: fehlt oder nicht lesbar = aus; in der App (Lader) gilt ein

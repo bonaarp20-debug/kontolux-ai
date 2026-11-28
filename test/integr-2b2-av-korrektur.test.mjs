@@ -123,7 +123,7 @@ let n = 0;
 const P = (id) => `users/${UID}/dokumente/${id}`;
 function umgebung(belege) {
   const fs = fakeFirestore();
-  fs.setze('config/features', { kern_max: 'an', features: { erstattung_korrektur: 'an' } });
+  fs.setze('config/features', { kern_max: 'an', features: { erstattung_korrektur: 'an', erstattung_altfall: 'an' } });
   fs.setze(`users/${UID}/agb_zustimmung/z1`, { version: '2026-11-15-1' });
   fs.setze(`users/${UID}/steuerprofil/aktuell`, PROFIL);
   for (const [id, d] of Object.entries(belege)) fs.setze(P(id), d);
