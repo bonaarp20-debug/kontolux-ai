@@ -99,3 +99,23 @@ Alle Rot-Läufe sind gegen den Stand vor der jeweiligen Änderung gelaufen (Logs
 - `ja` wie bisher; `nein`: Verkäuferanteil ohne Aufschlag, Kleinunternehmer steuerfrei, Regelbesteuerte Satz offen; `unbekannt`: bisheriges Rechenverhalten plus Hinweis "USt auf der Gutschrift unbestätigt: bitte in den Einstellungen der Digistore24-Integration angeben." am Beleg.
 - Der Rückfall auf den Kundenpreis (Digistore24 ohne `amount_vendor`, CopeCart ohne `transaction_earned_amount`) bekommt den Hinweis "Verkäuferanteil nicht gesendet: Kundenpreis gebucht, bitte prüfen.". Test: `integr-s1-digistore.test.mjs` (6 Tests, 5 rot → grün, 1 Schutztest).
 - Die App-Oberfläche (Auswahl der Einstellung in der Karte) baut ein anderer Agent.
+
+
+## Zweite Korrekturrunde (R-gegenlesung-korrekturrunde.md)
+
+Aufbauend auf den Stufe-2a-Commits. Rot/grün: Die roten Läufe liefen vor der jeweiligen Änderung (R-M1 bis R-M3, R-N1, R-N2: 5 von 20 Ablefy-Tests rot; R-M4: 1 rot; R-N6: 1 rot; R-M5: der geänderte Test beschreibt das neue Verhalten, der alte Stand lieferte "Satz offen" statt 19 %).
+
+| Befund | Änderung | Test | rot → grün |
+|---|---|---|---|
+| R-M1 Ablefy doppelte Erstattung | `order.*.refunded` und `order.*.chargebacked` werden nicht gebucht, wenn zur Bestellung schon `refund.successful` bzw. `chargeback.successful` gebucht ist. Der Bestellmarker gilt jetzt je Art (einnahme, erstattung, rueckbuchung). 3 × 40 € plus Bestellereignis 120 € ergeben 120 €, in beiden Reihenfolgen. Marker nur noch beim ersten Mal geschrieben (R-N9) | `integr-s1-ablefy.test.mjs` "R-M1" | rot → grün |
+| R-M2 `chargeback.canceled` | Wird als Einnahme mit Hinweis "Rückbuchung aufgehoben" gegengebucht, eigene Art im Zahlungsmarker, Wiederholung bleibt Duplikat. Die Gegenbuchung trägt den Satz der Integration (Erlös wird mit USt wiederhergestellt, wie die Rückbuchung ihn gemindert hat) | "R-M2" | rot → grün |
+| R-M3 nur Bestellereignisse | Abschlussereignis ohne gebuchte Einzelzahlungen: Hinweis am Beleg ("Nur Bestellereignisse abonniert: Raten einzeln nicht erfasst, bitte payment.successful abonnieren."), Zustand `ablefy_nur_bestellung` im Konfigurationsdokument, `get` liefert `nurBestellereignisse`; eine Zahlung über `payment.successful` löscht den Zustand. Dokumentiert in `docs/integrationen-trennen-api.md` | "R-M3" | rot → grün |
+| R-M4 DATEV-Warnung | Text ohne Unmögliches ("wird nicht exportiert, bis die Umrechnung im Kern kommt (Stufe 2b); bitte manuell in DATEV erfassen"), Beleg-IDs genannt (höchstens 10, dann "und N weitere"). Hinweis am Beleg angeglichen ("Satz und Euro-Betrag folgen mit der Umrechnung (nicht im Beleg änderbar)") | `integr-s1-datev.test.mjs` "R-M4" | rot → grün |
+| R-M5 Digistore24 `nein` | `nein` = Digistore24 weist keine USt aus: Betrag brutto, bei Satz 19 mit 19 % und Netto = Betrag / 1,19; bei Satz 7 oder offen Satz offen mit eigenem Hinweis "Steuersatz offen: Gutschrift ohne USt …" (der falsche Text "kein Satz gewählt" entfällt); Kleinunternehmer steuerfrei. `ja` und `unbekannt` wie bisher. Doku mit Deploy-Kopplung an den App-Teil | `integr-s1-digistore.test.mjs` | rot → grün (geänderter Test) |
+| R-N1 Datumsfelder | Reihenfolge `success_date`, `success_date_utc`, `created_date`, `created_date_utc`, `created_at` (auch im Rückfall-Schlüssel) | "R-N1" | rot → grün |
+| R-N2 Teilerstattung ohne ID | `refunded_transfer_id` nur zusammen mit Datum und Betrag im Schlüssel | "R-N2" | rot → grün |
+| R-N6 KV-Fehler | `registriereSumupSync` im Satz-ändern-Weg in try/catch | `integr-s1-einstellungen.test.mjs` "R-N6" | rot → grün |
+| R-N10 Test | Der Raten-Test nutzt `payment.successful` je Rate statt `order.installment.paid` und ist entsprechend benannt | `integr-s1-ablefy.test.mjs` | grün |
+| Nicht geändert, mit Grund | R-N3 (Bestellereignis ohne `success_date`: braucht echte Nutzlast, Gate), R-N4 (nur kosmetische Zählung), R-N5 (Gate prüft `sumup_abgleich`), R-N7 (Hinweis ohne Handlungsbedarf), R-N8 (Kundenpreis bleibt mit Hinweis; Offenlassen ist eine Entscheidung für J4), R-N11 (App-Paritätstest macht der App-Agent), R-N12 (Übergangsfenster, nicht lösbar) | | |
+
+Testläufe nach der zweiten Korrekturrunde: `npm test` 1281 Tests grün (0 übersprungen), Zeitraum-Lauf 129 grün, Testskripte 18 ok; `node test-integrationen-lokal.mjs` 82 bestanden. Dasselbe Ergebnis mit `TZ=UTC` (1281, 129, 18 ok, 82).

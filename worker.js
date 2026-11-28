@@ -5332,7 +5332,7 @@ async function handleDatevExport(body, env, cors = {}) {
     let ohneSatzAusgelassen = 0;
     let ohneSatzMarkiert = 0;
     let plattformOhneSatz = 0; // Plattform-Einnahmen mit Satz keine ohne Kategorie (Keine Angabe, Satz offen), eigener Warntext
-    let fremdwaehrungAusgelassen = 0; // Plattformbelege in Fremdwährung: Betrag ist keine Euro-Zahl, nie exportiert
+    let fremdwaehrungAusgelassen = 0; const fremdwaehrungBelege = []; // Plattformbelege in Fremdwährung: Betrag ist keine Euro-Zahl, nie exportiert
     let kontoGewechselt = 0;
     let automatikOhneSteuer = 0;
     let mischsatzGebucht = 0;
@@ -5785,7 +5785,7 @@ async function handleDatevExport(body, env, cors = {}) {
       if (UST_KATEGORIEN.includes(kategorie) && !mwstSatz) mwstSatz = 'keine';
       // Nach der Gegenlesung (H1, M1): Ein Plattformbeleg in Fremdwährung (Hinweis aus fremdwaehrungAnwenden) trägt den Fremdbetrag als Zahl. Unabhängig von
       // Satz und Kleinunternehmer-Status wird er nicht als Euro exportiert (Einnahme wie Erstattung), sondern ausgelassen und in der Warnung genannt, bis der Kern umrechnet.
-      if (DATEV_WEBHOOK_QUELLEN.includes(firestoreValue(fields.quelle) || '') && istFremdwaehrungsText(firestoreValue(fields.buchungstext))) { fremdwaehrungAusgelassen++; continue; }
+      if (DATEV_WEBHOOK_QUELLEN.includes(firestoreValue(fields.quelle) || '') && istFremdwaehrungsText(firestoreValue(fields.buchungstext))) { fremdwaehrungAusgelassen++; fremdwaehrungBelege.push(String(doc.name || '').split('/').pop() || '?'); continue; }
 
       // KX-WC2 (BP-30): Beleg mit steuer.oss bei Kern-Option oss: Konto, Schlüssel, Bestimmungsland und Satz aus dem Fall des Kerns; offener Fall = nicht exportiert.
       const ossEintrag = ossPlan ? ossPlan.get(doc.name?.split('/').pop() || '') : null;
@@ -5996,7 +5996,7 @@ async function handleDatevExport(body, env, cors = {}) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${plattformOhneSatz} Plattform-Einnahme(n) ohne Steuersatz bzw. Kategorie (z. B. "Keine Angabe") wurden NICHT exportiert (der Satz wird nicht geraten). Bitte den Steuersatz bzw. die Kategorie in der App ergänzen und erneut exportieren.`;
     }
     if (fremdwaehrungAusgelassen > 0) {
-      datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${fremdwaehrungAusgelassen} Plattformbeleg(e) in Fremdwährung wurden NICHT exportiert (der Betrag ist nicht in Euro umgerechnet). Bitte die Belege in der App prüfen und den Euro-Betrag erfassen.`;
+      datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${fremdwaehrungAusgelassen} Plattformbeleg(e) in Fremdwährung wurden NICHT exportiert (Belege: ${fremdwaehrungBelege.slice(0, 10).join(', ')}${fremdwaehrungBelege.length > 10 ? ` und ${fremdwaehrungBelege.length - 10} weitere` : ''}). Beleg in Fremdwährung: wird nicht exportiert, bis die Umrechnung im Kern kommt (Stufe 2b); bitte manuell in DATEV erfassen.`;
     }
     if (ohneSatzMarkiert > 0) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${ohneSatzMarkiert} Ausgabe(n) ohne Steuersatz sind ohne Steuerschlüssel exportiert (Buchungstext mit [Steuersatz prüfen]). Bitte Steuersatz ergänzen oder beim Berater prüfen.`;
@@ -8326,7 +8326,7 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
             const errText = await teilRes.text();
             throw new Error(`Firestore-Write fehlgeschlagen (${teilRes.status}): ${errText.slice(0, 200)}`);
           }
-          if (plattform === 'sumup') await registriereSumupSync(verifiedUid, env); // M4: ein Nutzer mit aktiver Integration steht damit sicher auf der Abrufliste
+          if (plattform === 'sumup') { try { await registriereSumupSync(verifiedUid, env); } catch (e) { console.warn('SumUp-Abrufliste nicht aktualisiert (Satz ist gespeichert):', e.message); } } // M4; R-N6: KV-Fehler macht das Speichern nicht zum Fehler: ein Nutzer mit aktiver Integration steht damit sicher auf der Abrufliste
           return new Response(JSON.stringify({
             success: true,
             webhookUrl: `${requestOrigin}/webhook/${plattform}/${verifiedUid}/${await urlSecretLesen(bf, env)}`,
@@ -8609,7 +8609,7 @@ export function fremdwaehrungAnwenden(belegData, waehrung, mwstSetting) {
   if (belegData.typ === 'rechnung_ausgehend' && mwstSetting !== 'keine') {
     belegData.mwst_satz = 'keine';
     delete belegData.kategorie;
-    const offen = `${SATZ_OFFEN_PRAEFIX} Betrag in Fremdwährung, bitte Satz und Betrag im Beleg ergänzen.`;
+    const offen = `${SATZ_OFFEN_PRAEFIX} Betrag in Fremdwährung, Satz und Euro-Betrag folgen mit der Umrechnung (nicht im Beleg änderbar).`;
     if (!String(belegData.buchungstext).includes(SATZ_OFFEN_PRAEFIX)) belegData.buchungstext = `${belegData.buchungstext} · ${offen}`;
   }
   return true;
@@ -9754,7 +9754,16 @@ async function handleDigistore24Webhook(request, url, env, cors) {
     if (istErstattung) fremdwaehrungAnwenden(belegData, waehrungDigi, null);
     if (!istErstattung) {
       // J4: Gutschrift ohne USt ('nein'): Kleinunternehmer ('keine') wie bisher steuerfrei, Regelbesteuerte mit offenem Satz (die steuerliche Behandlung ist unklar)
-      let kategorie = mwstSettingAnwenden(belegData, gutschriftMitUst === 'nein' && mwstSetting !== 'keine' ? 'offen' : mwstSetting); // R2: ohne Wahl kein Satz (satz_offen)
+      // Zweite Korrekturrunde (R-M5, J4): 'nein' = Digistore24 weist keine USt aus (keine USt-IdNr. hinterlegt): der erhaltene Betrag ist brutto, die USt wird herausgerechnet
+      // (Satz 19 gewählt: Beleg mit 19 %, Netto = Betrag / 1,19). Bei anderem Satz oder ohne Wahl bleibt der Satz offen, mit eigenem Hinweis (nicht "kein Satz gewählt").
+      const neinOffen = gutschriftMitUst === 'nein' && mwstSetting !== 'keine' && mwstSetting !== '19';
+      let kategorie = mwstSettingAnwenden(belegData, neinOffen ? 'keine' : mwstSetting); // R2: ohne Wahl kein Satz (satz_offen)
+      if (neinOffen) {
+        belegData.mwst_satz = 'keine'; delete belegData.kategorie; kategorie = null;
+        belegData.buchungstext = `${String(belegData.buchungstext || '').split(` · ${SATZ_OFFEN_HINWEIS}`).join('')} · ${SATZ_OFFEN_PRAEFIX} Gutschrift ohne USt (bei Digistore24 keine USt-IdNr. hinterlegt), Betrag ist brutto: bitte Satz im Beleg prüfen.`;
+      } else if (gutschriftMitUst === 'nein' && mwstSetting === '19') {
+        belegData.buchungstext = `${belegData.buchungstext || ''} · Gutschrift ohne USt (keine USt-IdNr. bei Digistore24): Betrag brutto, USt mit 19 % herausgerechnet.`;
+      }
       if (fremdwaehrungAnwenden(belegData, waehrungDigi, mwstSetting)) kategorie = belegData.kategorie || null;
       try {
         const profilDoc = await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken);

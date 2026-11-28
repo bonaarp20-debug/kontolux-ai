@@ -31,15 +31,27 @@ test("'ja': Verhalten wie bisher, kein Hinweis; Erstattung gleich gerechnet", as
   for (const b of belege('digistore24_webhook')) { assert.equal(w(b, 'betrag'), 60.69); assert.ok(!w(b, 'buchungstext').includes('unbestätigt')); }
 });
 
-test("'nein': Verkäuferanteil unverändert ohne Aufschlag; Regelbesteuerte bekommen den Satz offen, Kleinunternehmer ihre steuerfreie Kategorie", async () => {
+test("'nein' (Digistore24 weist keine USt aus, J4): der erhaltene Betrag ist brutto, die USt wird herausgerechnet (Satz 19 gewählt); bei Satz 7 oder offen bleibt der Satz offen mit eigenem Hinweis; Kleinunternehmer steuerfrei", async () => {
   zuruecksetzen(); cfg('19', 'nein');
   await sende(zahlung());
   let b = belege('digistore24_webhook')[0];
   assert.equal(w(b, 'betrag'), 51);
-  assert.equal(w(b, 'kategorie'), undefined);
-  assert.equal(w(b, 'mwst_satz'), 'keine');
-  assert.ok(w(b, 'buchungstext').includes('Steuersatz offen:'));
+  assert.equal(w(b, 'betrag_netto'), 42.86, '51 / 1,19');
+  assert.equal(w(b, 'mwst_satz'), '19');
+  assert.equal(w(b, 'kategorie'), 'Einnahmen 19%');
   assert.ok(!w(b, 'buchungstext').includes('unbestätigt'));
+  assert.ok(!w(b, 'buchungstext').includes('kein Umsatzsteuersatz gewählt'));
+  for (const satz of ['7', 'offen']) {
+    zuruecksetzen(); cfg(satz, 'nein');
+    await sende(zahlung());
+    b = belege('digistore24_webhook')[0];
+    assert.equal(w(b, 'betrag'), 51, satz);
+    assert.equal(w(b, 'kategorie'), undefined, satz);
+    assert.equal(w(b, 'mwst_satz'), 'keine', satz);
+    assert.ok(w(b, 'buchungstext').includes('Steuersatz offen:'), satz);
+    assert.ok(w(b, 'buchungstext').includes('Gutschrift ohne USt'), satz);
+    assert.ok(!w(b, 'buchungstext').includes('kein Umsatzsteuersatz gewählt'), `${satz}: falscher Hinweistext entfällt`);
+  }
   zuruecksetzen(); cfg('keine', 'nein');
   await sende(zahlung());
   b = belege('digistore24_webhook')[0];

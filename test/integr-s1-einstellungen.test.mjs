@@ -182,3 +182,16 @@ test('N9: Trennen und URL erneuern sind je Nutzer begrenzt (20 je 10 Minuten, da
   for (let i = 0; i < 40; i++) { letzter = (await settings({ action: 'url_erneuern', plattform: 'ablefy' })).status; if (letzter === 429) break; }
   assert.equal(letzter, 429);
 });
+
+// ── Zweite Korrekturrunde: R-N6 ────────────────────────────────────────────────────────────────────────
+test('R-N6: Ein KV-Fehler beim Eintragen in die SumUp-Abrufliste macht das Satz-Ändern nicht zum 500, wenn gespeichert wurde', async () => {
+  zuruecksetzen(); api.sumupKeyGueltig = true;
+  await settings({ action: 'save', plattform: 'sumup', apiKey: 'sup_sk_gueltig123456', mwstSetting: '19' });
+  const putAlt = env.PROFIL_KV.put;
+  env.PROFIL_KV.put = async () => { throw new Error('KV nicht erreichbar'); };
+  try {
+    const r = await settings({ action: 'save', plattform: 'sumup', mwstSetting: '7' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(w(docs.get(pfad('sumup')), 'mwst_setting'), '7');
+  } finally { env.PROFIL_KV.put = putAlt; }
+});

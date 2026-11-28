@@ -127,3 +127,16 @@ test('N2: Warntext nennt Steuersatz und Kategorie', async () => {
   const z = await exportiere(false, { a: plattformBeleg() });
   assert.match(z.warnung, /Steuersatz bzw\. die Kategorie/);
 });
+
+// ── Zweite Korrekturrunde: R-M4 ────────────────────────────────────────────────────────────────────────
+test('R-M4: Die Warnung zu Fremdwährungsbelegen verlangt nichts Unmögliches, nennt die Beleg-IDs (höchstens 10, dann "und N weitere")', async () => {
+  const belege = {};
+  for (let i = 1; i <= 12; i++) belege[`fw${String(i).padStart(2, '0')}`] = plattformBeleg({ kategorie: S('Einnahmen steuerfrei'), buchungstext: S(FREMD) });
+  const z = await exportiere(false, belege);
+  assert.match(z.warnung, /12 Plattformbeleg\(e\) in Fremdwährung wurden NICHT exportiert/);
+  assert.match(z.warnung, /wird nicht exportiert, bis die Umrechnung im Kern kommt \(Stufe 2b\); bitte manuell in DATEV erfassen/);
+  assert.doesNotMatch(z.warnung, /in der App .*erfassen/);
+  for (let i = 1; i <= 10; i++) assert.ok(z.warnung.includes(`fw${String(i).padStart(2, '0')}`), `ID ${i} genannt`);
+  assert.ok(!z.warnung.includes('fw11'), 'nur die ersten zehn');
+  assert.match(z.warnung, /und 2 weitere/);
+});
