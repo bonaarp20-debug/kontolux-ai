@@ -406,7 +406,8 @@ async function buchen(c) {
   const arch = await archivPruefen(c, k, importIdWert);
   if (arch) return arch;
   const alt = k.protokollDok && istObjekt(k.protokollDok.daten) ? k.protokollDok.daten : null;
-  if (alt && istObjekt(alt.spalten) && JSON.stringify(alt.spalten) !== JSON.stringify(a.spalten)) return { antwort: fehlerMit(400, 'FORM', cors, { feld: 'spalten' }) };
+  // Ein späterer Aufruf desselben import_id mit abweichenden Spaltenzahlen ist FORM (feld spalten); verglichen wird Feld für Feld (Reihenfolge der Schlüssel ohne Bedeutung)
+  if (alt && istObjekt(alt.spalten) && ['gesamt', 'rollen', 'zusatz', 'ignoriert', 'zusatz_verworfen', 'kopf_sha256'].some((f) => alt.spalten[f] !== a.spalten[f])) return { antwort: fehlerMit(400, 'FORM', cors, { feld: 'spalten' }) };
   // Auszahlungen: der erste gespeicherte betrag_cent gilt (Vertrag 7.3)
   const ausRefs = [...new Set([...(plan.auszahlungen_commit || []).map((x) => x.auszahlung_ref), ...(a.auszahlungen || []).map((x) => x.auszahlung_ref)])];
   const pfadAus = (ref, hash) => PF.auszahlung(uid, a.plattform, hash);

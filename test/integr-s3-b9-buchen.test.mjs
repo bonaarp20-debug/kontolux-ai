@@ -689,3 +689,16 @@ test('Wartende Zeilen: ein Tag mit einer gebuchten und einer wartenden Zeile ist
   assert.equal(r2.status, 200, JSON.stringify(r2.j));
   assert.deepEqual([r2.j.ergebnis, r2.j.protokoll.status, r2.j.protokoll.tage_gebucht], ['gebucht', 'gebucht', 1]);
 });
+
+test('spalten: ein späterer Aufruf desselben import_id mit abweichender Zählung ist FORM (feld spalten), gleiche Werte in anderer Schlüsselreihenfolge sind gleich', async () => {
+  const fs = welt(); mitOriginal(fs);
+  const b1 = anfrage('buchen', [verkauf({ gebuehr: -114 })], { bestaetigungen: BEST_RC(114), tage_erwartet: [TAG, '2026-10-15'] });
+  assert.equal((await post(fs, b1)).status, 200);
+  const z2 = zeile({ ref: 'txn_TEST_0950', brutto: 11900, gebuehr: -114, tag: '2026-10-15', zeit: '2026-10-15T09:00:00Z', bezug_ref: 'pi_TEST_0001' });
+  const sp = b1.spalten; const umgestellt = { kopf_sha256: sp.kopf_sha256, zusatz_verworfen: sp.zusatz_verworfen, ignoriert: sp.ignoriert, zusatz: sp.zusatz, rollen: sp.rollen, gesamt: sp.gesamt };
+  const ok = await post(fs, { ...anfrage('buchen', [z2], { tag: '2026-10-15', bestaetigungen: BEST_RC(114), tage_erwartet: [TAG, '2026-10-15'] }), spalten: umgestellt });
+  assert.equal(ok.status, 200, JSON.stringify(ok.j));
+  const z3 = zeile({ ref: 'txn_TEST_0951', brutto: 11900, gebuehr: -114, tag: '2026-10-15', zeit: '2026-10-15T10:00:00Z', bezug_ref: 'pi_TEST_0001' });
+  const abw = await post(fs, { ...anfrage('buchen', [z3], { tag: '2026-10-15', bestaetigungen: BEST_RC(114), tage_erwartet: [TAG, '2026-10-15'] }), spalten: { ...sp, ignoriert: sp.ignoriert + 1, gesamt: sp.gesamt + 1 } });
+  assert.deepEqual([abw.status, abw.j.fehler[0].code, abw.j.feld], [400, 'FORM', 'spalten']);
+});
