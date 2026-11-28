@@ -33,6 +33,7 @@ const BUDGET_JE_KONTO = 200;       // harte Grenze der Firestore-Unteranfragen j
 // das ist zugleich die harte Obergrenze je Aufruf (ein vierter Zugriff wirft BudgetFehler, der Aufruf ergibt dann null). Gemessen wird nicht, die Schicht zählt auf ihre eigene Grenze (Gate B15 prüft sie mit Last).
 const V2NEU_KOSTEN = 3;
 const RESERVE = 4;                 // bleibt für den commit der Belege, der Klärliste und das Audit
+// AV-N2 (bewusst nicht gebaut): gezählt wird nur der Kursnachtrag; die Läufe davor im selben 03:00-Aufruf (Löschläufe, Erinnerungen, Archiv, Kurse) und die KV-Operationen zählen nicht mit. Wird das Limit trotzdem erreicht, wirft jeder weitere fetch: die Konten melden 'fehler', commits sind atomar, es entsteht kein falscher Wert, nur ausgelassene Arbeit (Gate B15 misst den ganzen Aufruf).
 const GESAMT_JE_LAUF = 2000;       // Obergrenze der (geschätzten) Unteranfragen über alle Konten eines Laufs
 const KV_SEITEN_MAX = 10;          // KV-Liste der vorgemerkten Konten: höchstens 10 Seiten à 1.000
 export const FORTSCHRITT_KEY = 'kursoffen-fortschritt:v1'; // KV: bis zu welchem Konto die Rotation gekommen ist (beginnt nicht mit KURSOFFEN_PRAEFIX, taucht in der Kontenliste nicht auf)

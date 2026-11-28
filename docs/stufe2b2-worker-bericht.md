@@ -225,3 +225,35 @@ Grundlage: `docs/integrationen-analyse/AT-gegenlesung-worker-2b2-korrektur.md` (
 ### 9.5 Zahlen
 
 Siehe Abschlussbericht des Auftrags (Läufe auf einer sauberen `git archive HEAD`-Kopie).
+
+## 10. Korrektur nach Gegenlesung AV
+
+Grundlage: `docs/integrationen-analyse/AV-gegenlesung-worker-at-korrektur.md` (Opus, 28.11.2026). Die Tests der Korrektur stehen in `test/integr-2b2-av-korrektur.test.mjs`. Reihenfolge wie immer: Tests zuerst rot (5 von 6 neuen M1-Tests und die M2-Tests rot gegen den Stand `6862dd2`), dann Code. Mit allen Schaltern aus ist das Verhalten unverändert (Rückfalltests und Golden-Dateien grün). Eine Anmerkung zur Git-Historie: Die Änderungen an `regel/kurs-nachtrag.js` (AV-M1) und den Tests dazu sind versehentlich im Commit `d76666d` des Parallel-Agenten B13 gelandet (gemeinsamer Index); der Inhalt ist richtig, nur die Commit-Nachricht passt nicht dazu.
+
+### 10.1 Behoben
+
+- **AV-M1 (Merker der `aus`-Konten).** Entscheidung: Ein Merker eines `aus`-Kontos wird nach `AUS_TAGE` (14 Tage) nur noch entfernt, wenn das Konto **nachweislich keinen vorläufigen Beleg mehr hat**. Das prüft `kursHatVorlaeufige` mit einer Abfrage je Konto (`fremd.status == 'vorlaeufig_kurs_fehlt'`, Seite 5; gelöschte und stornierte Belege zählen nicht; ist die Seite voll, gilt es als "ja"). Bei jedem Fehler der Abfrage bleibt der Merker (im Zweifel nie löschen). Die Abfrage zählt im `verbraucht` des Laufs und bei der Gesamtgrenze. Vor dem Löschen gilt weiter die Zählerprüfung (kam ein Beleg dazu, bleibt der Merker). Der bisherige Schutz "mindestens ein Konto im Lauf war nicht aus" entfällt: Er hatte Lücken (ein `fehler`-Konto hebelte ihn aus) und ist durch die Prüfung je Konto ersetzt; der globale Notaus steigt weiterhin vorher in `kursNachtragCron` aus. Begründung gegen die Alternativen: "nie löschen" ließe die Merker toter Konten für immer in der Rotation (Kosten ohne Nutzen); ein längerer Ablauf löst das Problem nicht, er verschiebt es. Die Prüfung ist genau und billig (eine Unteranfrage nur bei fälligen Löschungen). Folge: `aus`-Konten mit vorläufigen Belegen bleiben vorgemerkt, werden aber bei jedem Besuch nur mit 2 bis 3 Unteranfragen gezählt; sobald das Konto wieder zustimmt, holt der Nachtrag die Belege. Die Proben von Opus (R2: 29 gelöscht, R3: 40 von 40) ergeben jetzt 0 gelöscht. Der alte Test "AT-M2 Notaus-Schutz" legt jetzt vorläufige Belege an (Schutz je Konto statt "alle aus").
+- **AV-M2 (Duplikate derselben Erstattung).** Neuer Code `DUPLIKAT_ERSTATTUNG` (409, Feld `grund 'duplikat_erstattung'`), nur Zuordnung, Beleg bleibt unberührt. Zwei Prüfungen: (1) in `korrekturBauen` gegen die früheren Erstattungen **desselben Originals** (gilt auch im Webhook-Weg, dort wird der Beleg als `ohne_bezug` mit `erstattung_grund 'duplikat_erstattung'` markiert, ohne zusätzliche Unteranfrage), (2) in `erstattung_zuordnen` eine Abfrage nach derselben `plattform_ref` bei Belegen mit Bezug zu **irgendeinem** Original. Duplikat heißt: gleiche Referenz und gleiche Art; bei Stripe und Mollie genügt das (die Referenz `re_...` ist die einzelne Erstattung), bei den übrigen Plattformen zusätzlich gleicher Betrag und gleicher Zahltag, weil dort die Referenz die Zahlung bezeichnen kann (Digistore24 und CopeCart: `transaction_id` für Erstattung und Rückbuchung; der bestehende Test S2 deckt das ab). Ohne `plattform_ref` gibt es keine sichere Erkennung (zwei echte Teilerstattungen gleicher Höhe am selben Tag sind möglich); das bleibt der Summenbremse (höchstens Original) überlassen. Tests: A1, A2 (beide Reihenfolgen, anderes Original), Stripe mit abweichendem Betrag und Tag, Digistore24 streng, Webhook-Weg, keine falschen Treffer.
+- **AV-M3 (Sperre bei Neuzuordnung nach Drift).** Test: Zuordnung im Mai, Q2 und Mai festgeschrieben, `bezahlt_am` auf Juli geändert (Drift `veraltet`): Neuzuordnung zum selben und zu einem anderen Verkauf ergibt `GESPERRT` mit `periode_id 'ust-2026-Q2'`, die gemeldete Minderung bleibt am `2026-05-12`. Die Mutante "Prüfung der bisherigen Wirkung entfernt" wird erkannt (vorher überlebend).
+- **AV-N5 (vier überlebende Mutanten).** `AUS_TAGE` (Tag 13 nicht, Tag 14 ja; auch ein Wert 20 wird erkannt), Verbrauch der `aus`-Konten (genau 63 bei 29 `aus`-Konten mit je 2 und einem arbeitenden mit 5; echte Funktion für `agb` und für fehlendes Feature), AT-N3 (die Prüfung ist nur in der Endgültig-Prüfung erreichbar, dort jetzt getestet: zweiter Lauf schreibt keinen commit, `erkannt_am` bleibt), Zählerprüfung beim Löschen. Eigene Mutantenprobe (`mut-av.py`, 15 Mutanten, dazu die Mutanten der Duplikat-Regel): alle erkannt.
+
+### 10.2 Bewusst nicht gebaut oder nur dokumentiert
+
+- **AV-N1 (Durchsatz unter Last):** Betriebsentscheid mit B15; keine Änderung der Grenzen.
+- **AV-N2 (keine gemeinsame Zählung im 03:00-Cron):** dokumentiert im Quelltext (Kommentar bei `GESAMT_JE_LAUF`). Folge bei Überschreitung: `fehler`, atomare commits, nur ausgelassene Arbeit. Eine einfache gemeinsame Zählung bräuchte einen Eingriff in alle Läufe des Crons (auch die von B13); das gehört in B15.
+- **AV-N3 (Chargebacks von Digistore24 und CopeCart als "Rückerstattung" ohne "Streit offen"):** nicht unterscheidbar. Der alte Text hieß für beide Fälle "Rückerstattung"; mit Bestätigung werden sie als `korrektur_art 'erstattung'` gebucht. Die Minderung ist gleich, nur der Hinweis fehlt. Keine vorsichtige Lösung im Worker möglich; die App weist im Bestätigungstext darauf hin.
+- **AV-N4 (alte Stripe-Erstattungen werden nicht als Altfall erkannt):** Die Textregel des Kerns liest das Feld `name` nicht, der alte `buchungstext` war `re_... / pi_...`. Das ist eine Funktionslücke ohne Risiko (sicher: `KEINE_ERSTATTUNG`), die App erkennt gleich. Eine Erweiterung der Erkennung auf `name` wäre eine Entscheidung (mehr falsche Treffer möglich) und bleibt offen.
+- **AV-N6 (v2-Altfälle):** harmlos, die Bestätigung des Nutzers und die Kern-Prüfung bleiben; Angleichung mit der App.
+
+### 10.3 Aufträge an den App-Agenten (AV-M4)
+
+1. Die App sendet `altfall_bestaetigt: true` nur nach ausdrücklicher Bestätigung je Beleg (heute fehlt das Feld; jede Zuordnung käme als `KEINE_ERSTATTUNG` zurück).
+2. Die Erkennung der Altfälle (`istAltfallErstattung`) schließt Rückbuchungs-Texte (`chargeback`, `rückbuchung`, `dispute`) und vorhandene Markierungen (`erstattung_status`, `erstattung_grund`, `korrektur_art`) aus und lässt `schema_version 2` weg wie der Worker.
+3. Texte für `ZUORDNUNG_ABGELEHNT` mit `grund 'altfall_rueckbuchung'` und neu für `DUPLIKAT_ERSTATTUNG` ("mögliches Duplikat: diese Erstattung ist schon zugeordnet").
+4. Bestätigungstext mit Hinweis: bei Digistore24, CopeCart und PayPal kann eine alte "Rückerstattung" in Wahrheit eine Rückbuchung (Streit) gewesen sein (AV-N3).
+5. `ALTFAELLE_ZUORDENBAR` erst danach und nach einer Opus-Gegenlesung des App-Teils auf `true`.
+
+### 10.4 Zahlen
+
+Siehe Abschlussbericht des Auftrags.
+
