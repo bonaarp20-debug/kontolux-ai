@@ -36,6 +36,7 @@ import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLese
 // NP-05/BP-13: Schreibweg v2 im Kern-Modus 'an' (steuer im selben PATCH wie die Legacy-Felder)
 import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren } from './regel/schreibweg-v2.js';
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
+import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse)
 import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattungKorrektur, istWebhookErstattungKorrektur, fremdwaehrungSperreAn, fremdwaehrungSperren } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
 import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
 import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
@@ -461,6 +462,8 @@ const UID_LIMITS = {
   // WORKER-C (Release C): OSS-Abgabe je Quartal selten; Kursvorschlag je Währung und Quartal (Cache im KV)
   '/oss-meldung':                    { limit: 20, windowMs: 10 * 60 * 1000 },
   '/ezb-kurs':                       { limit: 30, windowMs: 10 * 60 * 1000 },
+  // Stufe 2b-II (W1): Kurs aus der BMF-Tabelle je Monat und Währung (Zwischenspeicher im KV, Feature ust_kurse)
+  '/ust-kurs':                       { limit: 60, windowMs: 10 * 60 * 1000 },
   // KASSE-P1b (Baukonzept 2.3): Tagesabschluss je Kasse und Tag, Stammdaten selten
   '/kassentag':                      { limit: 60, windowMs: 10 * 60 * 1000 },
   '/kasse':                          { limit: 30, windowMs: 10 * 60 * 1000 },
@@ -669,7 +672,7 @@ export default {
       // Adressen auslösen (Spam-Vektor).
       const protectedPaths = ['/chat', '/image', '/document', '/frist', '/datev-export', '/stripe-gebuehren', '/usage', '/abo', '/konto-archivieren', '/send-verification-email', '/send-email-change-verification', '/webhook-settings', '/feedback', '/auszug-rueckmeldung', '/pruefer-zugang', '/freigabe-status', '/steuerprofil', '/festschreibung', '/entsperren', '/migration', '/agb-zustimmung'];
       protectedPaths.push(...ZAEHLER_PFADE); // KX-RB
-      protectedPaths.push('/oss-meldung', '/ezb-kurs'); // WORKER-C
+      protectedPaths.push('/oss-meldung', '/ezb-kurs', '/ust-kurs'); // WORKER-C; Stufe 2b-II W1: /ust-kurs
       protectedPaths.push(...KASSE_PFADE); // KASSE-P1b
       protectedPaths.push(KASSE_ZBON_PFAD); // KASSE-P5-KI
 
@@ -709,7 +712,7 @@ export default {
           // direkt ansprechen und den Block umgehen.
           const emailVerifiedRequiredPaths = ['/chat', '/image', '/document', '/frist', '/datev-export', '/steuerprofil', '/festschreibung', '/entsperren', '/migration', '/agb-zustimmung'];
           emailVerifiedRequiredPaths.push(...ZAEHLER_PFADE); // KX-RB
-          emailVerifiedRequiredPaths.push('/oss-meldung', '/ezb-kurs'); // WORKER-C
+          emailVerifiedRequiredPaths.push('/oss-meldung', '/ezb-kurs', '/ust-kurs'); // WORKER-C; Stufe 2b-II W1: /ust-kurs
           emailVerifiedRequiredPaths.push(...KASSE_PFADE); // KASSE-P1b
           emailVerifiedRequiredPaths.push(KASSE_ZBON_PFAD); // KASSE-P5-KI
           if (emailVerifiedRequiredPaths.includes(url.pathname) && !verified.emailVerified) {
@@ -819,6 +822,8 @@ export default {
       // WORKER-C (Release C, BP-29): Abgabe-Schnappschuss OSS (nur Worker schreibt users/{uid}/oss_meldung) und EZB-Kursvorschlag; beide Feature oss
       if (url.pathname === '/oss-meldung') return regelOssMeldung(body, env, cors, regelAbhaengigkeiten(env));
       if (url.pathname === '/ezb-kurs') return regelEzbKurs(body, env, cors, { ...regelAbhaengigkeiten(env), kv: env.PROFIL_KV });
+      // Stufe 2b-II W1: BMF-Monatskurs aus der Kurstabelle (Feature ust_kurse, Standard aus = 503)
+      if (url.pathname === '/ust-kurs') return regelUstKurs(body, env, cors, { ...regelAbhaengigkeiten(env), kv: env.PROFIL_KV });
       // KASSE-P1b (Baukonzept 2.3): Kassenbuch; nur der Worker schreibt users/{uid}/kassen*, Feature kasse (Standard aus: 503)
       if (KASSE_PFADE.includes(url.pathname)) return regelKasse(url.pathname, body, env, cors, regelAbhaengigkeiten(env));
       // KASSE-P5-KI (2.14): Z-Bon lesen. Der Anthropic-Aufruf läuft über den Durchreicher anthropicFetchMitKontingent (ohne Upload-Kontingent, Nr. 28); das Tageslimit 5 zählt
@@ -872,11 +877,20 @@ export default {
       if (loeschModus(env, 'WEGWERF') !== 'an') await gesperrteKontenLoeschen(env).catch(e => console.error('Wegwerf-Löschung:', e.message));
       await fristErinnerungenSenden(env).catch(e => console.error('Fristen-Erinnerung:', e.message));
       await archivLoeschlauf(env).catch(e => console.error('Archivlauf:', e.message));
+      // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse, fehlt = aus: nichts passiert); Fehler brechen den Cron nie ab
+      await ustKurseTagesLauf({ ...regelAbhaengigkeiten(env), kv: env.PROFIL_KV, alarm: (code, details) => ustKurseAlarm(env, code, details) }).catch(e => console.error('Kurstabelle:', e.message));
       return;
     }
     await sendMonthlyReminders(env);
   }
 };
+
+// Stufe 2b-II W1 (O5): Alarmweg der Kurstabelle = Log (ust_kurse_alarm, schon im Modul) und Eintrag im Admin-Protokoll ohne Personenbezug (nur Code, Monat, Währung, Zahl)
+async function ustKurseAlarm(env, code, details) {
+  const sicher = {};
+  for (const [k, v] of Object.entries(details && typeof details === 'object' ? details : {})) if (['monat', 'jahr', 'waehrung', 'abweichung_bp', 'grund', 'gespeichert', 'neu'].includes(k)) sicher[k] = typeof v === 'string' ? v.slice(0, 40) : v;
+  await adminLogEintragen(env, 'system', `ust_kurse_${code}`, '-', sicher);
+}
 
 // ── Kein monatliches Upload-Kontingent mehr (Kassenbuch P1b-4; Entscheidung Jona 21.11.2026, Kap. 6 Nr. 28, konzept-kassenbuch.md Abschnitt 14) ──────────
 // Früher: 50 Uploads je Monat (KV-Zähler uploads:{uid}:{JJJJ-MM}, atomare Reservierung uploadlimit/{uid}_{JJJJ-MM}, Vorab-Prüfung vor jedem Upload, 429
