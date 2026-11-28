@@ -116,9 +116,10 @@ test('AT-M2 Konten mit aus (ohne AGB-Zustimmung, ohne Option) zählen mit ihrem 
   assert.deepEqual(rest, [gearbeitet], 'nur das Konto mit offener Arbeit bleibt vorgemerkt');
 });
 
-test('AT-M2 Notaus-Schutz: sind alle Konten eines Laufs aus (z. B. kern_max aus für alle), wird kein Merker entfernt', async () => {
+test('AT-M2 Notaus-Schutz: sind alle Konten eines Laufs aus (z. B. kern_max aus für alle), wird kein Merker entfernt, solange die Konten vorläufige Belege haben (AV-M1: Schutz je Konto über eine Abfrage statt über "alle aus")', async () => {
   zuruecksetzen();
   kvMitKonten(5);
+  for (let i = 0; i < 5; i++) setze(`users/u${String(i).padStart(4, '0')}abcdefgh/dokumente/v001`, fremdDok({ bezahlt_am: '2026-10-05' }));
   for (let t = 0; t <= 20; t++) await kursNachtragLauf(deps({ heute: tagText(t), kontoFn: async () => ({ aus: true, geschrieben: 0, klaerliste: 0, offen: 0, warten: 0, verbraucht: 2 }) }));
   assert.equal([...kvMap.keys()].filter((k) => k.startsWith(KURSOFFEN_PRAEFIX)).length, 5);
 });

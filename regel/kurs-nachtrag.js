@@ -378,13 +378,26 @@ async function vorgemerkteKonten(kv) {
   return namen;
 }
 
+// AV-M1: hat das Konto noch einen vorläufigen Beleg (fremd.status vorlaeufig_kurs_fehlt, nicht gelöscht, nicht storniert)? { vorlaeufig: boolean, verbraucht } oder bei jedem Fehler { vorlaeufig: null }.
+// Ein Treffer genügt; liefert die Abfrage nur unbrauchbare Belege in voller Länge (Seite voll), gilt das ebenfalls als "ja" (nie raten).
+export async function kursHatVorlaeufige({ uid, deps }) {
+  let fs = null;
+  try {
+    if (!UID_MUSTER.test(String(uid || ''))) return { vorlaeufig: null, verbraucht: 1 };
+    fs = erzeugeSchicht({ token: deps.token, fetchFn: deps.fetchFn, budget: 2 });
+    const roh = await fs.runQuery(`users/${uid}`, abfrage('fremd.status', 'vorlaeufig_kurs_fehlt', 5));
+    const nutzbar = roh.some((t) => String(t.pfad).startsWith(`users/${uid}/dokumente/`) && istObjekt(t.daten) && t.daten.deleted !== true && t.daten.storniert !== true);
+    return { vorlaeufig: nutzbar || roh.length >= 5, verbraucht: fs.unteranfragen };
+  } catch { return { vorlaeufig: null, verbraucht: Math.max(1, fs ? fs.unteranfragen : 1) }; }
+}
+
 // Cron: vorgemerkte Konten, höchstens MAX_KONTEN_JE_LAUF je Lauf und höchstens GESAMT_JE_LAUF Unteranfragen über alle Konten (AR M4).
 // Rotation (AT-M2): Die Konten werden nach Namen sortiert; der Lauf beginnt hinter dem Konto, bei dem der letzte Lauf aufgehört hat (KV-Wert FORTSCHRITT_KEY, der Name statt eines Index: bleibt richtig,
 // wenn Konten dazukommen oder wegfallen). So kommt auch unter Budgetdruck (der Lauf stoppt nach wenigen schweren Konten) jedes Konto nach höchstens N/(Konten je Lauf) Läufen dran, nicht immer dieselben
 // Plätze. Fehlt der Wert (erster Lauf, KV-Fehler, geändertes Format), gilt ersatzweise das Tagesfenster [(Tag * 30) mod N, +30): ohne Last kommt auch dann jedes Konto innerhalb von N/30 Tagen dran.
 // Ein verlorenes put wiederholt höchstens die Konten des letzten Laufs. Je Konto steht im Merker { seit, geprueft_monat, cursor, end_cursor, zyklus_offen, aus_seit }: Cursor sind nur Beschleunigung.
-// Konten, für die der Nachtrag aus ist (keine AGB-Zustimmung, keine Option), zählen mit ihrem echten Verbrauch; ihr Merker wird nach AUS_TAGE Tagen entfernt, aber nur, wenn im selben Lauf mindestens
-// ein anderes Konto nicht aus war (ein Notaus für alle Konten löscht nichts). Der nächste Beleg in Fremdwährung legt den Merker wieder an.
+// Konten, für die der Nachtrag aus ist (keine AGB-Zustimmung, keine Option), zählen mit ihrem echten Verbrauch; ihr Merker wird nach AUS_TAGE Tagen entfernt, aber nur, wenn das Konto nachweislich keinen vorläufigen Beleg mehr hat (AV-M1, kursHatVorlaeufige; früher: nur wenn im selben Lauf mindestens
+// ein anderes Konto nicht aus war; der Schutz hatte Lücken). Ein Notaus für alle Konten steigt vorher in kursNachtragCron aus. Der nächste Beleg in Fremdwährung legt den Merker wieder an.
 // deps wie kursNachtragFuerKonto plus kv, heute; Prüfstellen: runde (statt Tag, erzwingt das Tagesfenster), gesamtBudget, kontoFn (statt kursNachtragFuerKonto).
 export async function kursNachtragLauf(deps) {
   const ergebnis = { konten: 0, geschrieben: 0, klaerliste: 0, geloescht: 0, verbraucht: 0 };
@@ -411,7 +424,6 @@ export async function kursNachtragLauf(deps) {
     const merkerZaehlerNeu = async (name, n0) => { try { const m2 = JSON.parse((await kv.get(name)) || '{}') || {}; return Number.isSafeInteger(m2.n) && m2.n > n0 ? m2.n : null; } catch { return null; } };
     let bearbeitet = 0;
     let letzterName = null;
-    let ausAnzahl = 0;
     const ausLoeschen = [];
     for (let i = 0; i < anzahl; i += 1) {
       if (ergebnis.konten > 0 && ergebnis.verbraucht >= gesamt - budgetKonto) break; // Gesamtobergrenze: keine neuen Konten mehr (der Rest kommt über die Rotation)
@@ -432,7 +444,6 @@ export async function kursNachtragLauf(deps) {
       ergebnis.klaerliste += r.klaerliste || 0;
       ergebnis.verbraucht += Number.isFinite(r.verbraucht) && r.verbraucht >= 0 ? Math.max(r.verbraucht, 1) : budgetKonto; // echter Verbrauch (auch der von aus-Konten); ohne Angabe das Kontobudget
       if (r.aus) {
-        ausAnzahl++;
         const seit = typeof marker.aus_seit === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(marker.aus_seit) ? marker.aus_seit : null;
         if (seit && tagNummer(heute) - tagNummer(seit) >= AUS_TAGE) ausLoeschen.push({ name, n0 });
         else if (!seit) { marker.aus_seit = heute; await sichern(() => kv.put(name, JSON.stringify(marker))); }
@@ -461,8 +472,16 @@ export async function kursNachtragLauf(deps) {
       if (alleErledigt && marker.geprueft_monat === monat && !nn) { await sichern(() => kv.delete(name)); ergebnis.geloescht++; } else await sichern(() => kv.put(name, JSON.stringify(marker)));
     }
     if (bearbeitet > 0 && !Number.isSafeInteger(deps.runde)) await sichern(() => kv.put(FORTSCHRITT_KEY, JSON.stringify({ nach: letzterName, tag: heute })));
-    if (ausLoeschen.length && ausAnzahl < ergebnis.konten) {
-      for (const a of ausLoeschen) { if (!(await merkerZaehlerNeu(a.name, a.n0))) { await sichern(() => kv.delete(a.name)); ergebnis.geloescht++; } }
+    // AV-M1: der Merker eines aus-Kontos wird nur entfernt, wenn das Konto nachweislich keinen vorläufigen Beleg mehr hat (eine Abfrage je Konto, im Verbrauch gezählt). Sonst blieben Belege mit
+    // vorläufigem Kurs nach einer neuen AGB-Fassung, einem Notaus je Konto oder einem Fehlerkonto im Fenster für immer ohne Nachtrag liegen und fehlten in UStVA und EÜR. Fehler der Prüfung: Merker bleibt.
+    const vorlFn = typeof deps.vorlaeufigFn === 'function' ? deps.vorlaeufigFn : kursHatVorlaeufige;
+    for (const a of ausLoeschen) {
+      if (ergebnis.verbraucht >= gesamt) break; // Gesamtobergrenze: der Rest kommt über die Rotation
+      let r = null;
+      try { r = await vorlFn({ uid: a.name.slice(KURSOFFEN_PRAEFIX.length), deps }); } catch { r = null; }
+      ergebnis.verbraucht += r && Number.isFinite(r.verbraucht) && r.verbraucht > 0 ? r.verbraucht : 1;
+      if (!r || r.vorlaeufig !== false) continue;
+      if (!(await merkerZaehlerNeu(a.name, a.n0))) { await sichern(() => kv.delete(a.name)); ergebnis.geloescht++; }
     }
   } catch (e) {
     try { console.warn('kurs_nachtrag_lauf_fehler ' + JSON.stringify({ art: String(e && e.name || 'Error').slice(0, 40) })); } catch { /* nichts */ }
