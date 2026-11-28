@@ -27,7 +27,8 @@ test('H-B6-1 DE_UST_AUSGEWIESEN: die Berichtsgebühr geht BRUTTO an den Kern (11
 });
 
 test('H-B6-1 je Steuerart: nur RC_13B_EU hat "Netto = Gebühr" (netto_cent); alle anderen Arten brutto_cent', async () => {
-  const faelle = [['RC_13B_EU', { netto_cent: 114 }], ['STEUERFREI_LAUT_ANBIETER', { brutto_cent: 114 }], ['DE_UST_AUSGEWIESEN', { brutto_cent: 114 }], ['UNKLAR', { brutto_cent: 114 }]];
+  // Version 4 (Vertrag Abschnitt 8, AU B-1): die RC_13B_EU-Gebühr trägt zusätzlich gegenpartei.land (Stripe: IE); die anderen Steuerarten bleiben unverändert
+  const faelle = [['RC_13B_EU', { netto_cent: 114, gegenpartei: { land: 'IE' } }], ['STEUERFREI_LAUT_ANBIETER', { brutto_cent: 114 }], ['DE_UST_AUSGEWIESEN', { brutto_cent: 114 }], ['UNKLAR', { brutto_cent: 114 }]];
   for (const [wert, erwartet] of faelle) {
     const v = zeile({ ref: 'txn_TEST_K002', brutto: 5950, gebuehr: -114 });
     const p = await planBilden(eingabe([v], { kontext: { deckung: { [v.z]: GEDECKT() } }, einstellungen: { gebuehr_steuerart: wert }, bestaetigungen: bestSt(wert, 114) }));

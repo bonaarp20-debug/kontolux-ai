@@ -334,22 +334,22 @@ test('Rückgabeschalter und gebuehr_rueckgabe_summe_cent sind aus dem Plan entfe
 });
 
 // ── Storno-Rechnungsnummer (Abschnitt 8, 7.7, 12 Nr. 33) ──────────────────────────────────────────────────────────────────────────────
-test('Storno-Gegenbeleg: ID beleg_pbs_<sha256(uid|beleg_id|storno)[0:32]>, Rechnungsnummer PBS-<JJJJMMTT>-<beleg_pbs-ID[10:22]>', () => {
+test('Storno-Gegenbeleg: ID beleg_pbs_<sha256(uid|beleg_id|storno)[0:32]>, Rechnungsnummer PBS-<JJJJMMTT>-<beleg_pbs-ID[10:22]>', async () => {
   const belegId = `beleg_pb_${'0123456789abcdef'.repeat(2)}`;
-  const id = plan.stornoBelegId({ uid: UID, beleg_id: belegId });
+  const id = await plan.stornoBelegId({ uid: UID, beleg_id: belegId });
   assert.equal(id, 'beleg_pbs_' + sha([UID, belegId, 'storno'].join('|')).slice(0, 32));
   const nr = plan.stornoRechnungsnr({ storno_beleg_id: id, datum: '2026-10-14' });
   assert.equal(nr, `PBS-20261014-${id.slice(10, 22)}`);
   assert.match(nr, /^PBS-\d{8}-[0-9a-f]{12}$/);
-  assert.equal(nr.length, 26);
+  assert.equal(nr.length, 25, 'PBS- (4) + 8 + - + 12');
   // eindeutig je Storno-Beleg, nie gleich der Nummer eines Originals (PB-…)
-  const id2 = plan.stornoBelegId({ uid: UID, beleg_id: belegId.replace('0123', '1123') });
+  const id2 = await plan.stornoBelegId({ uid: UID, beleg_id: belegId.replace('0123', '1123') });
   assert.notEqual(plan.stornoRechnungsnr({ storno_beleg_id: id2, datum: '2026-10-14' }), nr);
   assert.equal(nr.startsWith('PB-'), false);
   // ungültige Eingaben ergeben null (kein Raten)
   for (const bad of [{ storno_beleg_id: belegId, datum: '2026-10-14' }, { storno_beleg_id: id, datum: '14.10.2026' }, { storno_beleg_id: 'beleg_pbs_zz', datum: '2026-10-14' }, { storno_beleg_id: undefined, datum: '2026-10-14' }]) assert.equal(plan.stornoRechnungsnr(bad), null, JSON.stringify(bad));
-  assert.equal(plan.stornoBelegId({ uid: '', beleg_id: belegId }), null);
-  assert.equal(plan.stornoBelegId({ uid: UID, beleg_id: 'beleg_pbs_' + 'a'.repeat(32) }), null, 'nur Originalbelege (beleg_pb_) werden storniert');
+  assert.equal(await plan.stornoBelegId({ uid: '', beleg_id: belegId }), null);
+  assert.equal(await plan.stornoBelegId({ uid: UID, beleg_id: 'beleg_pbs_' + 'a'.repeat(32) }), null, 'nur Originalbelege (beleg_pb_) werden storniert');
 });
 
 // ── RC_EINGANG_AUS (Abschnitt 7.3, 8, 12 Nr. 20) ──────────────────────────────────────────────────────────────────────────────────────
@@ -426,4 +426,14 @@ test('zusatz_version der Anfrage steht am Paket; fehlt sie, bleibt das Paket wie
     const p = await mk(bad);
     assert.deepEqual([p.fehler[0].code, p.fehler[0].feld], ['FORM', 'zusatz_version'], String(bad));
   }
+});
+
+// ── Korrekturbeleg trägt |brutto|, nie |netto| (Abschnitt 3; die Gegenprobe der Mutante M02, seit die Rückgabe-Zeile ganz unter Prüfen steht) ────────────────────────────────────
+test('Erstattung -10,00 mit Gebührenanteil 0,30 (gebuehr -30, netto -10,30): Korrekturbeleg 10,00 brutto, Gebührenbeleg 0,30, Ausgaben zusammen 10,30', async () => {
+  const e = zeile({ ref: 'txn_TEST_KB1', art: 'erstattung', art_roh: 'refund', brutto: -1000, gebuehr: -30, bezug_ref: 'pi_TEST_KB1', objekt_ref: 're_TEST_KB1' });
+  assert.equal(e.netto_cent, -1030);
+  const p = await planBilden(eingabe([e], { kontext: { deckung: { [e.z]: NICHT_GEDECKT } }, bestaetigungen: { ...BEST_RC(30), erstattung_tag: true } }));
+  assert.equal(p.ok, true, JSON.stringify(p.fehler));
+  assert.deepEqual(p.belege.map((b) => [b.bericht_art, b.summe_cent]).sort(), [['gebuehr', 30], ['korrektur', 1000]]);
+  assert.equal(p.tagesbewegung.ausgaben_cent, 1030);
 });

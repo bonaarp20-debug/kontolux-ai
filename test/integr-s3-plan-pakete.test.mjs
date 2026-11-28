@@ -341,8 +341,7 @@ test('Gebührenbestätigung: Summe zählt nur Gebühren > 0 neuer, nicht gedeckt
   const einst = { gebuehr_steuerart: 'STEUERFREI_LAUT_ANBIETER' };
   const gut = await planBilden(eingabe([a, b], { plattform: 'paypal', kontext: k, einstellungen: einst, bestaetigungen: st({ gebuehr_summe_cent: 100 }) }));
   assert.equal(gut.ok, true, JSON.stringify(gut.fehler));
-  assert.equal(gut.gebuehr_erwartet.summe_cent, 100, 'Vertrag 7.2: gebuehr_erwartet.summe_cent');
-  assert.equal('gebuehr_rueckgabe_summe_cent' in gut.gebuehr_erwartet, false);
+  assert.deepEqual(gut.gebuehr_erwartet, { summe_cent: 100 }, 'Vertrag 7.2: gebuehr_erwartet.summe_cent, kein Rückgabefeld');
   assert.equal(gut.tagesbewegung.ausgaben_cent, 100, 'nur die Gebühr der Zahlung; die Rückgabe-Zeile b ist ganz unter Prüfen');
   assert.equal(gut.zeilen_plan.find((x) => x.z === b.z).pruefen, 'GEBUEHR_RUECKGABE');
   const zuviel = await planBilden(eingabe([a, b], { plattform: 'paypal', kontext: k, einstellungen: einst, bestaetigungen: st({ gebuehr_summe_cent: 70 }) }));
