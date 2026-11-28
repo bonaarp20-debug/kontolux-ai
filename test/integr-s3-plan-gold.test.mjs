@@ -2,8 +2,7 @@
 // ERFUNDENE Daten (TEST, @example.com). Das Plan-Modul ist rein: keine Firestore-, keine Netz-Aufrufe; Deckung und Altbestand kommen als Parameter.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planBilden } from '../regel/plattformbericht-plan.js';
-import { UID, TAG, zeile, eingabe, belegIdOrakel, BEST_RC, GEDECKT, NICHT_GEDECKT } from './integr-s3-plan-helfer.mjs';
+import { UID, TAG, zeile, eingabe, belegIdOrakel, BEST_RC, GEDECKT, NICHT_GEDECKT, planBilden } from './integr-s3-plan-helfer.mjs';
 
 // ── Fall 1: Stripe-Zahlung mit Gebühr und Teilerstattung (Beispiel aus dem Vertrag 7.2) ───────────────────────────────────────────────
 // Verkauf 59,50 brutto, Gebühr 1,14, netto 58,36 (Webhook-Beleg vorhanden = gedeckt). Erstattung 20,00 ohne Webhook.

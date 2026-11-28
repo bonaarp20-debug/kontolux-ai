@@ -2,8 +2,7 @@
 // und Eigenschaftstests (Summe der Pakete = Summe der Belege auf den Cent, gleiche Eingabe gleiche IDs, nie über Tag- oder Monatsgrenze). ERFUNDENE Daten.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planBilden, berlinTag, unteranfragenBudget, importId, regelId, zeilenSchluessel } from '../regel/plattformbericht-plan.js';
-import { UID, TAG, DATEI, sha, zeile, eingabe, summenApp, belegIdOrakel, importIdOrakel, regelIdOrakel, zOrakel, BEST_RC, GEDECKT, NICHT_GEDECKT } from './integr-s3-plan-helfer.mjs';
+import { UID, TAG, DATEI, sha, zeile, eingabe, summenApp, belegIdOrakel, importIdOrakel, regelIdOrakel, zOrakel, BEST_RC, GEDECKT, NICHT_GEDECKT, planBilden, berlinTag, unteranfragenBudget, importId, regelId, zeilenSchluessel, deckungBenoetigt } from './integr-s3-plan-helfer.mjs';
 
 // Unabhängiges Orakel der kanonischen Form: Schlüssel rekursiv aufsteigend, ohne Leerraum
 const kanon = (v) => (v === null || typeof v !== 'object' ? JSON.stringify(v) : Array.isArray(v) ? '[' + v.map(kanon).join(',') + ']'
@@ -315,4 +314,37 @@ test('Plan ist reine Funktion: kein Netz, kein Firestore, Eingabe bleibt unverä
   globalThis.fetch = () => { throw new Error('Netzzugriff im Plan'); };
   try { await planBilden(e); } finally { globalThis.fetch = f; }
   assert.equal(JSON.stringify(e), vorher);
+});
+
+test('deckungBenoetigt (Hilfe für den Endpunkt): nennt die Zeilen, die eine Deckung brauchen, und die Stripe-Gebühren-Refs für den Altbestand; Regelzeilen zählen mit', async () => {
+  const v = zeile({ ref: 'txn_TEST_DB1', brutto: 5950, gebuehr: -114 });
+  const e = zeile({ ref: 'txn_TEST_DB2', art: 'erstattung', art_roh: 'refund', brutto: -100, objekt_ref: 're_TEST_DB2', bezug_ref: 'pi_TEST_DB1' });
+  const g = zeile({ ref: 'txn_TEST_DB3', art: 'gebuehr', art_roh: 'stripe_fee', brutto: -50 });
+  const a = zeile({ ref: 'txn_TEST_DB4', art: 'auszahlung', art_roh: 'payout', brutto: -4000 });
+  const fremd = zeile({ ref: 'txn_TEST_DB5', brutto: 1000, gebuehr: -30, waehrung: 'USD' });
+  const u = zeile({ ref: 'txn_TEST_DB6', art: 'sonstiges', art_roh: 'zusatz_y', brutto: 700, pruefen: 'ART_UNBEKANNT' });
+  const id = regelIdOrakel({ art_roh: 'zusatz_y', netto_cent: 700 });
+  const regeln = { [id]: { ziel: 'verkauf', profil_id: 'stripe_payout_itemized', profil_version: 1, art_roh: 'zusatz_y', vorzeichen: '+', angelegt_am: '2026-11-01T10:00:00Z' } };
+  const r = await deckungBenoetigt(eingabe([v, e, g, a, fremd, u], { kontext: { regeln } }));
+  assert.deepEqual(r.verkauf, [v.z, u.z].sort());
+  assert.deepEqual(r.erstattung, [e.z]);
+  assert.deepEqual(r.gebuehr_refs, ['txn_TEST_DB1', 'txn_TEST_DB3']);
+  const kaputt = await deckungBenoetigt(eingabe([{ ...v, netto_cent: 1 }]));
+  assert.equal(kaputt.fehler[0].code, 'FORM');
+});
+
+test('Gebührenbestätigung: Summe zählt nur Gebühren > 0 neuer, nicht gedeckter Zeilen; Rückgaben getrennt, nur wenn vorhanden', async () => {
+  const a = zeile({ ref: 'TXN_TEST_G1', art_roh: 't0006', brutto: 5000, gebuehr: -100, bezug_ref: 'CAP_TEST_G1' }, 'paypal');
+  const b = zeile({ ref: 'TXN_TEST_G2', art: 'erstattung', art_roh: 't1107', brutto: -1000, gebuehr: 30, bezug_ref: 'CAP_TEST_G1', objekt_ref: 'TXN_TEST_G2' }, 'paypal');
+  const k = { deckung: { [a.z]: GEDECKT(), [b.z]: GEDECKT() } };
+  const st = (extra) => ({ gebuehr_steuerart: { wert: 'STEUERFREI_LAUT_ANBIETER', hinweis_version: '2026-11-1', ...extra } });
+  const einst = { gebuehr_steuerart: 'STEUERFREI_LAUT_ANBIETER', gebuehr_rueckgabe_moeglich: true };
+  const gut = await planBilden(eingabe([a, b], { plattform: 'paypal', kontext: k, einstellungen: einst, bestaetigungen: st({ gebuehr_summe_cent: 100, gebuehr_rueckgabe_summe_cent: 30 }) }));
+  assert.equal(gut.ok, true, JSON.stringify(gut.fehler));
+  assert.deepEqual(gut.gebuehr_erwartet, { gebuehr_summe_cent: 100, gebuehr_rueckgabe_summe_cent: 30 });
+  assert.equal(gut.tagesbewegung.ausgaben_cent, 70, '100 Gebühr - 30 Rückgabe');
+  const ohneRueck = await planBilden(eingabe([a, b], { plattform: 'paypal', kontext: k, einstellungen: einst, bestaetigungen: st({ gebuehr_summe_cent: 100 }) }));
+  assert.equal(ohneRueck.fehler[0].code, 'SUMME_ABWEICHUNG', 'Rückgabesumme fehlt in der Bestätigung');
+  const ungueltig = await planBilden(eingabe([a, b], { plattform: 'paypal', kontext: k, bestaetigungen: { gebuehr_steuerart: { wert: 'IRGENDWAS', gebuehr_summe_cent: 100 } } }));
+  assert.deepEqual([ungueltig.fehler[0].code, ungueltig.fehler[0].feld], ['FORM', 'bestaetigungen.gebuehr_steuerart']);
 });

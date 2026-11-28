@@ -2,6 +2,7 @@
 // ALLES ERFUNDEN: Kennungen tragen TEST, E-Mails nur @example.com. Das Orakel für Zeilenschlüssel, Regel-ID, Import-ID und Beleg-ID ist hier
 // UNABHÄNGIG vom Modul nach dem Datenvertrag v2 (docs/plattformbericht-vertrag.md, Abschnitte 2, 5, 8, 10) mit node:crypto nachgebaut.
 import { createHash } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 
 export const sha = (t) => createHash('sha256').update(t, 'utf8').digest('hex');
 export const UID = 'TESTUID0001';
@@ -80,3 +81,8 @@ export function eingabe(zeilen, o = {}) {
 
 export const GEDECKT = (extra = {}) => ({ ergebnis: 'gedeckt', quelle: 'beleg', beleg_id: 'beleg_TESTWEBHOOK_0001', ...extra });
 export const NICHT_GEDECKT = { ergebnis: 'nicht_gedeckt', quelle: null };
+
+// Das Plan-Modul wird hier geladen. Der Mutationstest (integr-s3-plan-mutanten.test.mjs) setzt PLAN_MODUL_PFAD auf eine veränderte Kopie und lässt dieselben Tests dagegen laufen.
+const modulUrl = process.env.PLAN_MODUL_PFAD ? pathToFileURL(process.env.PLAN_MODUL_PFAD).href : new URL('../regel/plattformbericht-plan.js', import.meta.url).href;
+export const plan = await import(modulUrl);
+export const { planBilden, berlinTag, unteranfragenBudget, importId, regelId, zeilenSchluessel, deckungBenoetigt } = plan;

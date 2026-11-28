@@ -2,8 +2,7 @@
 // ERFUNDENE Daten. Regeln wirken NUR bei ART_UNBEKANNT (AS H3); jede andere Kennung bleibt fest.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planBilden } from '../regel/plattformbericht-plan.js';
-import { TAG, zeile, eingabe, belegIdOrakel, regelIdOrakel, BEST_RC, GEDECKT, NICHT_GEDECKT } from './integr-s3-plan-helfer.mjs';
+import { TAG, zeile, eingabe, belegIdOrakel, regelIdOrakel, BEST_RC, GEDECKT, NICHT_GEDECKT, planBilden } from './integr-s3-plan-helfer.mjs';
 
 const ANGELEGT = '2026-11-01T10:00:00Z';
 function regelFuer(z, ziel, o = {}) {
