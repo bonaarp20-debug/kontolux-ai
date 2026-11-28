@@ -1,10 +1,10 @@
-vertrag_version: 2
-sha256_inhalt: 7ab2b822ba48a0042c7fefd70c6563f620fdf57a8d3d59b06bbd29243da8ea18
+vertrag_version: 3
+sha256_inhalt: 9a73300ecb633496b70830ed6e6702c92d85c6ae24d5de1f99588b354f0394d6
 stand: 2026-11-28
 
-# Datenvertrag Bericht-Import (Stufe 3), Version 2
+# Datenvertrag Bericht-Import (Stufe 3), Version 3
 
-Verbindlich für Worker (Plan, Endpunkt `POST /plattformbericht`) und App (Parser, Oberfläche). Diese Datei liegt mit gleichem Inhalt in beiden Repos (`docs/plattformbericht-vertrag.md`). Sie enthält keinen Code. Änderungen nur mit neuer `vertrag_version` und Notiz an alle laufenden Aufträge (Z Abschnitt 2, B1, Regeln). Version 2 setzt die Gegenlesung `D:AS-gegenlesung-datenvertrag.md` um (Abschnitt 14) und die Entscheidung des Gründers zu Q8 (kein vertragliches Limit, Abschnitt 11). Das ist keine Steuer- oder Rechtsberatung.
+Verbindlich für Worker (Plan, Endpunkt `POST /plattformbericht`) und App (Parser, Oberfläche). Diese Datei liegt mit gleichem Inhalt in beiden Repos (`docs/plattformbericht-vertrag.md`). Sie enthält keinen Code. Änderungen nur mit neuer `vertrag_version` und Notiz an alle laufenden Aufträge (Z Abschnitt 2, B1, Regeln). Version 2 setzt die Gegenlesung `D:AS-gegenlesung-datenvertrag.md` um (Abschnitt 14) und die Entscheidung des Gründers zu Q8 (kein vertragliches Limit, Abschnitt 11). Version 3 setzt die Berichte B5 (Parser) und B6 (Plan-Modul) sowie die Opus-Prüfung Q18/Q28 (Kleinunternehmer mit § 13b-Gebühr, negative § 13b-Position) um; die Liste aller Änderungen steht in Abschnitt 16, die Gegenlesungsnotizen in Abschnitt 14. Das ist keine Steuer- oder Rechtsberatung.
 
 ## 0. Prüfsumme, Kürzel, Kennzeichnung
 
@@ -14,7 +14,7 @@ Verbindlich für Worker (Plan, Endpunkt `POST /plattformbericht`) und App (Parse
 grep -v '^sha256_inhalt: ' docs/plattformbericht-vertrag.md | shasum -a 256
 ```
 
-Das Ergebnis muss dem Wert in der Kopfzeile entsprechen. Beide Kopien müssen bytegleich sein (`shasum -a 256` über die ganze Datei in beiden Repos gibt denselben Wert). Keine andere Zeile darf mit dem Text der Kopfzeile beginnen. Wer die Datei ändert, berechnet die Summe neu, setzt sie ein und hebt bei Regeländerungen `vertrag_version` an. Notizen im Abschnitt 14 (Gegenlesung) ändern nur diesen Abschnitt und die Summe; die Version bleibt dann 2. [Annahme]
+Das Ergebnis muss dem Wert in der Kopfzeile entsprechen. Beide Kopien müssen bytegleich sein (`shasum -a 256` über die ganze Datei in beiden Repos gibt denselben Wert). Keine andere Zeile darf mit dem Text der Kopfzeile beginnen. Wer die Datei ändert, berechnet die Summe neu, setzt sie ein und hebt bei Regeländerungen `vertrag_version` an. Notizen im Abschnitt 14 (Gegenlesung) ändern nur diesen Abschnitt und die Summe; die Version bleibt dann unverändert. [Annahme]
 
 **Kürzel.**
 - `A:` = `/Users/jona/Desktop/integr-wt/Kontolux` (App, Zweig `integrationen`)
@@ -64,13 +64,13 @@ Die App liest die Datei nur im Browser und sendet je Zeile genau diese Felder. U
 | `art_roh` | normierter Rohwert (Kleinbuchstaben, `[a-z0-9 _./:-]`), höchstens 60 Zeichen | ja | [T 3.5] |
 | `zeit_utc` | `JJJJ-MM-TTThh:mm:ssZ` | ja | [T 3.5] |
 | `tag` | muss dem Berliner Kalendertag von `zeit_utc` entsprechen; der Worker rechnet nach, Abweichung ist `FORM` | ja | [T 3.5, `berlinDatumAlsString`, `W:worker.js:340`] [Annahme: Nachrechnen] |
-| `brutto_cent`, `gebuehr_cent`, `netto_cent` | ganze Zahlen mit Vorzeichen. **Festlegung:** `gebuehr_cent` ist so vorzeichenbehaftet, dass `brutto_cent + gebuehr_cent == netto_cent` gilt (Stripe: `gebuehr_cent = -fee`; PayPal: `Entgelt` wie berichtet, negativ). Der Worker prüft die Gleichung, sonst `FORM` | ja | [T 3.3 Summenprobe] [Annahme: Vorzeichenfestlegung] |
+| `brutto_cent`, `gebuehr_cent`, `netto_cent` | ganze Zahlen mit Vorzeichen. **Festlegung:** `gebuehr_cent` ist so vorzeichenbehaftet, dass `brutto_cent + gebuehr_cent == netto_cent` gilt (Stripe: `gebuehr_cent = -fee`; PayPal: `Entgelt` wie berichtet, negativ). Der Worker prüft die Gleichung: Verletzung ohne passenden Parser-Code ergibt `FORM`, mit Code bleibt die Zeile unter "Prüfen" (Abschnitt 2a). In Währungen ohne genau 2 Nachkommastellen tragen die Beträge die kleinste Einheit der Währung (Abschnitt 2a) | ja | [T 3.3 Summenprobe] [Annahme: Vorzeichenfestlegung] |
 | `waehrung` | ISO 4217, `^[A-Z]{3}$` | ja | [T 3.5] |
 | `fremd` | `{ waehrung, betrag_cent }` des Kunden (Stripe `customer_facing_*`). Wird **nur** gesetzt, wenn `fremd.waehrung != waehrung` (Stripe füllt `customer_facing_*` auch bei EUR; dann bleibt `fremd` leer) | nein | [T 3.5, AS M2] |
 | `land` | `{ code: ^[A-Z]{2}$, quelle: 'kaeufer_paypal' \| 'karte' \| 'adresse' }` | nein | [T 3.5, J2 5(d)] |
 | `artikel` | höchstens 80 Zeichen, Wertfilter (Abschnitt 4.2) angewandt; Stripe aus `product_names`, **nicht** aus `description` | nein | [T 3.5] |
 | `rechnung_nr` | höchstens 40 Zeichen; E-Mail-Filter angewandt (Treffer: Feld ungültig und leer, Abschnitt 4.2) | nein | [T 3.5] |
-| `pruefen` | Code, warum die Zeile unter "Prüfen" steht, `^[A-Z0-9_]{1,40}$`. Bekannte Codes: `ART_UNBEKANNT`, `STATUS_UNBEKANNT`, `STATUS_FEHLT`, `ZEITZONE_UNBEKANNT`, `WAEHRUNG_STELLEN`, `FREMDWAEHRUNG`, `SUMMENPROBE_ZEILE`, `SALDO_ABWEICHUNG`, `WIEDERGUTSCHRIFT`, `UMRECHNUNG`, `ZEILE_MEHRDEUTIG`, `OBJEKT_REF_FEHLT`, `GEBUEHR_RUECKGABE`, `GEBUEHR_MIT_STEUER`, `ZEITRAUM_FESTGESCHRIEBEN`, `REGEL_AUSZAHLUNG_ABGELEHNT`, `REGEL_VORZEICHEN`, `KORREKTUR_*`. Nur `ART_UNBEKANNT` darf eine Regel (Abschnitt 5) ändern | nein | [T 3.4 letzte Zeile, T 3.10] [Annahme: Codeliste] |
+| `pruefen` | Code, warum die Zeile unter "Prüfen" steht, `^[A-Z0-9_]{1,40}$`. Bekannte Codes: `ART_UNBEKANNT`, `STATUS_UNBEKANNT`, `STATUS_FEHLT`, `ZEITZONE_UNBEKANNT`, `WAEHRUNG_STELLEN`, `FREMDWAEHRUNG`, `SUMMENPROBE_ZEILE`, `SALDO_ABWEICHUNG`, `WIEDERGUTSCHRIFT`, `UMRECHNUNG`, `ZEILE_MEHRDEUTIG`, `OBJEKT_REF_FEHLT`, `GEBUEHR_RUECKGABE`, `GEBUEHR_MIT_STEUER`, `ZEITRAUM_FESTGESCHRIEBEN`, `REGEL_AUSZAHLUNG_ABGELEHNT`, `REGEL_VORZEICHEN`, `DECKUNG_FEHLT`, `MOEGLICHERWEISE_GEDECKT`, `BETRAG_WEICHT_AB`, `OHNE_SALDOWIRKUNG`, `AUSZAHLUNG_MIT_GEBUEHR`, `KORREKTUR_*`. Die Liste ist nicht abschließend. In der **Anfrage** sind nur die acht Parser-Codes aus Abschnitt 2a zulässig; alle anderen Codes setzt der Worker. Nur `ART_UNBEKANNT` darf eine Regel (Abschnitt 5) ändern | nein | [T 3.4 letzte Zeile, T 3.10] [Annahme: Codeliste] |
 | `profil_id` | wie Abschnitt 1 | ja | [Z B1] |
 | `profil_version` | wie Abschnitt 1 | ja | [Z B1] |
 | `extra` | Map der übrigen Spalten (Abschnitt 4). Grenzen: höchstens **120** Schlüssel; Schlüssel höchstens **60** Zeichen; Wert höchstens **200** Zeichen; nur Text. Schlüssel = normierter Kopfname (`normKopf`, `A:kontoauszug.js:1205-1208`), bei doppeltem Namen Anhang `_2`, `_3` | nein | [Z B1] [Annahme: Anhang bei Dubletten] |
@@ -80,9 +80,25 @@ Die App liest die Datei nur im Browser und sendet je Zeile genau diese Felder. U
 
 **Positivliste gilt rekursiv:** auch für alle verschachtelten Objekte (`zeilen[]`, `fremd`, `land`, `original`, `bestaetigungen` und seine Unterobjekte, `bank`, `auszahlungen[]`); jedes unbekannte Feld ergibt `SCHLUESSEL_UNBEKANNT`. `anfrage_id` dient nicht der Entdoppelung (Idempotenz tragen Inhalts-Hash-IDs und der Tagesindex).
 
-**Vom Worker an der gespeicherten Zeile ergänzt** (nicht in der Anfrage erlaubt): `klasse` (`gebucht`, `offen`, `gedeckt`, `fehlt_im_webhook`, `pruefen`, `ohne_buchung`; in den gespeicherten Paketen nur `gebucht`, `gedeckt`, `fehlt_im_webhook`, `pruefen`, `ohne_buchung`, `offen` nur für Rückbuchungen ohne Antwort), `beleg_id` (Beleg, der die Zeile bucht, oder bei `gedeckt` der deckende Beleg; sonst `null`), `herkunft`. Grund: Prüferexport mit Zuordnung zur Sammelbuchung (J2 5(d) Aufbewahrung: "Prüferexport, CSV je Zeitraum ... Zuordnung zur Sammelbuchung"). [J2 6(d) Prüferexport] [Annahme: Feldnamen]
+**Vom Worker an der gespeicherten Zeile ergänzt** (nicht in der Anfrage erlaubt): `klasse` (`gebucht`, `offen`, `gedeckt`, `fehlt_im_webhook`, `pruefen`, `ohne_buchung`; in den gespeicherten Paketen nur `gebucht`, `gedeckt`, `fehlt_im_webhook`, `pruefen`, `ohne_buchung`, `offen` nur für Rückbuchungen ohne Antwort), `beleg_id` (Beleg, der die Zeile bucht: Einnahme-Sammelbeleg, Korrekturbeleg, bei einer reinen Gebührenzeile der Gebührenbeleg; bei `gedeckt` der deckende Beleg; sonst `null`), `gebuehr_beleg_id` (Beleg, der den Gebührenteil der Zeile bucht, sonst `null`; nötig, weil eine Zeile, zum Beispiel ein gedeckter Verkauf mit gebuchter Gebühr, zwei Belege berührt und `beleg_id` nur einen trägt), `herkunft`. Grund: Prüferexport mit Zuordnung zur Sammelbuchung (J2 5(d) Aufbewahrung: "Prüferexport, CSV je Zeitraum ... Zuordnung zur Sammelbuchung"). [J2 6(d) Prüferexport] [Annahme: Feldnamen]
 
-**Doppelter Schlüssel.** Gleiches `z` in derselben Anfrage mit gleichen Beträgen: eine Zeile (Dublette, zählt im Protokoll). Gleiches `z` mit abweichenden Beträgen: **alle** betroffenen Zeilen erhalten `pruefen: 'ZEILE_MEHRDEUTIG'` und werden nicht gebucht. [Annahme, Frage Q13]
+**Doppelter Schlüssel.** Gleiches `z` mit gleichen Beträgen: eine Zeile (Dublette). Die App entdoppelt **vor dem Senden** (gezählt als `dubletten`) und bildet `summen_app` über die gesendeten, entdoppelten Zeilen; der Worker entdoppelt zur Sicherheit nochmals (zählt im Protokoll), **bevor** er `summen_app` nachrechnet. `summen_app` wird also nie über Dubletten gebildet. Gleiches `z` mit abweichenden Beträgen: **alle** betroffenen Zeilen erhalten `pruefen: 'ZEILE_MEHRDEUTIG'` und werden nicht gebucht. [Annahme, Frage O7; B5 Nr. 6, B6 Nr. 7]
+
+### 2a. Vorgaben des Parsers (B5)
+
+**Zeilen, die keine Vertragszeile sein können (`lokal_pruefen`).** Fehlt einer Zeile ein eindeutiger Zeitpunkt, eine gültige `ref`, ein lesbarer Betrag oder eine lesbare Währung, oder stimmt die Spaltenzahl nicht (App-Codes `ZEITZONE_UNBEKANNT`, `ZEIT_UNLESBAR`, `DATUM_UNLESBAR`, `REF_UNGUELTIG`, `BETRAG_UNLESBAR`, `WAEHRUNG_UNLESBAR`, `SPALTENZAHL`), kann sie die Pflichtfelder (`ref`, `zeit_utc`, `tag`, Beträge, `waehrung`) nicht füllen. Die App sendet sie **nie** (sie steht nur lokal in `lokal_pruefen` mit Zeilennummer, Code und, falls gültig, `ref`), nimmt sie nicht in `summen_app` auf und **blockiert die Buchung** des betroffenen Berliner Tages in der Oberfläche (B14); ist der Tag nicht bestimmbar, blockiert sie die Buchung der ganzen Datei. Ein Monat mit solchen Zeilen wird nicht als `vollstaendig` angeboten (Abschnitt 7.6). Der Worker kennt diese Codes nicht; `ZEITZONE_UNBEKANNT` steht zwar in der Codeliste, kann aber nie in einer gesendeten Zeile stehen. [B5 Nr. 3] [Annahme: Blockade bei nicht bestimmbarem Tag und Monatsmarkierung]
+
+**Parser-Codes und Rangfolge.** Eine gesendete Zeile trägt höchstens **einen** Parser-Code in `pruefen`, in dieser festen Rangfolge (der erste zutreffende gilt): `STATUS_FEHLT`, `STATUS_UNBEKANNT`, `WAEHRUNG_STELLEN`, `SUMMENPROBE_ZEILE`, `SALDO_ABWEICHUNG`, `OBJEKT_REF_FEHLT`, `ZEILE_MEHRDEUTIG`, `ART_UNBEKANNT` (zuletzt, damit eine Regel keinen festen Code übersteuert). Nur diese acht Codes sind in der Anfrage zulässig; jeden anderen Code in `pruefen` lehnt der Worker mit `FORM` (`feld: 'pruefen'`) ab. `FREMDWAEHRUNG` und `UMRECHNUNG` setzt der Parser nicht; der Worker entscheidet sie aus `waehrung`, `art` und `fremd` (Abschnitt 3). [B5 Codes]
+
+**Summenprobe je Zeile (`SUMMENPROBE_ZEILE`).** Gilt `brutto_cent + gebuehr_cent != netto_cent`, setzt der Parser `pruefen: 'SUMMENPROBE_ZEILE'` (oder einen höher stehenden Code der Rangfolge) und sendet die Zeile mit den Beträgen aus der Datei. Der Worker prüft die Gleichung bei jeder Zeile: Ist sie verletzt und trägt die Zeile keinen der Codes `STATUS_FEHLT`, `STATUS_UNBEKANNT`, `WAEHRUNG_STELLEN`, `SUMMENPROBE_ZEILE`, antwortet er mit `FORM` (`feld: 'brutto_cent'`, `zeile`), und der Aufruf schreibt nichts. Verletzt mit einem dieser Codes: Die Zeile bleibt unter "Prüfen" (Index `p`), wird nie gebucht und geht mit ihren gesendeten Beträgen in die Summenproben ein. Trägt eine Zeile `SUMMENPROBE_ZEILE`, obwohl die Gleichung stimmt, ist das `FORM`. Es gibt damit genau eine Regel: Abgelehnt wird nur ein Bruch, den die App nicht erkannt und gekennzeichnet hat. [B5 Nr. 2] [Annahme]
+
+**Status (PayPal).** Nur `Status = completed` ist buchbar. `pending` und `voided` lässt die App aus: nicht gesendet, nicht in `summen_app`, gezählt als `ausgelassen.status_nicht_gebucht` und in der Vorschau sichtbar; sie blockieren den Tag nicht, weil dieselbe Transaktion in einer späteren Datei mit anderem Status wiederkommt. `refunded` und jeder andere Wert (auch jeder deutsche) ergibt `STATUS_UNBEKANNT`, eine fehlende Spalte `STATUS_FEHLT`. Stripe-Berichte haben keine Statusspalte. Wie sich ausgelassene Zeilen auf die Saldenkette auswirken, zeigt erst die echte Datei (Frage O14). [B5 Nr. 5] [Annahme: belegt ist nur `completed`]
+
+**Land (Rangfolge).** Stripe: `customer_address_country` (`quelle: 'adresse'`) vor `card_country` (`'karte'`). PayPal: `Transaction Buyer Country Code` (`'kaeufer_paypal'`) vor `Country Code` (`'adresse'`). Ohne Treffer fehlt `land`. [B5 Nr. 4] [Annahme, Frage O17]
+
+**Währungen ohne genau 2 Nachkommastellen.** `brutto_cent`, `gebuehr_cent`, `netto_cent`, `saldo_cent` und `fremd.betrag_cent` tragen die **kleinste Einheit der Währung** (JPY: ganze Yen, KWD: Fils), nicht 1/100. Jede Zeile in einer solchen Währung (Tabelle der App `plattformbericht-betrag.js`; Stripe rechnet HUF und TWD abweichend, sie zählen ebenfalls) trägt `pruefen: 'WAEHRUNG_STELLEN'`; sie wird nie gebucht, nie als 1/100 gelesen, und keine Regel ändert den Code. Der Worker führt dieselbe Tabelle als Daten (ein Test vergleicht beide) und setzt `WAEHRUNG_STELLEN` selbst, wenn eine Zeile den Code nicht trägt. Hat `customer_facing_currency` (Stripe) nicht 2 Stellen, bleibt `fremd` leer und die Zeile ist `WAEHRUNG_STELLEN`. [B5 Nr. 10]
+
+**Weitere Parser-Festlegungen.** `artikel` nur bei `art == 'verkauf'` (T 3.5). `rechnung_nr` mit E-Mail-Treffer oder über 40 Zeichen: Feld weggelassen (nicht gekürzt). Ein leerer `art_roh` wird `leer`. [B5 Nr. 12]
 
 ---
 
@@ -92,32 +108,35 @@ Die App liest die Datei nur im Browser und sendet je Zeile genau diese Felder. U
 - **Einnahme-Sammelbeleg** = Σ `brutto_cent` der `fehlt_im_webhook`-Zeilen des Tages (nie netto).
 - **Korrekturbeleg** (Erstattung, Rückbuchung): `cent = |brutto_cent|`. Ein Gebührenanteil der Zeile (zum Beispiel PayPal `Entgelt > 0` bei Rückzahlung) geht **nicht** in den Korrekturbeleg, sondern in die Gebühren.
 - **Gebührenbetrag einer Zeile** (`gebuehr_betrag_cent`): bei `art == 'gebuehr'` gleich `−netto_cent`, sonst `−gebuehr_cent`. Positiv = Gebühr, negativ = Gebührenrückgabe (zum Beispiel Stripe-Streitgebühr bei gewonnenem Streit, anteilige PayPal-Rückgabe). Reine Gebührenzeilen (Stripe `reporting_category = fee`, PayPal-Gebührenzeilen) haben `brutto_cent < 0`, `gebuehr_cent = 0` und `netto_cent < 0`.
-- Je Tag und Steuerschlüssel werden Gebühren (Betrag > 0) und Gebührenrückgaben (Betrag < 0) **getrennt** summiert: ein Gebührenbeleg (`gebuehr_art` `transaktion`, `sonstige` oder `streit`) und ein eigener Rückgabebeleg (`gebuehr_art: 'rueckgabe'`, negativer Betrag, gleiche Steuerart, gleicher Kernweg mit negativer Position). Kann der Kern die negative Position nicht abbilden (Goldentest B3, Frage Q28), bleiben die Rückgaben unter "Prüfen" (`pruefen: 'GEBUEHR_RUECKGABE'`).
-- Zuordnung von `gebuehr_art` je Zeile nach `arten` des Profils: Gebührenanteil einer Zahlungs- oder Erstattungszeile `transaktion`; reine Gebührenzeile `sonstige`; Gebührenanteil oder Gebührenzeile mit `art_roh` für Streit/Chargeback/Dispute `streit`; negativer Betrag immer `rueckgabe`. [Annahme]
-- Hat die Zeile `withheld_tax != 0` (Stripe, in der Gebühr einbehaltene Steuer; als Spalte `withheld_tax` nur in `extra`), bleibt ihr Gebührenteil unter "Prüfen" (`pruefen: 'GEBUEHR_MIT_STEUER'`), weil `RC_13B_EU` dann nicht passt. [Annahme]
+- **Gebührenrückgaben (Q28 = nein, Version 3).** Der Kern nimmt keine negative § 13b-Position an (Abschnitt 8, Abschnitt 13.2 Q28). Hat eine Zeile einen Gebührenbetrag < 0 (Gebührenrückgabe), kommt die **ganze Zeile** unter "Prüfen" (`pruefen: 'GEBUEHR_RUECKGABE'`, Index `p`): keine Teilbuchung, auch nicht ihr Verkaufs- oder Erstattungsteil, weil der Index keinen Status "Hauptteil gebucht, Gebühr Prüfen" kennt und eine Teilbuchung beim nächsten Aufruf doppelt gebucht würde. Das gilt auch für eine PayPal-Erstattung mit Entgelt-Rückgabe. Es gibt keinen Rückgabebeleg (`gebuehr_art: 'rueckgabe'` bleibt reserviert, Abschnitt 8). Je Tag und Steuerschlüssel werden nur Gebühren (Betrag > 0) summiert: ein Gebührenbeleg (`gebuehr_art` `transaktion`, `sonstige` oder `streit`).
+- Zuordnung von `gebuehr_art` je Zeile nach `arten` des Profils: Gebührenanteil einer Zahlungs- oder Erstattungszeile `transaktion`; reine Gebührenzeile `sonstige`; Gebührenanteil oder Gebührenzeile mit `art_roh` für Streit/Chargeback/Dispute `streit`; ein negativer Betrag steht unter "Prüfen" (vorige Aufzählung). [Annahme]
+- Hat die Zeile `withheld_tax != 0` (Stripe, in der Gebühr einbehaltene Steuer; als Spalte `withheld_tax` nur in `extra`), kommt die **ganze Zeile** unter "Prüfen" (`pruefen: 'GEBUEHR_MIT_STEUER'`, Index `p`, keine Teilbuchung), weil `RC_13B_EU` dann nicht passt. [Annahme]
 
 | `art` | Prüfung im Worker | Ergebnis (`klasse`) | Buchung | Fundstelle |
 |---|---|---|---|---|
 | `verkauf` | `deckung` Verkauf (Abschnitt 9.1) | `gedeckt` | keine (der Gebührenanteil der Zeile läuft getrennt über die Gebühren) | [T 3.4] |
 | `verkauf` | nicht gedeckt | `fehlt_im_webhook` | Einnahme-Sammelbeleg je Tag (Σ `brutto_cent`), **nur** mit `bestaetigungen.einnahme_fehlt = true`; Steuerfall immer `UNBEKANNT`, Satz offen | [T 3.4, T 3.9, E-T7 in Z 1.1 Schluss] |
-| Zeile mit Gebührenbetrag `!= 0` (auch `art == 'gebuehr'`) | Steuerart bestätigt? Altbestand `stripe_fee_<ref>` vorhanden (Abschnitt 9.1 Weg G)? | Gebühren- bzw. Rückgabebeleg (Abschnitt 8); bei Altbestand Gebühr `gedeckt` | nur mit bestätigter Steuerart, sonst `gebuehren_offen` | [T 3.8, Z Ä3] |
+| Zeile mit Gebührenbetrag `!= 0` (auch `art == 'gebuehr'`) | Steuerart bestätigt? Altbestand `stripe_fee_<ref>` vorhanden (Abschnitt 9.1 Weg G)? | Gebührenbeleg (Abschnitt 8); bei Altbestand Gebühr `gedeckt`; Gebührenbetrag < 0: ganze Zeile `pruefen: 'GEBUEHR_RUECKGABE'` | nur mit bestätigter Steuerart, sonst `gebuehren_offen` | [T 3.8, Z Ä3] |
 | `erstattung` | `deckung` Erstattung (Abschnitt 9.1, über `objekt_ref`, nicht über das Original) | `gedeckt` | keine | [T 3.4] |
 | `erstattung` | nicht gedeckt | `offen` bis `bestaetigungen.erstattung_tag = true`, dann Korrekturbeleg (Abschnitt 9) | nach Bestätigung je Tag | [T 3.4, T 3.9, Z Ä3] |
 | `rueckbuchung` | wie `erstattung`, dazu Frage "bestritten" | Korrekturbeleg `rueckbuchung`; bei `bestritten: null` bleibt `s: 'o'` (Abschnitt 10.3) | siehe Abschnitt 9 | [Z Ä11, X2 Nr. 15] |
-| `rueckbuchung_zurueck` | Wiedergutschrift | **Prüfen**, `pruefen: 'WIEDERGUTSCHRIFT'`, Index `s: 'w'` | **keine** in Version 2 (Abschnitt 12 Nr. 3). Eine offene `WIEDERGUTSCHRIFT` verhindert `monat_vollstaendig: true` für ihren Monat (Abschnitt 7.6) und steht in der Festschreibungsvorschau als offener Punkt | [W-API 2.2, Y 3.1 Schluss] |
-| `umrechnung`, Zeile mit `waehrung != 'EUR'` | – | **Prüfen**, `pruefen: 'UMRECHNUNG'` bzw. `'FREMDWAEHRUNG'`, **vollständig** (auch ihre Gebühr) | keine in Version 2 (Abschnitt 12 Nr. 5) | [T 3.10 "Vor 2b"] |
+| `rueckbuchung_zurueck` | Wiedergutschrift | **Prüfen**, `pruefen: 'WIEDERGUTSCHRIFT'`, Index `s: 'w'` | **keine** in Version 3 (Abschnitt 12 Nr. 3). Eine offene `WIEDERGUTSCHRIFT` verhindert `monat_vollstaendig: true` für ihren Monat (Abschnitt 7.6) und steht in der Festschreibungsvorschau als offener Punkt | [W-API 2.2, Y 3.1 Schluss] |
+| `umrechnung`, Zeile mit `waehrung != 'EUR'` | – | **Prüfen**, `pruefen: 'UMRECHNUNG'` bzw. `'FREMDWAEHRUNG'`, **vollständig** (auch ihre Gebühr) | keine in Version 3 (Abschnitt 12 Nr. 5) | [T 3.10 "Vor 2b"] |
 | Zeile mit `waehrung == 'EUR'` und `fremd` (nur gesetzt, wenn `fremd.waehrung != waehrung`, Abschnitt 2) | – | Verkaufs- oder Erstattungsteil **Prüfen** (`pruefen: 'FREMDWAEHRUNG'`), Index `s: 'f'` | **Gebührenteil wird gebucht** (der Kern nimmt die Gebühr nicht in die Kursdifferenz, Y V3/K6; kein Doppelzählen); der Verkaufs-/Erstattungsteil keine | [T 3.10, Y V3/K6, AS 3.4] |
 | `auszahlung`, `auszahlung_zurueck` | – | `ohne_buchung` | nur Auszahlungsdatensatz (Abschnitt 10.4), keine Einnahme | [T 3.4, `A:regel/plattform-klaerung-daten.js:20-21` laut T] |
 | Zeile ohne Saldowirkung (`saldo_wirkung == 'memo'`, oder alle drei Beträge 0) | Regel mit Ziel `ohne_wirkung` (Abschnitt 5) | `ohne_buchung` | keine | [AS M4] |
 | `sonstiges`, unbekannte Art | – | `pruefen`, `pruefen: 'ART_UNBEKANNT'` (die **einzige** Klasse, die Regeln aus Abschnitt 5 zuordnen dürfen) | keine | [T 3.4, T 3.10] |
 | unbekannter Status, Zeitzone unbekannt, Währung mit Nachkommastellen != 2, mehrdeutige Zeile, Saldoabweichung | – | `pruefen` mit `STATUS_UNBEKANNT`, `STATUS_FEHLT`, `ZEITZONE_UNBEKANNT`, `WAEHRUNG_STELLEN`, `ZEILE_MEHRDEUTIG`, `SALDO_ABWEICHUNG` | keine; **feste Codes, keine Regel ändert sie** | [T 3.4, T 3.10, AS H3] |
+| Zeile, deren Deckung unsicher ist (`moeglicherweise_gedeckt`, `betrag_weicht_ab`) oder zu der kein Deckungsergebnis übergeben wurde | – | `pruefen` mit `MOEGLICHERWEISE_GEDECKT`, `BETRAG_WEICHT_AB`, `DECKUNG_FEHLT` (vorsichtig) | keine; feste Codes | [B6 Nr. 8, Abschnitt 9.1] |
+| Zeile mit Buchungsart (`verkauf`, `erstattung`, `gebuehr`, …) ohne Saldowirkung (`memo` oder alle Beträge 0) und ohne Regel `ohne_wirkung` | – | `pruefen: 'OHNE_SALDOWIRKUNG'` | keine; fester Code | [B6 Nr. 8, AS M4] |
+| `auszahlung`, `auszahlung_zurueck` mit Gebührenbetrag `!= 0` | – | `pruefen: 'AUSZAHLUNG_MIT_GEBUEHR'` (vorsichtig: ein Gebührenanteil an der Auszahlung ist nicht vorgesehen) | keine; fester Code | [B6 Nr. 8] |
 | Zeile eines festgeschriebenen Tages | Festschreibung prüfen (Abschnitt 7.3) | `pruefen`, `pruefen: 'ZEITRAUM_FESTGESCHRIEBEN'` | keine; Weg siehe Abschnitt 7.3 | [AS M12] |
 
-**Regeln wirken nur auf `ART_UNBEKANNT` (H3).** Die "Prüfen"-Regeln (Abschnitt 5) ordnen ausschließlich Zeilen mit `pruefen == 'ART_UNBEKANNT'` einer Klasse zu. Alle anderen Codes (`STATUS_*`, `ZEITZONE_UNBEKANNT`, `WAEHRUNG_STELLEN`, `FREMDWAEHRUNG`, `UMRECHNUNG`, `WIEDERGUTSCHRIFT`, `SUMMENPROBE_ZEILE`, `SALDO_ABWEICHUNG`, `ZEILE_MEHRDEUTIG`, `REGEL_*`, `KORREKTUR_*`, `GEBUEHR_*`, `OBJEKT_REF_FEHLT`, `ZEITRAUM_FESTGESCHRIEBEN`) sind fest.
+**Regeln wirken nur auf `ART_UNBEKANNT` (H3).** Die "Prüfen"-Regeln (Abschnitt 5) ordnen ausschließlich Zeilen mit `pruefen == 'ART_UNBEKANNT'` einer Klasse zu. Alle anderen Codes (`STATUS_*`, `ZEITZONE_UNBEKANNT`, `WAEHRUNG_STELLEN`, `FREMDWAEHRUNG`, `UMRECHNUNG`, `WIEDERGUTSCHRIFT`, `SUMMENPROBE_ZEILE`, `SALDO_ABWEICHUNG`, `ZEILE_MEHRDEUTIG`, `REGEL_*`, `KORREKTUR_*`, `GEBUEHR_*`, `OBJEKT_REF_FEHLT`, `ZEITRAUM_FESTGESCHRIEBEN`, `DECKUNG_FEHLT`, `MOEGLICHERWEISE_GEDECKT`, `BETRAG_WEICHT_AB`, `OHNE_SALDOWIRKUNG`, `AUSZAHLUNG_MIT_GEBUEHR`) sind fest.
 
 ---
 
-## 4. Negativliste (Daten, nicht Code), `negativliste_version: 2`
+## 4. Negativliste (Daten, nicht Code), `negativliste_version: 3`
 
 Gespeichert werden alle Spalten **außer** denen der Negativliste (Z Ä5, X2 Nr. 11). Die Negativliste wirkt in der App **vor** dem Lesen: Spalten der Negativliste werden gar nicht gelesen (Z B5). Der Worker wendet **dieselbe** Liste nochmals an (Abschnitt 4.4).
 
@@ -129,13 +148,13 @@ Ein Kopf wird entfernt, wenn **ein** Muster auf `normiert` oder `muster_kompakt`
 
 ### 4.1 Feste Rollen je Profil
 
-Quelle der Spalten: [F 1.1 PayPal-Spalten englisch und deutsch, F 1.3 Stripe-Spalten; Z B1 Punkt 1; AS 2.1, 2.2]. Englische PayPal-Köpfe sind aus der Dokumentation belegt (https://developer.paypal.com/reports/activity-download, 28.11.2026), Stripe aus https://docs.stripe.com/reports/report-types/payout-reconciliation. **Deutsche PayPal-Köpfe sind [nicht belegt]** (Erfahrungswerte, Fixture-Pflicht B5 mit echter Datei, Frage Q4).
+Quelle der Spalten: [F 1.1 PayPal-Spalten englisch und deutsch, F 1.3 Stripe-Spalten; Z B1 Punkt 1; AS 2.1, 2.2]. Englische PayPal-Köpfe sind aus der Dokumentation belegt (https://developer.paypal.com/reports/activity-download, 28.11.2026), Stripe aus https://docs.stripe.com/reports/report-types/payout-reconciliation. **Deutsche PayPal-Köpfe sind [nicht belegt]** (Erfahrungswerte, Fixture-Pflicht B5 mit echter Datei, Frage O2).
 
 ### 4.2 Rollen und Muster (maschinenlesbar)
 
 ```json
 {
-  "negativliste_version": 2,
+  "negativliste_version": 3,
   "rollen": {
     "stripe_payout_itemized": {
       "exakt": ["customer_email", "customer_name", "customer_id", "customer_description", "description"],
@@ -194,13 +213,21 @@ Quelle der Spalten: [F 1.1 PayPal-Spalten englisch und deutsch, F 1.3 Stripe-Spa
     ]
   },
   "wertfilter": {
-    "hinweis": "gilt fuer alle behaltenen Texte: Werte in extra und das Feld artikel; fuer ref, bezug_ref, auszahlung_ref, objekt_ref NICHT; fuer rechnung_nr nur regex_email (Treffer: Feld wird verworfen und bleibt leer)",
+    "hinweis": "gilt fuer alle behaltenen Texte: Werte in extra und das Feld artikel; fuer ref, bezug_ref, auszahlung_ref, objekt_ref NICHT; fuer rechnung_nr nur regex_email (Treffer: Feld wird verworfen und bleibt leer); eingabe_max_zeichen: jeder Wert wird vor allen Filtern auf die ersten 2000 Zeichen gekappt (Rest verworfen); telefon_ausnahme_ganzer_wert: passt der GANZE Wert (ohne Randleerzeichen) auf eines dieser Muster, laeuft regex_telefon auf diesen Wert nicht, alle anderen Filter laufen weiter",
     "ersatz": "[entfernt]",
     "regex_email": "[^\\s@<>\"']+@[^\\s@<>\"']+\\.[^\\s@<>\"']+",
     "regex_iban": "[A-Za-z]{2}[0-9]{2}(?:[ ]?[A-Za-z0-9]{4}){2,7}(?:[ ]?[A-Za-z0-9]{1,3})?",
     "regex_ziffern": "[0-9]{12,}",
     "regex_kartengruppen": "(?:[0-9]{4}[ -]){3}[0-9]{1,4}",
-    "regex_telefon": "\\+?[0-9][0-9 ()/.-]{7,}[0-9]"
+    "regex_telefon": "\\+?[0-9][0-9 ()/.-]{7,}[0-9]",
+    "eingabe_max_zeichen": 2000,
+    "telefon_ausnahme_ganzer_wert": [
+      "^[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]{1,6})?)?( ?UTC|Z|[+-][0-9]{2}:?[0-9]{2})?)?$",
+      "^[0-9]{1,2}[./][0-9]{1,2}[./][0-9]{4}$",
+      "^-?[0-9]{1,11}[.,][0-9]{1,6}$",
+      "^-?[0-9]{1,3}([.][0-9]{3})+,[0-9]{1,6}$",
+      "^-?[0-9]{1,3}(,[0-9]{3})+[.][0-9]{1,6}$"
+    ]
   }
 }
 ```
@@ -213,10 +240,12 @@ Zuordnung: Z B1 (Punkte 1 bis 3: feste Rollen, Muster, Wertfilter), AS H1. Gegen
 - **Muster:** Namensmuster auch mit Leerzeichen und Bindestrich (`buyer name`, `kaeufer-name`) und zusammengesetzt (`kaeufername`, über `regex_kompakt`); `adress` neben `address` (fängt `adresszeile`, `adresszusatz`); `/` als Trenner (`town/city`, `state / province`); neue Muster `person`, `kunde`, `region`; Freitext um `comment`, `hinweis`, `details`, `value`, `wert`, `description` erweitert; `ausser_immer` um `^customer_facing_` (die Spalten `customer_facing_amount/currency` brauchen wir für `fremd`).
 - **Ausnahmen für Namen:** `option [0-9] name`, `campaign name` und die Produkt-/Artikel-Namen bleiben erlaubt (Beschriftungen, keine Personendaten).
 - **Wertfilter:** `regex_telefon` auf `extra` und `artikel`; E-Mail-Filter auch auf `rechnung_nr`.
+- **Neu in Version 3 (B5 Nr. 1 und 11).** `regex_telefon` traf ISO-Daten (`2026-10-16 00:00:00` wurde zu `[entfernt]:00:00`, betroffen waren Stripe `available_on` und `automatic_payout_effective_at`) und Dezimalbeträge ab 9 Stellen. Neu `telefon_ausnahme_ganzer_wert`: Passt der **ganze** Wert auf ein ISO-Datum (mit oder ohne Uhrzeit), ein Punkt- oder Schrägstrichdatum oder einen Dezimalbetrag (auch mit Tausenderzeichen), läuft `regex_telefon` auf diesen Wert nicht; E-Mail, IBAN, Ziffernfolge ab 12 Stellen und Kartengruppen laufen weiter. Ein Wert, der nur zum Teil so aussieht, wird wie bisher gefiltert. Neu `eingabe_max_zeichen: 2000`: Jeder Wert wird vor allen Filtern auf die ersten 2.000 Zeichen gekappt (der Rest wird verworfen, nie weitergegeben), weil die Muster bei langen Wörtern quadratisch laufen; App und Worker kappen gleich. Beide Änderungen heben `negativliste_version` auf 3 (App und Worker ziehen ihre Daten und den Vergleichstest nach).
+- **Profilspalten.** Die Ausnahme der Muster für Spalten, die ein Profil als Rolle benennt (zum Beispiel `Beschreibung` als Typ), gilt nur für die gewählte Spalte und nie gegen eine feste Rolle. Neue Personenspalten dürfen nie über ein Profil freigegeben werden. [B5, Hinweise für B7]
 - Die englischen Entsprechungen `zip`, `postal`, `street`, `city`, `town`, `phone`, `fax`, `notes` und die Ausnahme `^card[ _]brand$` sind **[Annahme]** (Z nennt `card brand` und deutsche Begriffe). Die Ausnahme `_country$` gilt für alle Muster. Das Muster `bank` schließt auch `bank reference id` aus (vorsichtig), `card` auch `card_funding` und `card_network` (unnötig, unschädlich). Beträge, Daten und Spalten, die eine Rolle des Profils sind (zum Beispiel `balance_transaction_id`), gelangen als normalisierte Felder in die Zeile und **nicht** zusätzlich in `extra`.
 - **Zusage zur Datenminimierung:** Die AVV-Aussage (AD M6), Namen-, Kontakt-, Bank- und Kartenspalten würden nicht übernommen, gilt nur mit dieser Liste. In Freitexten (`artikel`, `rechnung_nr`, verbleibende Beschriftungen) können Personenangaben verbleiben; sie sind nicht filterbar und von der Zusage ausdrücklich ausgenommen.
 
-**Kürzung.** Ein Wert über 200 Zeichen wird auf 199 Zeichen gekürzt und mit `…` beendet; eine Zeile mit mehr als 120 Schlüsseln ist `FORM` (die App lehnt eine solche Datei vorher ab). Die Kürzung ist für die Aufbewahrung unproblematisch: Die gespeicherten Zeilen ersetzen die Originaldatei nicht, die Aufbewahrung läuft über die Pflichtwahl (Abschnitt 6.2). [Z B1 Grenzen] [Q14 beantwortet, AS 7.1]
+**Kürzung.** Reihenfolge je Wert: Kappung auf 2.000 Zeichen, Wertfilter, Kürzung. Ein Wert über 200 Zeichen wird auf 199 Zeichen gekürzt und mit `…` beendet; eine Zeile mit mehr als 120 Schlüsseln ist `FORM` (die App lehnt eine solche Datei vorher ab). Die Kürzung ist für die Aufbewahrung unproblematisch: Die gespeicherten Zeilen ersetzen die Originaldatei nicht, die Aufbewahrung läuft über die Pflichtwahl (Abschnitt 6.2). [Z B1 Grenzen] [Q14 beantwortet, AS 7.1]
 
 **Wertfilter und IDs.** Ziffernfolgen ab 12 Stellen in `extra` werden auch dann ersetzt, wenn es Plattform-IDs sind (Datenschutz vor Vollständigkeit; der Verlust ist über die Originaldatei abgedeckt; Q15 beantwortet, AS 7.1).
 
@@ -227,6 +256,8 @@ Der Worker wendet das **ganze** JSON aus 4.2 auf jede eingehende Zeile an: Rolle
 ### 4.5 Testpflicht (B5)
 
 Jede Spalte der PayPal-Dokumentation (englisch, 86 Spalten) und von Stripe `payout_reconciliation.itemized.7` hat eine Fixture-Zeile mit einem **erfundenen Personenwert**; der Test zeigt: Spalte gar nicht gelesen oder Wert nie im Ergebnis. Für die deutschen PayPal-Köpfe gilt dieselbe Pflicht mit den Köpfen der echten Datei (B20), bis dahin mit den oben vermuteten.
+
+**Stand B5.** Im Repo stehen nur etwa 45 der 86 englischen PayPal-Spalten (F 1.1, AS, Vertrag). Getestet sind alle bekannten und plausible weitere Personenspalten (`Payer Name`, `Shipping Name`, `Card Number`, `IP Address`); die Mustertests (`MUSTER_SONDEN`) decken ähnliche Köpfe ab. Die fehlenden Köpfe trägt B4/B20 aus der PayPal-Dokumentation nach (Frage O13). Zur Pflicht gehört der Mutationstest der Negativliste (86 Mutanten: jede feste Rolle, jedes Präfix, jede Ausnahme, jedes Muster, jede `regex_kompakt`, jede `ausser_immer`-Zeile, jeder Wertfilter); ein Mutant (`^card_country$` in `ausser_immer`, gleichwirkend mit `_country$`) ist als bekannte Redundanz zugelassen.
 
 ---
 
@@ -241,10 +272,10 @@ Gespeichert in `users/{uid}/plattformbericht_status/{plattform}` unter `regeln.<
 **Prüfregeln** (im Worker bei jeder Anwendung, Funktion rein, ohne Netz): [Z Ä3, X2 Nr. 10 Änderungen 1 bis 4]
 0. **Eine Regel wirkt nur auf Zeilen mit `pruefen == 'ART_UNBEKANNT'`.** Alle anderen Codes (Abschnitt 3) sind fest; eine Regel ändert sie nie. [AS H3]
 1. Eine Regel gilt nur, wenn die aus Plattform, `profil_id`, `profil_version`, `art_roh` und `vorzeichen` der Zeile berechnete `regel_id` der gespeicherten entspricht. Ändert sich `profil_version`, trifft keine Regel mehr; die App fragt neu.
-2. Ziel `auszahlung` wirkt nur, wenn die Zeile das Plattformguthaben mindert und die **Dateiprobe** grün ist. "Mindert das Guthaben": `saldo_wirkung == 'debit'` und `netto_cent < 0`; fehlt `saldo_wirkung`, genügt `netto_cent < 0`. **Dateiprobe** (prüft die Datei, nicht nur die Übertragung): Stripe `netto_cent` der Auszahlungszeile gleich `−betrag_cent` der Auszahlung (`auszahlungen[]`, = Σ `net` der übrigen Zeilen je `automatic_payout_id`); PayPal Saldenkette (`saldo_cent` der Zeile = `saldo_cent` der vorherigen Zeile desselben Aufrufs + `netto_cent`, in der Reihenfolge der Datei) ohne Abweichung. Zusätzlich muss die **Übertragungsprobe** grün sein (`summen_app` gleich Nachrechnung der Zeilen). Sonst bleibt die Zeile unter "Prüfen" mit `pruefen: 'REGEL_AUSZAHLUNG_ABGELEHNT'`. [Annahme: Kriterium; Q24 beantwortet]
+2. Ziel `auszahlung` wirkt nur, wenn die Zeile das Plattformguthaben mindert und die **Dateiprobe** grün ist. "Mindert das Guthaben": `saldo_wirkung == 'debit'` und `netto_cent < 0`; fehlt `saldo_wirkung`, genügt `netto_cent < 0`. **Dateiprobe** (prüft die Datei, nicht nur die Übertragung): Stripe `netto_cent` der Auszahlungszeile gleich `−betrag_cent` der Auszahlung (`auszahlungen[]`, = Σ `net` der übrigen Zeilen je `automatic_payout_id`); PayPal Saldenkette je Währung (`saldo_cent` der Zeile = `saldo_cent` der vorherigen Zeile desselben Aufrufs + `netto_cent`, in der Reihenfolge der Datei; Memo-Zeilen ändern den Saldo nicht) ohne Abweichung; eine Auszahlungszeile ganz am Anfang des Aufrufs hat keinen Vorgänger und ist deshalb nicht prüfbar (Regel abgelehnt); Stripe ohne Eintrag in `auszahlungen[]` keine grüne Probe. Die Dateiprobe der Regel `ohne_wirkung` ist die globale der ganzen Datei. [B6 Nr. 11] Zusätzlich muss die **Übertragungsprobe** grün sein (`summen_app` gleich Nachrechnung der Zeilen). Sonst bleibt die Zeile unter "Prüfen" mit `pruefen: 'REGEL_AUSZAHLUNG_ABGELEHNT'`. [Annahme: Kriterium; Q24 beantwortet]
 3. Ziel `gebuehr` setzt `netto_cent < 0` voraus (die Zeile mindert das Guthaben; ihr Gebührenbetrag ist dann `−netto_cent`, Abschnitt 3); Ziel `verkauf` setzt `brutto_cent > 0` voraus; Ziel `erstattung` setzt `brutto_cent < 0` voraus; Ziel `ohne_wirkung` setzt `saldo_wirkung == 'memo'` **oder** `brutto_cent == 0 und gebuehr_cent == 0 und netto_cent == 0` voraus **und** grüne Dateiprobe. Sonst `pruefen: 'REGEL_VORZEICHEN'`. [Annahme]
 4. Ziele `verkauf` und `erstattung` brauchen trotz Regel die Bestätigung je Tag (`bestaetigungen`, Abschnitt 7.3). Ziel `gebuehr` läuft über die Gebührenbestätigung je Import (Abschnitt 7.3).
-5. Ziele `umrechnung` und `ohne_wirkung` ordnen nur die Klasse zu; gebucht wird nichts (Abschnitt 3).
+5. Ziele `umrechnung` und `ohne_wirkung` ordnen nur die Klasse zu; gebucht wird nichts (Abschnitt 3). Eine Regel `umrechnung` gibt der Zeile Klasse `ohne_buchung` und Index `g` (erledigt); die vom Profil erkannte Art `umrechnung` bleibt dagegen `UMRECHNUNG` unter "Prüfen" (Index `p`). Der Unterschied ist gewollt: Die Regel ist die ausdrückliche Entscheidung des Nutzers für diese Zeilenart, die Profilart nur eine Erkennung (Abschnitt 12 Nr. 5). [B6 Nr. 10]
 6. Jede Anlage, Änderung und Anwendung steht im Protokoll (`regeln_angewandt[]`, Abschnitt 10.1) und in der Audit-Kette, dort nur IDs und Zähler, keine Beträge. [X2 Nr. 10 Änderung 4, Z Gemeinsame Regeln Nr. 5]
 7. In jeder Vorschau erscheinen die angewandten Regeln als Block (`regeln_angewandt`) mit `anzahl`, `summe_netto_cent`, `angelegt_am` für den Knopf "Regel ändern". [X2 Nr. 10 Änderung 3]
 
@@ -261,14 +292,14 @@ Gespeichert in `users/{uid}/plattformbericht_status/{plattform}` unter `regeln.<
 | `erinnerung_mail` | Boolean, Standard `false` | [T 3.6 e, Z Ä7] |
 | `erinnerung_mail_zustimmung_am` | Zeitstempel der **ersten** Zustimmung; bleibt beim erneuten Speichern stehen, wird beim Abbestellen gelöscht | [Z B9, `A:index.html:5996-6003` laut Z] |
 | `erinnerung_hinweis_version` | Textversion der Einwilligung | [Z Ä7] |
-| `ku_13b_hinweis_bestaetigt_am`, `ku_13b_hinweis_version` | Banner zu § 13b-Pflichten bestätigt. Gilt je Plattform | [Z Ä9, B1] [Annahme: je Plattform statt je Konto] |
+| `ku_13b_hinweis_bestaetigt_am`, `ku_13b_hinweis_version` | Banner zu § 13b-Pflichten bestätigt (Pflichtinhalt: Abschnitt 8, "Kleinunternehmer und § 13b"; ändert sich der Text, steigt `ku_13b_hinweis_version`). Gilt je Plattform | [Z Ä9, B1] [Annahme: je Plattform statt je Konto] |
 | `regeln` | Map `regel_id` → Regel (Abschnitt 5), höchstens 300 | [Z B1, AS L10] |
 | `konto_ref_liste` | Liste der `konto_ref`, höchstens 5, in Stufe 3 genau ein Eintrag | [T 3.6 e, E-T10] |
 | `monate` | Map `JJJJ-MM` → `{ vollstaendig, markiert_am, import_ids[] }` (Aktion `monat_vollstaendig`) | [T 3.6 e] |
 | `erinnerung_<JJJJ-MM>_am` | Merker gegen Doppelversand, schreibt der Mail-Lauf (B13) | [T 3.6 e] |
 | `aktualisiert_am` | Zeitstempel | [Annahme] |
 
-Das Verrechnungskonto für DATEV (`datev_plattformkonten.<plattform>`) liegt **nicht** hier, sondern in `profil/settings` (Client darf `profil/settings` schreiben, `A:firestore.rules:276-279` laut T 3.6 g); der Export prüft es bei jedem Lauf (B11). [Z Ä1, Z B11, Frage Q10] Ebenso die Gebühren-Steuerart: `profil/settings.plattform_gebuehr_steuerart.<plattform> = { wert, bestaetigt_am, vorschlag, hinweis_version }`. [T 3.6 g]
+Das Verrechnungskonto für DATEV (`datev_plattformkonten.<plattform>`) liegt **nicht** hier, sondern in `profil/settings` (Client darf `profil/settings` schreiben, `A:firestore.rules:276-279` laut T 3.6 g); der Export prüft es bei jedem Lauf (B11). [Z Ä1, Z B11, Frage O4] Ebenso die Gebühren-Steuerart: `profil/settings.plattform_gebuehr_steuerart.<plattform> = { wert, bestaetigt_am, vorschlag, hinweis_version }`. [T 3.6 g]
 
 ### 6.2 Originaldatei (Pflichtwahl, Z Ä4)
 
@@ -326,17 +357,20 @@ Positivliste der Felder (alle optional außer `aktion`, `anfrage_id`, `plattform
 | `NICHT_ANGEMELDET` | 401 | kein gültiges Token | [`W:regel/gemeinsam.js:34`] |
 | `PAYPAL_NUR_LESEN` | 403 | `vorschau` oder `buchen` für PayPal, aber `bericht_import_paypal` für dieses Konto aus (die App zeigt dann nur die Browser-Vorschau) | [Z B1, B9, Ä10, AS M3] |
 | `ARCHIV_FEHLT` | 409 | Wahl `kontolux` ohne `archiv_sha256` und `archiv_pfad`, gar keine Wahl, `original.modus` weicht vom gespeicherten `original_archiv` ab, oder das Archivobjekt fehlt bzw. hat andere Größe (Zusatzfeld `grund`: `modus_abweichend`, `nicht_gefunden`, `groesse_abweichend`) | [Z B1, B9, AS L3, L4] |
-| `FESTGESCHRIEBEN` | 409 | Der Zeitraum dieses Tages ist festgeschrieben; Zusatzfelder `zeitraum` und `weg` (`entsperren` \| `ausnehmen`, Abschnitt 7.3); nichts geschrieben; die Zeilen stehen als `ZEITRAUM_FESTGESCHRIEBEN` unter "Prüfen" | [Z B1, T 3.13 Punkt 6, AS M12] |
+| `FESTGESCHRIEBEN` | 409 | Der Zeitraum dieses Tages ist festgeschrieben; Zusatzfelder `zeitraum`, `weg` (`entsperren`, der Standardweg) und `wege` (`['entsperren','ausnehmen']`, Abschnitt 7.3); nichts geschrieben; die Zeilen stehen als `ZEITRAUM_FESTGESCHRIEBEN` unter "Prüfen" | [Z B1, T 3.13 Punkt 6, AS M12] |
 | `KONFLIKT` | 409 | Wettlauf (Tagesindex, Protokoll, Auszahlung, Status) auch nach 3 Versuchen | [T 3.13, `W:regel/kasse.js:57`] |
 | `BELEG_VORHANDEN` | 409 | Die Beleg-ID ist schon belegt; nur dieser Tag bricht ab; Zusatzfeld `beleg_id` | [T 3.7, Z B1] |
 | `SUMME_ABWEICHUNG` | 409 | Die Nachrechnung des Workers weicht von `summen_app` oder den bestätigten Summen ab; nichts geschrieben | [T 3.19 Nr. 5, Z B1] |
 | `KU_13B_HINWEIS_FEHLT` | – | **kein HTTP-Fehler**: erscheint als `gebuehren_offen[].code` in der Antwort (Gebühren eines Kleinunternehmers nach § 13b ohne Bestätigung des Banners) | [Z Ä9, B6] |
+| `KU_13B_GOLDENTEST_OFFEN` | – | **kein HTTP-Fehler**: `gebuehren_offen[].code` (und `grund_offen`), wenn bei einem Kleinunternehmer-Konto `ku_13b_goldentest_gruen` nicht `true` ist (Zusatzfeld `grund`: `goldentest_rot`, `zeitraum_offen`; Abschnitt 7.3) | [B6 Nr. 8 und 9, AU Q18] |
+| `RC_EINGANG_AUS` | – | **kein HTTP-Fehler**: `gebuehren_offen[].code` (und `grund_offen`), wenn die Steuerart `RC_13B_EU` bestätigt ist, aber die Kern-Option `rc_eingang` des Kontos aus ist (der Kern schlösse den Beleg aus, Abschnitt 8) | [AU Q18 B-1] |
 | `IMPORT_UNBEKANNT` | 404 | `import_id` hat kein Protokoll (`nachtrag`, `zurueckziehen`) | [Annahme] |
 | `AUSZAHLUNG_UNBEKANNT` | 404 | kein Auszahlungsdatensatz | [Annahme] |
 | `BANK_BEREITS_ZUGEORDNET` | 409 | Auszahlung ist schon einer anderen Bankzeile zugeordnet, **oder** die Bankzeile (Fingerabdruck) ist schon einer anderen Auszahlung zugeordnet (Zusatzfeld `seite`: `auszahlung` \| `bankzeile`) | [Annahme, AS M13] |
 | `OFFENE_PUNKTE` | 409 | `monat_vollstaendig: true` bei offener `WIEDERGUTSCHRIFT` im Monat; Zusatzfeld `punkte` | [AS 3.5] |
 | `NICHT_ZURUECKZIEHBAR` | 409 | Beleg oder Tag festgeschrieben, oder Import nicht gebucht | [Annahme] |
 | `SCHLUESSEL_FEHLT` | 503 | Signaturschlüssel (HMAC) nicht gesetzt; Buchung verweigert (fail-closed) | [`W:regel/plattform-signatur.js:24-26` Gegenstück, Frage Q9] |
+| `PLAN_INKONSISTENT` | 500 | Die interne Probe des Plans schlägt fehl (Belegsummen weichen von den Komponenten der verpackten Zeilen ab); nichts geschrieben; kein Kundenfehler | [B6 Nr. 8 und 14] |
 | `BUDGET_ERSCHOEPFT`, `LESEFEHLER` | 503 | Unteranfragen-Budget `U > 400` (Abschnitt 11) oder Lesefehler; nichts geschrieben; die App teilt kleiner | [W-API 6] |
 
 ### 7.2 Aktion `vorschau` (schreibt nichts)
@@ -354,8 +388,9 @@ Positivliste der Felder (alle optional außer `aktion`, `anfrage_id`, `plattform
 | `tag` | Berliner Tag aller Zeilen | ja |
 | `teil`, `teile` | ganze Zahlen ab 1, `teil <= teile <= 200` (Standard 1 und 1) | nein |
 | `zeilen` | Liste normalisierter Zeilen (Abschnitt 2), Grenzen Abschnitt 11 | ja |
-| `summen_app` | Map `"<art>\|<waehrung>"` → `{ n, brutto_cent, gebuehr_cent, netto_cent }` über die Zeilen dieses Aufrufs | ja |
+| `summen_app` | Map `"<art>\|<waehrung>"` → `{ n, brutto_cent, gebuehr_cent, netto_cent }` über die **gesendeten, entdoppelten** Zeilen dieses Aufrufs (Abschnitt 2, "Doppelter Schlüssel"; ohne ausgelassene und lokal geprüfte Zeilen, Abschnitt 2a) | ja |
 | `zeitzone_datei` | `'utc'` \| `'europe_berlin'`, nur Stripe `created` ohne `_utc` (bestätigt ohne Vorauswahl) | nein |
+| `auszahlungen` | wie in 7.3 (optional; ohne sie meldet die Vorschau `betrag_cent` und `differenz_cent` als `null`) | nein |
 
 Die Vorschau gleicht die Zeilen mit Webhook-Belegen ab (Abschnitt 8) und mit dem Tagesindex (schon gebuchte Zeilen).
 
@@ -369,17 +404,18 @@ Die Vorschau gleicht die Zeilen mit Webhook-Belegen ab (Abschnitt 8) und mit dem
   "zeilen": { "gesamt": n, "neu": n, "schon_gebucht": n },
   "klassen": { "<art>|<waehrung>": { "n": n, "brutto_cent": n, "gebuehr_cent": n, "netto_cent": n } },
   "deckung": { "gedeckt": n, "moeglicherweise_gedeckt": n, "fehlt_im_webhook": n, "betrag_weicht_ab": n },
-  "belege_geplant": [ { "beleg_id": "… oder null, solange die ID von einer fehlenden Bestätigung abhängt (Gebühr ohne Steuerart)", "bericht_art": "gebuehr|einnahme|korrektur", "gebuehr_art": "transaktion|sonstige|streit|rueckgabe oder null", "steuerschluessel": "…", "land": "…", "waehrung": "EUR", "anzahl": n, "summe_cent": n, "buchbar": true|false, "grund_offen": "KU_13B_HINWEIS_FEHLT|GEBUEHR_STEUERART_FEHLT|BESTAETIGUNG_FEHLT|FESTGESCHRIEBEN|GEBUEHR_RUECKGABE|…" } ],
+  "belege_geplant": [ { "beleg_id": "… oder null, solange die ID von einer fehlenden Bestätigung abhängt (Gebühr ohne Steuerart)", "bericht_art": "gebuehr|einnahme|korrektur", "gebuehr_art": "transaktion|sonstige|streit oder null", "steuerschluessel": "…", "land": "…", "waehrung": "EUR", "anzahl": n, "summe_cent": n, "buchbar": true|false, "grund_offen": "KU_13B_HINWEIS_FEHLT|KU_13B_GOLDENTEST_OFFEN|RC_EINGANG_AUS|GEBUEHR_STEUERART_FEHLT|BESTAETIGUNG_FEHLT|BESTRITTEN_OFFEN|FESTGESCHRIEBEN" } ],
   "gebuehren_offen": [ { "code": "…", "summe_cent": n } ],
+  "gebuehr_erwartet": { "summe_cent": n },
   "pruefen": [ { "code": "…", "anzahl": n, "beispiele": [ { "z": "…", "tag": "…", "art_roh": "…", "netto_cent": n } ] } ],
   "regeln_angewandt": [ { "regel_id": "…", "ziel": "…", "anzahl": n, "summe_netto_cent": n, "angelegt_am": "…" } ],
-  "auszahlungen": [ { "auszahlung_ref": "…", "summe_netto_cent": n } ],
+  "auszahlungen": [ { "auszahlung_ref": "…", "summe_netto_cent": n, "betrag_cent": n oder null, "differenz_cent": n oder null } ],
   "summenprobe": { "ok": true, "abweichung_cent": 0 },
   "paket_vorschau": { "pakete": n, "bytes": n }
 }
 ```
 
-`beispiele` enthält höchstens 20 Zeilen je Code und nie Personendaten. Antwort höchstens 100 KB [Annahme]. Der `belege_geplant`-Eintrag einer Erstattung oder Rückbuchung ohne Tagesbestätigung hat `buchbar: false` mit `grund_offen: 'BESTAETIGUNG_FEHLT'` (die Beleg-ID ist von der Bestätigung unabhängig und steht trotzdem da). Gebühren von Zeilen, deren Altbestand `stripe_fee_<ref>` schon vorhanden ist, erscheinen unter `deckung` als `gedeckt` und nicht in `belege_geplant`. **Fehler:** alle Codes aus 7.1 außer `ARCHIV_FEHLT`, `BELEG_VORHANDEN`, `OFFENE_PUNKTE` (die Vorschau liest nur; `PAYPAL_NUR_LESEN` gilt auch hier); `FESTGESCHRIEBEN` wird hier nicht als Fehler, sondern als `belege_geplant[].buchbar=false` mit `grund_offen: 'FESTGESCHRIEBEN'` gemeldet. [Annahme]
+`beispiele` enthält höchstens 20 Zeilen je Code und nie Personendaten. Antwort höchstens 100 KB [Annahme]. Der `belege_geplant`-Eintrag einer Erstattung oder Rückbuchung ohne Tagesbestätigung hat `buchbar: false` mit `grund_offen: 'BESTAETIGUNG_FEHLT'` (die Beleg-ID ist von der Bestätigung unabhängig und steht trotzdem da). Eine Rückbuchung ohne Antwort auf "bestritten" hat `buchbar: false` mit `grund_offen: 'BESTRITTEN_OFFEN'`. `belege_geplant` zeigt alle Belege, auch wenn die ganze Zeile wegen einer Bestätigung wartet (Abschnitt 7.3, Wirkung Nr. 1). `gebuehr_erwartet.summe_cent` ist der Wert, den die App in `bestaetigungen.gebuehr_steuerart.gebuehr_summe_cent` zurückschickt (Definition in 7.3). `auszahlungen[]` trägt zusätzlich `betrag_cent` und `differenz_cent` (`null`, wenn die Datei den Betrag nicht nennt). Gebühren von Zeilen, deren Altbestand `stripe_fee_<ref>` schon vorhanden ist, erscheinen unter `deckung` als `gedeckt` und nicht in `belege_geplant`. **Fehler:** alle Codes aus 7.1 außer `ARCHIV_FEHLT`, `BELEG_VORHANDEN`, `OFFENE_PUNKTE` (die Vorschau liest nur; `PAYPAL_NUR_LESEN` gilt auch hier); `FESTGESCHRIEBEN` wird hier nicht als Fehler, sondern als `belege_geplant[].buchbar=false` mit `grund_offen: 'FESTGESCHRIEBEN'` gemeldet. [Annahme]
 
 **Beispiel (erfunden, Stripe, 14.10.2026):**
 
@@ -428,9 +464,10 @@ Antwort (Gebühren-Steuerart noch nicht bestätigt, Erstattung ohne Webhook und 
     { "beleg_id": "beleg_pb_9e27d4b0a1c85f3672b0e4d19a8c7f60", "bericht_art": "korrektur", "steuerschluessel": "korrektur/-/-/-", "land": "-", "waehrung": "EUR", "gebuehr_art": null, "anzahl": 1, "summe_cent": 2000, "buchbar": false, "grund_offen": "BESTAETIGUNG_FEHLT" }
   ],
   "gebuehren_offen": [ { "code": "GEBUEHR_STEUERART_FEHLT", "summe_cent": 114 } ],
+  "gebuehr_erwartet": { "summe_cent": 114 },
   "pruefen": [],
   "regeln_angewandt": [],
-  "auszahlungen": [ { "auszahlung_ref": "po_TEST_0001", "summe_netto_cent": 3836 } ],
+  "auszahlungen": [ { "auszahlung_ref": "po_TEST_0001", "summe_netto_cent": 3836, "betrag_cent": null, "differenz_cent": null } ],
   "summenprobe": { "ok": true, "abweichung_cent": 0 },
   "paket_vorschau": { "pakete": 1, "bytes": 1342 }
 }
@@ -447,33 +484,33 @@ Antwort (Gebühren-Steuerart noch nicht bestätigt, Erstattung ohne Webhook und 
 | `tage_erwartet` | Liste der Berliner Tage der ganzen Datei (höchstens 400), in jedem Aufruf gleich; bestimmt, wann das Protokoll `gebucht` wird | ja |
 | `zeitraum` | `{ von, bis }` der Datei (Tage) | ja |
 | `auszahlungen` | Liste (höchstens 50) von `{ auszahlung_ref, datum, betrag_cent, waehrung }`: Gesamtbetrag laut Datei (Stripe: Summe `net` der übrigen Zeilen je `automatic_payout_id`; PayPal: Betrag der Abbuchungszeile). Jeder Tagesaufruf sendet die Liste erneut; der **erste** gespeicherte `betrag_cent` gilt, eine Abweichung ergibt `SUMME_ABWEICHUNG` mit `feld: 'auszahlungen'` | nein |
-| `tage_ausnehmen` | Liste (höchstens 400) von Berliner Tagen, die der Nutzer **bewusst nicht** buchen will; nur zulässig für Tage, deren Zeitraum festgeschrieben ist (Weg b, unten). In jedem Aufruf gleich | nein |
+| `tage_ausnehmen` | Liste (höchstens 400) von Berliner Tagen, die der Nutzer **bewusst nicht** buchen will; nur zulässig für Tage, deren Zeitraum festgeschrieben ist (Weg b, unten), sonst `FORM` (`feld: 'tage_ausnehmen'`). In jedem Aufruf gleich | nein |
 | `bestaetigungen` | siehe unten | nein |
 | `zeilen_gesamt`, `app_version`, `kern_version` | ganze Zahl; Text höchstens 40 Zeichen | ja |
 
 **`bestaetigungen`** (Positivliste): [T 2 Nr. 5, Z Ä3, Ä11, X2 Nr. 15]
-- `gebuehr_steuerart`: `{ wert: 'RC_13B_EU' \| 'STEUERFREI_LAUT_ANBIETER' \| 'DE_UST_AUSGEWIESEN' \| 'UNKLAR', hinweis_version, gebuehr_summe_cent }` (`gebuehr_summe_cent` = Summe der **Gebühren** (Gebührenbeträge > 0) des Aufrufs als positive Zahl; dazu `gebuehr_rueckgabe_summe_cent` = Betrag der Summe der **Gebührenrückgaben** (Gebührenbeträge < 0) als positive Zahl, nur wenn Rückgaben vorkommen; Abschnitt 3). Der Worker vergleicht `wert` mit `profil/settings.plattform_gebuehr_steuerart.<plattform>.wert` (muss gleich sein, sonst bleiben die Gebühren offen mit Code `GEBUEHR_STEUERART_ABWEICHT`) und `gebuehr_summe_cent` sowie `gebuehr_rueckgabe_summe_cent` mit seiner Nachrechnung (sonst `SUMME_ABWEICHUNG`). Die bestätigte Steuerart gilt für Gebühren und Rückgaben gleichermaßen. Fehlt die Angabe: Gebühren offen (`gebuehren_offen`, Code `GEBUEHR_STEUERART_FEHLT`). [T 3.8]
-- `einnahme_fehlt`: Boolean (Bestätigung für alle `fehlt_im_webhook`-Zeilen dieses Tages). Steuerfall bleibt `UNBEKANNT` (Frage Q16). [T 3.9, Z 1.1 Schluss]
+- `gebuehr_steuerart`: `{ wert: 'RC_13B_EU' \| 'STEUERFREI_LAUT_ANBIETER' \| 'DE_UST_AUSGEWIESEN' \| 'UNKLAR', hinweis_version, gebuehr_summe_cent }` (`gebuehr_summe_cent` = Summe der Gebührenbeträge > 0 aller **neuen** Zeilen des Aufrufs (nicht schon `g` oder `o` im Index), die **nicht** durch Altbestand `stripe_fee_<ref>` gedeckt sind und **nicht** unter "Prüfen" stehen, als positive Zahl, **unabhängig** davon, ob die Zeile wegen einer anderen Bestätigung (Einnahme, Erstattung) wartet; die Vorschau meldet den Wert als `gebuehr_erwartet.summe_cent`, denn die Vorschau kennt keine `bestaetigungen`. Ein Feld für Gebührenrückgaben gibt es in Version 3 nicht, weil Zeilen mit Rückgabe unter "Prüfen" stehen; Abschnitt 3. [B6 Nr. 1]). Der Worker vergleicht `wert` mit `profil/settings.plattform_gebuehr_steuerart.<plattform>.wert` (muss gleich sein, sonst bleiben die Gebühren offen mit Code `GEBUEHR_STEUERART_ABWEICHT`) und `gebuehr_summe_cent` mit seiner Nachrechnung (sonst `SUMME_ABWEICHUNG`). Die bestätigte Steuerart gilt für alle Gebühren des Aufrufs. Fehlt die Angabe: Gebühren offen (`gebuehren_offen`, Code `GEBUEHR_STEUERART_FEHLT`). [T 3.8]
+- `einnahme_fehlt`: Boolean (Bestätigung für alle `fehlt_im_webhook`-Zeilen dieses Tages). Steuerfall bleibt `UNBEKANNT` (Frage O8). [T 3.9, Z 1.1 Schluss]
 - `erstattung_tag`: Boolean (Bestätigung für alle Erstattungen ohne Webhook dieses Tages). [Z Ä3]
-- `rueckbuchungen`: Liste (höchstens 40) von `{ z, bestritten: true \| false \| null }`. `null` heißt "Weiß ich noch nicht". Keine Vorauswahl in der App. [Z Ä11, X2 Nr. 15]
+- `rueckbuchungen`: Liste (höchstens 40) von `{ z, bestritten: true \| false \| null }`. `null` heißt "Weiß ich noch nicht". Keine Vorauswahl in der App. Eine Rückbuchung ohne Eintrag in `rueckbuchungen` gilt wie `bestritten: null` (offen, `s: 'o'`; der Gebührenteil der Zeile wird gebucht). [Z Ä11, X2 Nr. 15, B6 Nr. 12]
 
 **Wirkung (ein `:commit` je Tag, Vorbedingungen):** [T 3.13, Z B9]
-1. Paket(e) `plattformpakete/{paket_id}` (`exists=false`), Abschnitt 10.2. Aufgenommen werden alle Zeilen des Aufrufs, **außer** Zeilen, deren Buchung an einer fehlenden Bestätigung hängt (Gebühr ohne Steuerart, `fehlt_im_webhook` ohne `einnahme_fehlt`, Erstattung ohne `erstattung_tag`): Sie werden weder gepackt noch indexiert und beim nächsten Aufruf neu geplant (Antwort `zeilen.offen`). [Annahme]
+1. Paket(e) `plattformpakete/{paket_id}` (`exists=false`), Abschnitt 10.2. Aufgenommen werden alle Zeilen des Aufrufs, **außer** Zeilen, deren Buchung an einer fehlenden Bestätigung hängt (Gebühr ohne Steuerart, `fehlt_im_webhook` ohne `einnahme_fehlt`, Erstattung ohne `erstattung_tag`): Sie werden weder gepackt noch indexiert und beim nächsten Aufruf neu geplant (Antwort `zeilen.offen`). Es wartet immer die **ganze Zeile**, sobald **eine** ihrer Teilbuchungen an einer fehlenden Bestätigung hängt (auch wenn nur ihr Gebührenteil fehlt): Eine Zeile wird nie halb gebucht, sonst entstünde beim nächsten Aufruf eine Doppelbuchung. Die Vorschau zeigt trotzdem alle Belege (`belege_geplant`, `buchbar: false`). [Annahme, B6 Nr. 2]
 2. Tagesindex `plattformtage/{plattform}_{konto_ref}_{tag}` (Vorbedingung `updateTime`, Neuanlage `exists=false`), Abschnitt 10.3.
 3. Belege `dokumente/{beleg_id}` (`exists=false`, `gesperrt: true`, `gesperrt_durch: ['plattformbericht']`), Abschnitt 8.
 4. Tagesbewegung gebündelt: ein Inkrement auf `tagesdaten/{tag}` (Einnahmen) und auf `profil/settings.ausgabe_<tag>` (Ausgaben), je Beleg ein Dokument `tagesbuchungen/tb_<beleg_id>` mit `exists=false` (Wiederholung scheitert an der Vorbedingung, statt doppelt zu erhöhen). [T 3.13, Z B9 S10]
 5. Auszahlungsdatensätze (Abschnitt 10.4), Protokoll (Abschnitt 10.1, `tage_gebucht` per `appendMissingElements`), Audit-Kopf (`updateTime`), Belegzähler.
-6. **Zähler (nur Messung, nie Grenze):** Im Tages-Commit ein **Inkrement-Write** `schreibe.erhoehen(belegZaehlerPfad(…), …, { anzahl: n, zeilen: m })` auf `users/{uid}/webhook_processed/zaehler_belege_{JJJJ-MM}`: `n` = Zahl der neu gebuchten Belege, `m` = Zahl der neu indexierten Zeilen dieses Commits (ein Inkrement je Commit). Monat = Monat des Buchungszeitpunkts in Berlin (Q17 beantwortet). `zaehleBeleg` (eigener Commit, `W:regel/integr-fundament.js:72-75`, Aufruf `W:worker.js:8208`) bleibt unverändert und wird hier **nicht** aufgerufen. Der Bericht-Import prüft den Zähler nie (Abschnitt 11, Q27). [Z Ä15, AS L8]
+6. **Zähler (nur Messung, nie Grenze):** Im Tages-Commit ein **Inkrement-Write** `schreibe.erhoehen(belegZaehlerPfad(…), …, { anzahl: n, zeilen: m })` auf `users/{uid}/webhook_processed/zaehler_belege_{JJJJ-MM}`: `n` = Zahl der neu gebuchten Belege, `m` = Zahl der neu indexierten Zeilen dieses Commits (ein Inkrement je Commit). Monat = Monat des Buchungszeitpunkts in Berlin (Q17 beantwortet). `n` ist die Zahl der Belege des Commits, `m` zählt nur Zeilen, die vor dem Commit nicht im Index standen (den Vorgängerstatus liest der Worker aus dem Index, der Plan allein kennt ihn nicht). `zaehleBeleg` (eigener Commit, `W:regel/integr-fundament.js:72-75`, Aufruf `W:worker.js:8210`) bleibt unverändert und wird hier **nicht** aufgerufen. Der Bericht-Import prüft den Zähler nie (Abschnitt 11, Q27 beantwortet). [Z Ä15, AS L8, B6 Hinweise]
 7. Mindestens **1 Sekunde Abstand** zwischen zwei Tages-Commits desselben Kontos, sobald `profil/settings` betroffen ist (die App sendet die Tage nacheinander). Das gilt unabhängig vom Paid-Plan. [T 3.13, Z B9 Regeln]
 
 Weitere Regeln:
 - Schreibt der Aufruf nichts Neues (alle Zeilen schon im Index): Antwort 200 mit `ergebnis: 'nichts_zu_buchen'`. Ein zweiter Import derselben Datei bucht nichts. [Z B9 Abnahme]
 - Ist das Protokoll dieses `import_id` schon `gebucht`: `ergebnis: 'nichts_zu_buchen'`, `grund: 'IMPORT_SCHON_GEBUCHT'`.
 - Korrektur-/Rückbuchungszeilen je Aufruf höchstens 40 (technisch: Commit-Größe und Unteranfragen); mehr: `FORM`, die App teilt in `teil`. [Annahme]
-- **Festgeschriebener Tag (M12).** Stripe-Berichte grenzen nach Auszahlungsdatum ab; eine Datei kann Tage festgeschriebener Monate enthalten. `buchen` für einen solchen Tag schreibt nichts und antwortet 409 `FESTGESCHRIEBEN` mit `weg`; seine Zeilen sind `ZEITRAUM_FESTGESCHRIEBEN` ("Prüfen"). Zwei Wege: (a) `entsperren`: der Nutzer hebt die Festschreibung auf und wiederholt den Import (idempotent, gebucht wird nur das Fehlende); (b) `ausnehmen`: der Nutzer bestätigt, den Tag **nicht** zu buchen (`tage_ausnehmen`); der Worker prüft die Festschreibung, vermerkt `tage_ausgenommen[]` im Protokoll (Audit, nur Tage) und zählt den Tag für `status` wie einen gebuchten (`tage_erwartet ⊆ tage_gebucht ∪ tage_ausgenommen`). Eine Buchung in einem offenen Zeitraum ersatzweise gibt es nicht ohne Rücksprache. `monat_vollstaendig` gilt nach **Transaktionstag**, nicht nach Datei (Abschnitt 7.6, B13). [Annahme]
+- **Festgeschriebener Tag (M12).** Stripe-Berichte grenzen nach Auszahlungsdatum ab; eine Datei kann Tage festgeschriebener Monate enthalten. `buchen` für einen solchen Tag schreibt nichts und antwortet 409 `FESTGESCHRIEBEN` mit `weg`; seine Zeilen sind `ZEITRAUM_FESTGESCHRIEBEN` ("Prüfen"). Zwei Wege: (a) `entsperren`: der Nutzer hebt die Festschreibung auf und wiederholt den Import (idempotent, gebucht wird nur das Fehlende); (b) `ausnehmen`: der Nutzer bestätigt, den Tag **nicht** zu buchen (`tage_ausnehmen`); der Worker prüft die Festschreibung, vermerkt `tage_ausgenommen[]` im Protokoll (Audit, nur Tage) und zählt den Tag für `status` wie einen gebuchten (`tage_erwartet ⊆ tage_gebucht ∪ tage_ausgenommen`). Der Plan liefert `weg: 'entsperren'` und `wege`; mit `tage_ausnehmen` (nur bei festgeschriebenem Tag) endet er ohne Fehler mit `ausgenommen: true`. Eine Buchung in einem offenen Zeitraum ersatzweise gibt es nicht ohne Rücksprache. `monat_vollstaendig` gilt nach **Transaktionstag**, nicht nach Datei (Abschnitt 7.6, B13). [Annahme]
 - **Deckung vor Gebühr.** Der Altbestand `stripe_fee_<ref>` (Abschnitt 9.1 Weg G) gilt je Zeile; nur nicht gedeckte Gebühren gehen in den Gebührenbeleg.
 - Der Worker rechnet den Plan aus den Zeilen selbst nach und vergleicht mit `summen_app`; Abweichung lehnt ab (`SUMME_ABWEICHUNG`). [T 3.19 Nr. 5]
-- Kleinunternehmer-Sperre (reine Funktion): Steuerart `RC_13B_EU` bei Steuerstatus `ku` am Tag ohne `ku_13b_hinweis_bestaetigt_am` ergibt `gebuehren_offen` mit Code `KU_13B_HINWEIS_FEHLT`. Zusätzlich bleibt die Sperre dauerhaft an, wenn der Goldentest aus B3 rot ist (Frage Q18, offen, Blocker). Die Sperre trifft nur `RC_13B_EU`; `STEUERFREI_LAUT_ANBIETER` (PayPal) bleibt frei. [Z Ä9, B3, B6]
+- Kern-Voraussetzung und Kleinunternehmer-Sperre (reine Funktion): (a) `RC_13B_EU` bei ausgeschalteter Kern-Option `rc_eingang` des Kontos ergibt `gebuehren_offen` mit Code `RC_EINGANG_AUS` (für alle Konten, geht vor; Abschnitt 8). (b) `RC_13B_EU` bei Steuerstatus `ku` am Tag ohne `ku_13b_hinweis_bestaetigt_am` ergibt `KU_13B_HINWEIS_FEHLT`. (c) `RC_13B_EU` bei Steuerstatus `ku` und `ku_13b_goldentest_gruen !== true` ergibt `KU_13B_GOLDENTEST_OFFEN` (Zusatzfeld `grund`: `goldentest_rot`, `zeitraum_offen`). **Q18 ist beantwortet (ja):** Der Goldentest B3 ist grün (Commit `668ada4`: 25 Tests, 16 Mutanten rot). Der Endpunkt setzt `ku_13b_goldentest_gruen` auf `true`, **wenn** B3 grün ist (Konstante des Builds) **und** die Voraussetzungen B-1 (`gegenpartei.land` aus dem Plattformprofil, `rc_eingang` an) und B-2 (bestätigter Voranmeldungszeitraum im Steuerprofil) erfüllt sind (Abschnitt 8); sonst `false` (vorsichtig). Mit grünem Test und erfüllten Voraussetzungen entfällt die dauerhafte Sperre, es bleibt die Bestätigung des Banners (b). Die Sperren treffen nur `RC_13B_EU`; `STEUERFREI_LAUT_ANBIETER` (PayPal) bleibt frei. [Z Ä9, B3, B6, AU Q18]
 - Streitgebühr erbt die Steuerart der Transaktionsgebühr desselben Anbieters. [T 3.8, J1 laut T]
 
 **Antwort 200:**
@@ -596,7 +633,7 @@ Zweck: Eine Bankzeile einer Auszahlung zuordnen. Die App sendet erst nach Bestä
 Zweck: Fehlerhaften Import zurücknehmen, **je Tag ein Aufruf**. [T 3.13, Z B9]
 
 **Anfrage:** `aktion`, `anfrage_id`, `plattform`, `konto_ref`, `import_id`, `tag`.
-**Wirkung (ein Commit je Tag):** Jeder Bericht-Beleg des Tages erhält einen **Storno-Gegenbeleg** (ID `beleg_pbs_<sha256(uid|beleg_id|storno)[0:32]>`, `exists=false`, `storno_von: <beleg_id>`, gegengleiche Beträge, `gesperrt: true`), sofern der Zeitraum nicht festgeschrieben ist; die Tagesbewegung wird gegengebucht (`tb_<storno-beleg_id>`); die Indexeinträge der Zeilen dieses Imports werden entfernt, gleich welchen Status (`g`, `o`, `p`, `f`, `w`; Vorbedingung `updateTime`); Pakete **bleiben unverändert**, der Vermerk steht im Tagesindex (`zurueckgezogen_pakete[]`) und im Protokoll (`tage_zurueckgezogen[]`); Protokollstatus `zurueckgezogen`, wenn alle Tage zurückgezogen sind. [T 3.13 "Storno-Korrekturbeleg"] [Annahme: Storno-Gegenbeleg statt Flag `storniert`, Frage Q19]
+**Wirkung (ein Commit je Tag):** Jeder Bericht-Beleg des Tages erhält einen **Storno-Gegenbeleg** (ID `beleg_pbs_<sha256(uid|beleg_id|storno)[0:32]>`, `exists=false`, `storno_von: <beleg_id>`, gegengleiche Beträge, `gesperrt: true`), sofern der Zeitraum nicht festgeschrieben ist; die Tagesbewegung wird gegengebucht (`tb_<storno-beleg_id>`); die Indexeinträge der Zeilen dieses Imports werden entfernt, gleich welchen Status (`g`, `o`, `p`, `f`, `w`; Vorbedingung `updateTime`); Pakete **bleiben unverändert**, der Vermerk steht im Tagesindex (`zurueckgezogen_pakete[]`) und im Protokoll (`tage_zurueckgezogen[]`); Protokollstatus `zurueckgezogen`, wenn alle Tage zurückgezogen sind. [T 3.13 "Storno-Korrekturbeleg"] [Annahme: Storno-Gegenbeleg statt Flag `storniert`, Frage O9]
 **Antwort 200:** `{ "ok": true, "import_id": "…", "tag": "…", "ergebnis": "zurueckgezogen" | "nichts_zu_tun", "storno_belege": [ "…" ], "protokoll": { "status": "…", "tage_zurueckgezogen": n } }`.
 **Fehler:** `IMPORT_UNBEKANNT`, `NICHT_ZURUECKZIEHBAR` (festgeschrieben), `FESTGESCHRIEBEN`, `KONFLIKT`, `FEATURE_AUS`, `AGB_FASSUNG`, `PROFIL_FEHLT`.
 
@@ -614,6 +651,30 @@ Zweck: Fehlerhaften Import zurücknehmen, **je Tag ein Aufruf**. [T 3.13, Z B9]
 
 (Die Aktion `einstellungen` mit Anfrage, Antwort und Fehlern steht in Abschnitt 6.3. Beispiel: Anfrage `{ "aktion": "einstellungen", "anfrage_id": "TEST_einst_0001", "plattform": "stripe", "original_archiv": "kontolux", "hinweis_version": "2026-11-1", "erinnerung_mail": true, "erinnerung_hinweis_version": "2026-11-1" }`, Antwort `{ "ok": true, "plattform": "stripe", "gesetzt": ["original_archiv", "erinnerung_mail"], "status": { "original_archiv": "kontolux", "erinnerung_mail": true } }`.)
 
+### 7.8 Plan-Schnittstelle (`planBilden`, B6)
+
+`W:regel/plattformbericht-plan.js` ist eine reine Funktion (kein Netz, kein Firestore, keine Uhr); der Endpunkt liest vorher, was sie braucht, und übergibt es als `kontext`. **Ablauf je Aufruf** (`vorschau` und `buchen`):
+
+1. `deckungBenoetigt(eingabe)` liefert `verkauf[]`, `erstattung[]` (Zeilenschlüssel `z`, auch Zeilen mit Regel) und `gebuehr_refs[]` (Stripe, für `stripe_fee_<ref>`) für die gebündelten Abfragen (Abschnitt 9.1, Budget Abschnitt 11).
+2. `planBilden` mit `kontext.deckung` und `kontext.gebuehr_altbestand`.
+3. Für jeden Beleg des Plans mit `korrektur` (`art`, `cent`, `tag`, `bezug_ref`, `objekt_ref`, `plattform_ref`, `basis`) ruft der Endpunkt `originalFinden` und `korrekturBauen` auf (Abschnitt 9.2). Kommt `{ grund }` zurück, setzt er `kontext.korrektur[z] = { grund }`.
+4. Gab es mindestens einen Grund, rechnet er den Plan **ein zweites Mal**: Die Zeile wird `KORREKTUR_<GRUND>` unter "Prüfen", der Beleg entfällt. Erst dieser zweite Plan wird gebucht beziehungsweise als Vorschau gemeldet.
+
+| `kontext`-Feld | Inhalt |
+|---|---|
+| `steuerstatus` | `'regel'` \| `'ku'` am Tag |
+| `regeln` | Map `regel_id` → Regel (Abschnitt 5) |
+| `deckung` | Map `z` → `{ ergebnis, quelle, beleg_id?, paket_id?, betrag_cent? }` (Abschnitt 9.1) |
+| `gebuehr_altbestand` | Liste der `ref`, zu denen `stripe_fee_<ref>` vorhanden ist |
+| `index` | `{ zeilen: Map z16 → '<p>:<s>', pakete_anzahl }` (Tagesindex, Abschnitt 10.3) |
+| `festschreibung` | `{ festgeschrieben, zeitraum }` |
+| `korrektur` | Map `z` → `{ grund }` aus `korrekturBauen` |
+| `einstellungen` | `{ gebuehr_steuerart` (Wert aus `profil/settings`), `ku_13b_hinweis_bestaetigt_am`, `ku_13b_goldentest_gruen` (Abschnitt 7.3), `rc_eingang` (Boolean, Kern-Option des Kontos; neu in Version 3), `gebuehr_rueckgabe_moeglich` (Schalter für eine spätere Kernänderung; der Endpunkt setzt ihn in Version 3 immer `false`, Q28) `}` |
+| `paket_zaehler_start` | Abschnitt 10.2 (Standard 1) |
+| `grenzen` | optional `{ paket_bytes, paket_zeilen, unteranfragen_max }` |
+
+**Ausgabe:** Klasse je Zeile; `belege[]` (Felder nach Abschnitt 8; `bericht_sig` und `steuer` über `schreibwegV2` setzt der Endpunkt, `kern` trägt die Kern-Eingabe); `pakete[]` (ohne `sig`, den HMAC setzt der Endpunkt); `index_pakete[]` und `index_eintraege` (`z16` → `'<p>:<s>'`, `p` setzt `pakete_anzahl` fort); `tagesbewegung` (`einnahmen_cent`, `ausgaben_cent` mit Vorzeichen, `eintraege[]` je Beleg `tb_<beleg_id>`); `auszahlungen_commit[]` (nur erstmals indexierte Zeilen, ohne Auszahlungszeilen); `offene_rueckbuchungen[]`; `offene_wiedergutschriften[]`; die Teile der Vorschau (Abschnitt 7.2); Fehler `FORM`, `SUMME_ABWEICHUNG`, `BUDGET_ERSCHOEPFT`, `FESTGESCHRIEBEN`, `PLAN_INKONSISTENT`; bei einem Fehler sind Pakete, Belege, Index und Bewegung leer. Der Plan rechnet `tag` (Berliner Tag aus `zeit_utc`), `z`, die Gleichung `brutto + gebuehr = netto` (Abschnitt 2a), `profil_id` und `profil_version` sowie die Größen (2.000 Zeilen, 40 Korrekturzeilen) nach; Positivliste, Negativliste und `extra`-Grenzen prüft der Endpunkt. Die interne Probe `PLAN_INKONSISTENT` vergleicht die Belegsummen mit den Komponenten der verpackten Zeilen (Einnahme: Σ `brutto`, Gebühren, Korrekturen). [B6]
+
 ---
 
 ## 8. Bericht-Belege (Felder in `users/{uid}/dokumente`)
@@ -623,7 +684,7 @@ Zweck: Fehlerhaften Import zurücknehmen, **je Tag ein Aufruf**. [T 3.13, Z B9]
 | ID | `beleg_pb_<sha256(uid\|plattform\|konto_ref\|tag\|bericht_art\|steuerschluessel\|land\|waehrung\|sortierte Zeilenschlüssel)[0:32]>`; Zeilenschlüssel `z` aufsteigend, mit `,` verbunden. Korrekturbelege (ein `z` je Beleg) bilden die ID mit `bericht_art = 'korrektur'` und enthalten **nicht** die Antwort zu `bestritten`, damit `nachtrag` dieselbe ID erzeugt. Unabhängig von der Import-ID. Anlage mit `exists=false` | [T 3.7, Z Ä12] |
 | `quelle` | `plattformbericht_<plattform>` (Plattformquelle ohne Kernänderung), `manuell: false`, `bezahlt: true`, `bezahlt_am: tag` | [T 3.7, T 1.2 B7] |
 | `name`, `absender` | **Anzeigename der Plattform** (`Stripe` bzw. `PayPal`), nie Käuferdaten; sonst gäbe `kiBelegAbsender` Bericht-Belege roh an die KI weiter (AD N9, AN N-6) | [AS M5] |
-| `bericht_art` | `gebuehr` \| `einnahme` \| `korrektur` (`kursdifferenz` reserviert, in Version 2 nie geschrieben) | [T 3.7] [Annahme: Reservierung, Abschnitt 12 Nr. 5] |
+| `bericht_art` | `gebuehr` \| `einnahme` \| `korrektur` (`kursdifferenz` reserviert, in Version 3 nie geschrieben) | [T 3.7] [Annahme: Reservierung, Abschnitt 12 Nr. 5] |
 | `bericht` | `{ import_id, paket_ids[], zeilen_anzahl, sha256 }`; bei Korrekturbelegen zusätzlich `z`. `sha256` ist die SHA-256 über die Zeilenschlüssel des Belegs | [T 3.7] [Annahme: `z` am Korrekturbeleg] |
 | `bericht_sig` | HMAC wie Abschnitt 10.2 über `uid`, `beleg_id` und das kanonische JSON von `bericht` | [T 3.7] |
 | `gesperrt`, `gesperrt_durch` | `true`, `['plattformbericht']` | [T 3.7, T 1.2 B14] |
@@ -631,21 +692,35 @@ Zweck: Fehlerhaften Import zurücknehmen, **je Tag ein Aufruf**. [T 3.13, Z B9]
 | `rechnungsnr` | `PB-<JJJJMMTT>-<import_id[0:6]>-<lfd>` (höchstens 36 Zeichen, DATEV-Belegfeld 1) | [T 3.7] [Annahme: Form] |
 | `steuer` | über `schreibwegV2` wie Webhook-Belege; `herkunft: 'plattform'` | [T 3.7] |
 | `gebuehr_steuerart` | bei `gebuehr`: `RC_13B_EU` \| `STEUERFREI_LAUT_ANBIETER` \| `DE_UST_AUSGEWIESEN` \| `UNKLAR` | [T 3.8] |
-| `gebuehr_art` | bei `gebuehr`: `transaktion` \| `sonstige` \| `streit` \| `rueckgabe`. `rueckgabe` ist ein eigener Beleg mit **negativem** Betrag (Σ der Gebührenrückgaben des Tages und Steuerschlüssels, gleiche Steuerart, gleicher Kernweg mit negativer Position; Abschnitt 3); die Tagesbewegung mindert die Ausgabe (`ausgabe_<tag>` negatives Inkrement) | [T 3.8, J1 laut T, AS H4] |
+| `gebuehr_art` | bei `gebuehr`: `transaktion` \| `sonstige` \| `streit`. `rueckgabe` ist **reserviert und wird in Version 3 nie geschrieben** (Q28 = nein: Gebührenrückgaben stehen unter "Prüfen", Abschnitt 3) | [T 3.8, J1 laut T, AS H4; Version 3: AU Q28] |
 | `aufbewahrung_bis` | `<JJJJ des Tages + 10>-12-31` | [T 3.6 b, J2 5(d)] |
 
-**`steuerschluessel`** (Teil der ID, damit gleiche Inhalte gleiche ID ergeben; die ID eines Gebührenbelegs hängt von der bestätigten Steuerart ab, solange sie fehlt, meldet die Vorschau `beleg_id: null`): `<bericht_art>/<gebuehr_steuerart oder '-'>/<gebuehr_art oder '-'>/<satz_bp oder '-'>` (bei Rückgaben steht `rueckgabe` als `gebuehr_art`). [Annahme: Form] `land` ist bei Gebühren und Korrekturbelegen `-`.
+**`steuerschluessel`** (Teil der ID, damit gleiche Inhalte gleiche ID ergeben; die ID eines Gebührenbelegs hängt von der bestätigten Steuerart ab, solange sie fehlt, meldet die Vorschau `beleg_id: null`): `<bericht_art>/<gebuehr_steuerart oder '-'>/<gebuehr_art oder '-'>/<satz_bp oder '-'>` [Annahme: Form] `land` ist bei Gebühren und Korrekturbelegen `-`.
 
 **Abbildung Steuerart auf Kern-Eingabe** (T 3.8, T 1.2 B7):
 
 | `gebuehr_steuerart` | Kern-Eingabe | Steuerfall |
 |---|---|---|
-| `RC_13B_EU` | `steuerwahl: 'reverse_charge_eu'`, Netto = Gebühr | `E_13B_EU_DL` |
+| `RC_13B_EU` | `steuerwahl: 'reverse_charge_eu'`, Netto = Gebühr, `gegenpartei.land`, Kern-Option `rc_eingang` (unten) | `E_13B_EU_DL` |
 | `STEUERFREI_LAUT_ANBIETER` | `steuerwahl: 'ohne_ust_ausgewiesen'` | `E_INLAND_OHNE_VORSTEUER` |
 | `DE_UST_AUSGEWIESEN` | `steuerwahl: 'inland_19'` | `E_INLAND_VORSTEUER` |
 | `UNKLAR` | `steuerwahl: 'weiss_nicht'` | `UNBEKANNT` (Beleg wird gebucht, steht nicht in den Summen) |
 
-Der Kern muss die **negative** § 13b-Position einer Gebührenrückgabe abbilden können (Goldentest B3, Frage Q28); sonst bleiben die Rückgaben "Prüfen" (`GEBUEHR_RUECKGABE`). Die Abbildung des Steuerfalls `STEUERFREI_LAUT_ANBIETER` auf den Kernnamen `E_INLAND_OHNE_VORSTEUER` ist in der Wirkung richtig (Betriebsausgabe ohne Vorsteuer, kein § 13b, Kz 46/47 leer; der Name ist nur Anzeige).
+**Negative § 13b-Position (Q28 = nein).** Der Kern nimmt keine negative § 13b-Position an (`PF_BETRAG`, `negative_zahlung`, `rc_korrektur`; der Goldentest B3-10 hält das als Wächter fest). Jede in den Kern geschriebene Rückgabe machte Kz 83 und die EÜR des ganzen Zeitraums zum Zwischenwert, auch für die richtigen Gebührenbelege. Deshalb schreibt der Worker **keinen** Rückgabebeleg und keinen Korrekturbeleg zu einer Gebühr in den Kern; der Rückfall `GEBUEHR_RUECKGABE` (ganze Zeile "Prüfen", Abschnitt 3) gilt **verbindlich**. Wird später eine § 17-Berichtigung im Kern gebaut (AU 7.3 Q28-3), ist B3-10 auf die Soll-Werte der Prüfung umzustellen und der Vertrag erhält Version 4.
+
+**Kern-Eingabe der Gebühr (Q18, Voraussetzung B-1).** Der Gebührenbeleg geht über denselben Weg wie ein Webhook-Beleg in den Kern: `weg: 'kern-b'`, `richtung: 'eingang'`, `steuerwahl` laut Tabelle, `betrag: { cent, art: 'netto' }`, `rechnungsdatum` = `leistungsdatum` = Tag der Gebühr, eine Zahlung am selben Tag, `kategorie` des Workers (Nebenkosten des Geldverkehrs). Für `RC_13B_EU` gehören zwingend dazu:
+- `gegenpartei.land` = **Sitzland des Anbieters aus dem Plattformprofil**. Der Worker führt die Zuordnung `profil_id` → `anbieter_land` als Daten: `stripe_payout_itemized` → `IE`, `paypal_aktivitaet` → `LU` (AU Q18 Abschnitt 4, Proben P1 und P13; Frage O15). Ohne Land schließt der Kern den Beleg aus (`rc_land_fehlt`). Das Feld `land` des Steuerschlüssels bleibt `-` (es ist nur Teil der Beleg-ID).
+- die Kern-Optionen des Kontos mit **`rc_eingang`**, gebildet wie in der App (`optionenAusFeatures`, `A:regel/ausland-ui-logik.js:76` laut AU) und an den Kern übergeben. Ist die Option aus, wird `RC_13B_EU` **nicht gebucht** (`gebuehren_offen`, Code `RC_EINGANG_AUS`), weil der Kern den Beleg sonst ohne Summenwirkung schriebe.
+
+**Kleinunternehmer und § 13b (Q18 = ja).** Die Opus-Prüfung AU und der Goldentest B3 (Commit `668ada4`, grün) bestätigen: Für ein Kleinunternehmer-Konto rechnet der Kern eine § 13b-Gebühr (`E_13B_EU_DL`) mit Kz 46 (Netto in vollen Euro) und Kz 47 (19 %, aus der Summe des Zeitraums), **Kz 83 = Kz 47**, **Kz 67 = 0** (keine Zeile 41, keine Wirkung `rc_vorsteuer`), EÜR Kz 183 in Höhe der Zahlung (nichts in Kz 185) sowie `W_RC_KU_KEIN_VORSTEUERABZUG` und `HN_RC_KU_VORANMELDUNG`; beim Regelbesteuerten kommt Kz 67 in gleicher Höhe dazu, die Zahllast ist 0. Voraussetzungen und Pflichtinhalt des Banners (`ku_13b_hinweis_bestaetigt_am`, Abschnitt 6.1):
+- **B-1:** `gegenpartei.land` und `rc_eingang` (oben).
+- **B-2:** Hat das Steuerprofil keinen `voranmeldung_verlauf`, nimmt der Kern Quartale an und setzt Kz 83 auf Zwischenwert (`W_VORANMELDUNG_ANGENOMMEN`). Das Banner lässt den Voranmeldungszeitraum (Quartal vorbelegt) bestätigen und speichert ihn als `voranmeldung_verlauf`; ohne diese Bestätigung `KU_13B_GOLDENTEST_OFFEN` (`grund: 'zeitraum_offen'`).
+- **B-3:** `kennzahlen['67']` ist `0`, nicht leer: Die App zeigt in Zeile 41 keinen Eintrag "0,00".
+- **B-5:** Der Kern füllt in der 4a-Voranmeldung Zeile 23 (Kz 48, steuerfreie Kleinunternehmer-Umsätze) nicht. Das Banner weist darauf hin (laut ELSTER-Hilfe 2026 einzutragen; ob die Zeile in der reinen § 18 Abs. 4a-Voranmeldung Pflicht ist, ist offen, Frage O16).
+- **B-6:** Die § 13b-Steuer erscheint in der EÜR (Kz 186) erst über eine **erfasste Zahlung ans Finanzamt**; das Banner weist darauf hin (Vorschlag aus Kz 47).
+- **B-7:** Kz 47 aus der Summe des Zeitraums kann von einer DATEV-Summe je Beleg um Cent abweichen (`HN_RD_SUMME`); das ist kein Fehler.
+
+Die Abbildung des Steuerfalls `STEUERFREI_LAUT_ANBIETER` auf den Kernnamen `E_INLAND_OHNE_VORSTEUER` ist in der Wirkung richtig (Betriebsausgabe ohne Vorsteuer, kein § 13b, Kz 46/47 leer; der Name ist nur Anzeige).
 
 Vorschlag der App: Stripe `RC_13B_EU`, PayPal-Standardgebühr `STEUERFREI_LAUT_ANBIETER`, PayPal-Zusatzprodukte `UNKLAR`. Bestätigung erst durch den Nutzer; ohne Bestätigung nie buchen. [T 3.8, E-T8 in Z 1.1 Schluss] Keine Kernänderung. [Z Gemeinsame Regeln Nr. 3]
 
@@ -661,18 +736,18 @@ Eingabe je Zeile: `{ uid, plattform, art, ref, bezug_ref?, objekt_ref?, betrag_c
 
 **Verkauf** (Bezugszahlung `bezug_ref` = PaymentIntent bzw. Capture-ID):
 1. **Beleg mit `plattform_ref`:** `plattform_ref in ['<plattform>:<bezug_ref>', …]` (Form `stripe:<pi_…>`, `paypal:<capture>`, höchstens 80 Zeichen nach dem Doppelpunkt, nicht signiert), `typ = rechnung_ausgehend`, nicht gelöscht, nicht storniert. Genau ein Treffer mit gleichem Betrag in der Bruttowährung: `gedeckt`. Genau ein Treffer mit anderem Betrag: `betrag_weicht_ab`. Mehr als ein Treffer: `moeglicherweise_gedeckt`. [W-API 2.1, `W:regel/erstattung-korrektur.js:141-169` Muster]
-2. **Tagesindex einer Paketzeile mit `herkunft: 'webhook'`:** Der Worker berechnet den Zeilenschlüssel wie in Abschnitt 2 und sucht ihn im Tagesindex (Abschnitt 10.3). Eintrag gefunden, dessen Paket `herkunft: 'webhook'` trägt: `gedeckt`. (Version 2 schreibt nur `herkunft: 'bericht'`; der Weg ist für F2 vorbereitet.) [Z Ä12]
-3. **Altbestand ohne `plattform_ref`** (Stripe): Belege des Tages (Gleichheit `bezahlt_am == tag`, höchstens 10 Seiten) mit `buchungstext`, der `pi_…` der Zeile enthält, oder mit gleichem Betrag: `moeglicherweise_gedeckt`. PayPal-Altbestand: nur Betrag und Tag, ebenfalls `moeglicherweise_gedeckt`. Nie über E-Mail abgleichen. [T 3.13 "Webhook-Belege lesen", T 3.19 Altbestand, Frage Q3]
+2. **Tagesindex einer Paketzeile mit `herkunft: 'webhook'`:** Der Worker berechnet den Zeilenschlüssel wie in Abschnitt 2 und sucht ihn im Tagesindex (Abschnitt 10.3). Eintrag gefunden, dessen Paket `herkunft: 'webhook'` trägt: `gedeckt`. (Version 3 schreibt nur `herkunft: 'bericht'`; der Weg ist für F2 vorbereitet.) [Z Ä12]
+3. **Altbestand ohne `plattform_ref`** (Stripe): Belege des Tages (Gleichheit `bezahlt_am == tag`, höchstens 10 Seiten) mit `buchungstext`, der `pi_…` der Zeile enthält, oder mit gleichem Betrag: `moeglicherweise_gedeckt`. PayPal-Altbestand: nur Betrag und Tag, ebenfalls `moeglicherweise_gedeckt`. Nie über E-Mail abgleichen. [T 3.13 "Webhook-Belege lesen", T 3.19 Altbestand, Frage O1]
 
 **Erstattung und Rückbuchung (H2).** Die Webhook-Erstattung ist ein **Korrekturbeleg** (`refund.created` → `typ = rechnung_eingehend`, `erstattung: true`, `plattform_ref = <plattform>:<re_…>` bzw. Streit-ID, `W:worker.js:9311`, W-API 2.2); die Deckung sucht daher **diese** Belege über `objekt_ref`, nicht das Original:
 - **Weg E1:** `plattform_ref in ['<plattform>:<objekt_ref>', …]` mit `typ = rechnung_eingehend` **und** `erstattung == true` (auch `erstattung_status: 'ohne_bezug'`), nicht gelöscht, nicht storniert. Genau ein Treffer mit gleichem Betrag (|brutto|): `gedeckt`. Ein Treffer mit anderem Betrag: `betrag_weicht_ab`. Mehrere: `moeglicherweise_gedeckt`.
 - **Weg E1b:** Korrekturbelege mit `ursprung_id` = Beleg-ID des Originals (aus Weg 1 über `bezug_ref`) und gleichem Betrag am selben Tag (`ursprung_id in […]`, höchstens 30 Werte): `moeglicherweise_gedeckt`.
 - Erst wenn E1 und E1b nichts finden: `nicht_gedeckt` (die Zeile ist `offen`).
-- **Fehlt `objekt_ref`:** Stripe `source_id` ist für Erstattungen und Streitfälle **Pflichtspalte** im Profil (B7). Fehlt sie, gilt `moeglicherweise_gedeckt` mit `pruefen: 'OBJEKT_REF_FEHLT'`; die Zeile wird nie als `offen` gebucht. PayPal: `objekt_ref` ist der Transaktionscode der Zeile selbst; Deckung bis zur Antwort auf Q3 nur `moeglicherweise_gedeckt`.
+- **Fehlt `objekt_ref`:** Stripe `source_id` ist für Erstattungen und Streitfälle **Pflichtspalte** im Profil (B7). Fehlt sie, gilt `moeglicherweise_gedeckt` mit `pruefen: 'OBJEKT_REF_FEHLT'`; die Zeile wird nie als `offen` gebucht. PayPal: `objekt_ref` ist der Transaktionscode der Zeile selbst; Deckung bis zur Antwort auf O1 nur `moeglicherweise_gedeckt`.
 
 **Weg G (Gebühren, Stripe, M7).** Je Aufruf ein `batchGet` auf `dokumente/stripe_fee_<ref>` (`ref` = `balance_transaction_id` der Zeile; höchstens 50 Dokumente je Anfrage [Annahme]). Der Worker hatte früher einen Weg `POST /stripe-gebuehren` (`W:worker.js:4768-4790`, Route heute 410), der Gebührenbelege `stripe_fee_<txn>` mit `quelle: 'stripe_gebuehr'` anlegte. Bei Treffer ist der Gebührenteil der Zeile `gedeckt` und wird nicht noch einmal gebucht. Dazu zeigt der Steuerart-Dialog (B15) den Hinweis: "Hast du Stripe-Gebühren für diesen Zeitraum schon gebucht?", weil von Hand gebuchte Gebührenrechnungen der Worker nicht erkennt. PayPal-Gebühren: kein Altbestand-Weg.
 
-Ausgabe: `{ ergebnis: 'gedeckt' | 'moeglicherweise_gedeckt' | 'betrag_weicht_ab' | 'nicht_gedeckt', quelle: 'beleg' | 'korrekturbeleg' | 'tagesindex' | 'altbestand' | 'gebuehr_altbestand' | null, beleg_id?, paket_id?, betrag_cent? }`. `gedeckt` über alle Wege wird gleich behandelt. `moeglicherweise_gedeckt` und `betrag_weicht_ab` werden **nie** als "fehlt im Webhook" oder als Korrekturbeleg gebucht; sie erscheinen in der Vorschau und stehen unter "Prüfen". [Z Ä12, Z B1 Punkt "Deckungsschnittstelle"]
+Ausgabe: `{ ergebnis: 'gedeckt' | 'moeglicherweise_gedeckt' | 'betrag_weicht_ab' | 'nicht_gedeckt', quelle: 'beleg' | 'korrekturbeleg' | 'tagesindex' | 'altbestand' | 'gebuehr_altbestand' | null, beleg_id?, paket_id?, betrag_cent? }`. `gedeckt` über alle Wege wird gleich behandelt. `moeglicherweise_gedeckt` und `betrag_weicht_ab` werden **nie** als "fehlt im Webhook" oder als Korrekturbeleg gebucht; sie erscheinen in der Vorschau und stehen unter "Prüfen" (`pruefen: 'MOEGLICHERWEISE_GEDECKT'` bzw. `'BETRAG_WEICHT_AB'`; fehlt das Deckungsergebnis zu einer Zeile ganz, vorsichtig `'DECKUNG_FEHLT'`). [Z Ä12, Z B1 Punkt "Deckungsschnittstelle"]
 
 ### 9.2 Korrekturbeleg-Schnittstelle (Erstattung, Rückbuchung)
 
@@ -682,12 +757,12 @@ Gemeinsamer Erzeuger ist `korrekturBauen` mit `originalFinden` aus `W:regel/erst
 
 **Eingaben an `korrekturBauen({ fs, uid, profil, docId, tag, cent, art, bezugRef, orig, erst, felder, zeit, basis, optionen, fremdErst })`** (`:244`):
 - `docId` = Beleg-ID nach Abschnitt 8, `tag` = Tag der Rückzahlung, `cent` = `|brutto_cent|` der Zeile (positiv; ein Gebührenanteil geht in die Gebühren, Abschnitt 3), `art` = `'erstattung'` | `'rueckbuchung'`, `orig` = `{ id, daten }`, `erst` = Altfelder der Erstattung (`betrag`, `quelle: 'plattformbericht_<plattform>'`, `createdAt`, `buchungstext`, `name` und `absender` **beide** = Plattformname, Abschnitt 8), `felder` = REST-kodierte Felder des Korrekturbelegs, `basis = { erstattung: true, korrektur_art, plattform_ref (der Erstattung, falls bekannt), datum: tag }`, `optionen` = Kern-Optionen des Kontos (`kontoKern`, `:226`; mit `plattform_erstattung` gelten K9 Restbetrag und K10 Kleinunternehmer), `fremdErst = null` in Version 1.
-- Ergebnis `{ grund }` oder `{ zusatz, steuer, overrides, entfernen }`. Bei `{ grund }` bleibt die Zeile unter "Prüfen" mit `pruefen: 'KORREKTUR_<GRUND in Großbuchstaben>'`.
+- Ergebnis `{ grund }` oder `{ zusatz, steuer, overrides, entfernen }`. Bei `{ grund }` bleibt die Zeile unter "Prüfen" mit `pruefen: 'KORREKTUR_<GRUND in Großbuchstaben>'`; der Endpunkt rechnet danach den Plan ein zweites Mal (Abschnitt 7.8).
 - Gründe (`erstattung_grund`): `daten_unvollstaendig`, `fremdwaehrung`, `kein_bezug`, `profil_fehlt`, `status_nicht_regel`, `nicht_gefunden`, `mehrdeutig`, `original_nicht_bezahlt`, `original_nach_erstattung`, `original_satz_unklar`, `ueber_ursprungsentgelt`, `kern_summe`, `zeitraum_festgeschrieben`, `kern_lehnt_ab`, `drift`, `lesefehler` (`W:regel/erstattung-korrektur.js:39-40`) und **`kurs_offen`** (von `korrekturBauen` zurückgegeben, `:255`, fehlt aber in der exportierten Liste `ERSTATTUNG_GRUENDE`; in B9 ergänzen, Q23). [W-API 2.2, W-2b2 Abschnitt 3 W4]
 
 **Felder am Korrekturbeleg:** `typ: 'rechnung_eingehend'`, `erstattung: true`, `korrektur_art`, `ursprung_id` (Beleg-ID des Originals), `plattform_ref` (der Erstattung), `datum` = Tag der Rückzahlung, `erstattung_status: 'zugeordnet'`, `schema_version: 2`, `steuer` (Korrekturbeleg des Kerns, `rueckzahlung { datum, betrag_cent }`), bei Rückbuchung `steuer.kennzeichen ∋ 'rueckbuchung'`, plus die Bericht-Felder aus Abschnitt 8. [W-API 2.2]
 
-**Werte `korrektur_art`:** `'erstattung'` | `'rueckbuchung'`. Mehr kennt der Worker nicht (`ERSTATTUNG_ARTEN`, `:35`). `'wiedergutschrift'` aus Z B1 und `erstattung_voll`/`erstattung_teil` aus J3 10(d) gehören **nicht** in Version 2 (Abschnitt 12 Nr. 1 und 3); `gebuehr_erstattet` ist kein `korrektur_art`, sondern ein Gebührenrückgabebeleg `gebuehr_art: 'rueckgabe'` (Abschnitt 3 und 8).
+**Werte `korrektur_art`:** `'erstattung'` | `'rueckbuchung'`. Mehr kennt der Worker nicht (`ERSTATTUNG_ARTEN`, `:35`). `'wiedergutschrift'` aus Z B1 und `erstattung_voll`/`erstattung_teil` aus J3 10(d) gehören **nicht** in Version 3 (Abschnitt 12 Nr. 1 und 3); `gebuehr_erstattet` ist kein `korrektur_art`, sondern eine Gebührenrückgabe, die in Version 3 unter "Prüfen" steht (`GEBUEHR_RUECKGABE`, Abschnitt 3).
 
 **`rueckbuchung.bestritten`:** `true` \| `false` \| `null`, am Beleg als `rueckbuchung: { bestritten }` **gespeichert** (für einen späteren Kennzahl-50-Ausbau). Die Antwort ändert heute **keine Kennzahl** und keine Zeile 51; der Kern setzt nur Kennzeichen `rueckbuchung` und Hinweis `W_RUECKBUCHUNG`. Der Buchungstext trägt zusätzlich den Hinweis aus `HINWEIS_RUECKBUCHUNG` (`:163`), solange `bestritten` nicht beantwortet ist. [Y V1, X1 Nr. 1 laut Z Ä11, X2 Nr. 15] Frage an den Nutzer ohne Vorauswahl: "Ja, er bestreitet sie" / "Nein" / "Weiß ich noch nicht". Bei "Weiß ich noch nicht" bleibt dieser Beleg unter "Prüfen" (Index `s: 'offen'`), der übrige Tag wird gebucht; später `nachtrag`. [Z Ä11]
 
@@ -705,17 +780,18 @@ Alle Sammlungen unter `users/{uid}/`. Der Eigentümer liest, nur der Worker schr
 
 `import_id` = erste 32 Zeichen (hex klein) von `sha256(uid|datei_sha256|profil_id|profil_version)`. [T 3.6 (a)] [Annahme: Version im Hash, damit dieselbe Datei mit neuem Profil ein eigenes Protokoll bekommt]
 
-Felder (T 3.6 (a), Z B1): `plattform`, `konto_ref`, `profil_id`, `profil_version`, `vertrag_version` (= 2), `datei_sha256`, `dateigroesse`, `zeilen_anzahl` (je Klasse), `zeitraum { von, bis }`, `summen` (je Klasse und Währung), `abweichungen` (Codes), `bestaetigungen` (Gebühren-Steuerart, Einnahme fehlt, Rückbuchung bestritten, Regeln mit Zeitpunkt), `regeln_angewandt[]` (`{ regel_id, ziel, anzahl, summe_netto_cent }`), `zeitzone_datei`, `original_archiv` (`kontolux` \| `selbst`), `original_sha256`, `archiv_sha256`, `archiv_pfad` (`users/{uid}/plattformberichte/{import_id}.zip`), `original_archiv_bestaetigt_am` (bei `selbst`), `status` (`teilweise` \| `gebucht` \| `zurueckgezogen`), `tage_erwartet[]`, `tage_gebucht[]`, `tage_ausgenommen[]`, `tage_zurueckgezogen[]`, `nachtraege[]` (`{ z, am, bestritten }`), `paket_ids[]`, `beleg_ids[]`, `extra_nachgefiltert`, `app_version`, `kern_version`, `erstellt_am`, `aktualisiert_am`.
+Felder (T 3.6 (a), Z B1): `plattform`, `konto_ref`, `profil_id`, `profil_version`, `vertrag_version` (= 3), `datei_sha256`, `dateigroesse`, `zeilen_anzahl` (je Klasse), `zeitraum { von, bis }`, `summen` (je Klasse und Währung), `abweichungen` (Codes), `bestaetigungen` (Gebühren-Steuerart, Einnahme fehlt, Rückbuchung bestritten, Regeln mit Zeitpunkt), `regeln_angewandt[]` (`{ regel_id, ziel, anzahl, summe_netto_cent }`), `zeitzone_datei`, `original_archiv` (`kontolux` \| `selbst`), `original_sha256`, `archiv_sha256`, `archiv_pfad` (`users/{uid}/plattformberichte/{import_id}.zip`), `original_archiv_bestaetigt_am` (bei `selbst`), `status` (`teilweise` \| `gebucht` \| `zurueckgezogen`), `tage_erwartet[]`, `tage_gebucht[]`, `tage_ausgenommen[]`, `tage_zurueckgezogen[]`, `nachtraege[]` (`{ z, am, bestritten }`), `paket_ids[]`, `beleg_ids[]`, `extra_nachgefiltert`, `app_version`, `kern_version`, `erstellt_am`, `aktualisiert_am`.
 
 Das Protokoll wird mit dem ersten Tages-Commit angelegt (`exists=false`) und mit jedem weiteren per `updateTime` fortgeschrieben; der Status `vorschau` aus T entfällt, weil `vorschau` nichts schreibt (Abschnitt 12 Nr. 6). `status` wird `gebucht`, wenn `tage_erwartet ⊆ tage_gebucht ∪ tage_ausgenommen` und keine Rückbuchung `offen` (`s: 'o'`) ist, sonst `teilweise`. Zeilen mit Status `p`, `f` oder `w` im Index ("Prüfen") verhindern `gebucht` nicht, stehen aber in der Vorschau und im Prüfer-CSV. Daneben je Import ein `audit_log`-Eintrag mit `fingerabdruck` für den vorhandenen Dublettenweg und ein Eintrag in der Audit-Kette (`W:regel/audit.js`), ohne Beträge. [T 3.6 (a), Z Gemeinsame Regeln Nr. 5]
 
 ### 10.2 Tagespaket `plattformpakete/{paket_id}` (unveränderbar, Anlage `exists=false`)
 
-- `paket_id = pp_<plattform>_<JJJJMMTT>_<quelle12>_<aufruf_teil>_<paket_nr>`; `quelle12` = die ersten 12 Zeichen von `import_id` (bei `herkunft: 'bericht'`) bzw. der Webhook-Lauf-Kennung (`quelle_ref`, bei `herkunft: 'webhook'`); `aufruf_teil` = `teil` des Aufrufs; `paket_nr` ab 1. Zeichen `[a-z0-9_]`. [T 3.6 (b)] [Annahme: zwei Zählfelder statt einem `<teil>`]
-- Felder: `plattform`, `konto_ref`, `tag`, `monat`, `import_id`, `herkunft` (`'bericht'` \| `'webhook'`), `quelle_ref` (Import-ID oder später Webhook-Lauf), `teil`, `zeilen` (**ein** Textfeld, kanonisches JSONL), `zeilen_anzahl`, `sha256`, `summen` (je Art und Währung), `beleg_ids[]`, `aufbewahrung_bis`, `sig`. [T 3.6 (b), Z B1]
+- `paket_id = pp_<plattform>_<JJJJMMTT>_<quelle12>_<aufruf_teil>_<paket_nr>`; `quelle12` = die ersten 12 Zeichen von `import_id` (bei `herkunft: 'bericht'`) bzw. der Webhook-Lauf-Kennung (`quelle_ref`, bei `herkunft: 'webhook'`); `aufruf_teil` = `teil` des Aufrufs; `paket_nr` ab `paket_zaehler_start` (beim ersten Planen 1). Zeichen `[a-z0-9_]`. [T 3.6 (b)] [Annahme: zwei Zählfelder statt einem `<teil>`]
+- Felder: `plattform`, `konto_ref`, `tag`, `monat`, `import_id`, `herkunft` (`'bericht'` \| `'webhook'`), `quelle_ref` (Import-ID oder später Webhook-Lauf), `teil`, `zeilen` (**ein** Textfeld, kanonisches JSONL), `zeilen_anzahl`, `sha256`, `summen` (je Art und Währung), `beleg_ids[]` (nur die **eigenen** Bericht-Belege des Pakets, nicht die deckenden Belege gedeckter Zeilen), `aufbewahrung_bis`, `sig`. [T 3.6 (b), Z B1]
 - **Kanonisches JSONL:** Je Zeile ein JSON-Objekt (normalisierte Zeile plus die Worker-Felder aus Abschnitt 2), Schlüssel rekursiv aufsteigend sortiert (inklusive `extra`), ohne Leerraum, UTF-8, Standard-JSON-Maskierung, Zeilen aufsteigend nach `z` (bytegenau), jede Zeile mit `\n` beendet. `sha256` = SHA-256 (hex klein) über die UTF-8-Bytes des Feldes `zeilen`. [T 3.6 (b)] [Annahme: Einzelheiten der Kanonisierung]
 - **Teilung nach Bytes:** Ein Paket enthält höchstens **700.000 Bytes** im Feld `zeilen` (UTF-8); die Zeilenzahl (höchstens 2.000 je Paket) ist nur die zweite Grenze. Grund: `extra` vergrößert die Zeilen, das Firestore-Dokument darf 1 MiB nicht überschreiten. [Z B1, T 3.6 (b); 700.000 statt 700 KB: Annahme] Auch das ist unabhängig vom Paid-Plan.
 - **`sig`:** `{ v, alg: 'HS256', mac }`, `mac = base64url(HMAC-SHA256(Schlüssel v, 'kontolux.plattformbericht.v' + v + '\n' + uid + '\n' + paket_id + '\n' + sha256))` nach dem Muster `W:regel/plattform-signatur.js`. Fehlt der Schlüssel: `SCHLUESSEL_FEHLT`, es wird nichts geschrieben. [T 3.6 (b); Frage Q9]
+- **Erneute Planung derselben `import_id`** (neue Regel, Zeilen mit `p`, `f`, `w`): `paket_id` enthält nur `aufruf_teil` und `paket_nr`; ein zweites Paket mit derselben Nummer kollidierte mit `exists=false`. Der Worker übergibt dem Plan deshalb `paket_zaehler_start` = 1 + Zahl der Einträge in `pakete[]` (über alle Fortsetzungsdokumente des Tages) mit gleicher `quelle_ref`; die `paket_nr` läuft ab diesem Wert. [Annahme, B6 Nr. 6]
 - Ein Vermerk "zurückgezogen" steht **nicht** am Paket (es bleibt unveränderbar), sondern im Tagesindex und im Protokoll (Abschnitt 7.7).
 
 ### 10.3 Tagesindex `plattformtage/{plattform}_{konto_ref}_{tag}`
@@ -729,7 +805,7 @@ Das Protokoll wird mit dem ersten Tages-Commit angelegt (`exists=false`) und mit
   - `f` **prüfen, Gebührenteil gebucht**: Verkaufs-/Erstattungsteil unter "Prüfen" (`FREMDWAEHRUNG` bei EUR-Zeile mit `fremd`), der Gebührenteil ist gebucht und wird bei erneuter Planung **nicht** noch einmal gebucht; erneut planbar.
   - `w` **Wiedergutschrift offen** (`WIEDERGUTSCHRIFT`): wie `p`, blockiert zusätzlich `monat_vollstaendig` (Abschnitt 7.6).
   Zeilen mit `p`, `f` oder `w` werden bei einem neuen Aufruf (zum Beispiel nach einer neuen Regel) **erneut geplant**; das neue Paket ersetzt per `p` den Verweis, der alte Paketeintrag gilt als **überholt** (Prüfer-CSV, Spalte `ueberholt_durch`, Abschnitt 15). Zeilen mit `g` und `o` werden nie neu geplant. Zeilen, die nie geschrieben wurden (fehlende Bestätigung, Abschnitt 7.3 Wirkung Nr. 1), stehen nicht im Index. [AS L1, M1, M10]
-- **Fortsetzung:** ab **8.000** Einträgen am Tag Dokument `…_2`, `…_3` (T nennt 20.000; 8.000 bleibt konservativ, Messung im Gate, Frage Q20). [T 3.6 (c)] [Annahme]
+- **Fortsetzung:** ab **8.000** Einträgen am Tag Dokument `…_2`, `…_3` (T nennt 20.000; 8.000 bleibt konservativ, Messung im Gate, Frage O10). [T 3.6 (c)] [Annahme]
 - Zweck: Idempotenz auf Zeilenebene (Eintrag mit `g` oder `o` vorhanden = Zeile erledigt bzw. wartet nur noch auf die Antwort, **gleich welcher Herkunft**; Einträge `p`, `f`, `w` werden erneut geplant), Index "Transaktions-ID → Paket" (J2 6(d)) und die Deckung über `herkunft: 'webhook'`.
 
 ### 10.4 Auszahlung `plattformauszahlungen/{plattform}_{sha256(ref)[0:24]}`
@@ -744,7 +820,7 @@ Felder: `plattform`, `konto_ref`, `ref`, `datum`, `betrag_cent`, `waehrung`, `su
 
 Die sechs Sammlungen (`plattformimporte`, `plattformpakete`, `plattformtage`, `plattformauszahlungen`, `plattformbank`, `plattformbericht_status`) kommen in `ARCHIV_SAMMLUNGEN` (`W:worker.js:6549`), in die Kontolöschung und in den Datenexport (`KX_EXPORT_SAMMLUNGEN`, `A:index.html`, laut T B15); der Ordner `plattformberichte` in `PRUEFER_DATEI_ORDNER` (`W:worker.js:4396`). [T 1.2 B15, Z B9, Ä16]
 
-**Löschung einzelner Importe (M8).** Die Zusage "frühere Löschung auf Wunsch" (AD, AGB 2d/DS 10a) wird als **Handprozess** erfüllt, ohne neuen Endpunkt in Version 2: Pakete sind unveränderbar und Storage verbietet das Löschen, daher löscht der Betreiber auf Weisung des Kunden einzelne Importe (Protokoll, Pakete, Indexeinträge, ZIP) nur über den Admin-/Worker-Weg, mit Audit-Eintrag (Import-ID, Weisung, Datum; keine Beträge). Bereits gebuchte Belege bleiben, solange sie gebucht sind (Aufbewahrungspflicht); vorher ist der Import zurückzuziehen (Abschnitt 7.7). Im Prüfer-CSV erscheinen gelöschte Importe nicht mehr.
+**Löschung einzelner Importe (M8).** Die Zusage "frühere Löschung auf Wunsch" (AD, AGB 2d/DS 10a) wird als **Handprozess** erfüllt, ohne neuen Endpunkt in Version 3: Pakete sind unveränderbar und Storage verbietet das Löschen, daher löscht der Betreiber auf Weisung des Kunden einzelne Importe (Protokoll, Pakete, Indexeinträge, ZIP) nur über den Admin-/Worker-Weg, mit Audit-Eintrag (Import-ID, Weisung, Datum; keine Beträge). Bereits gebuchte Belege bleiben, solange sie gebucht sind (Aufbewahrungspflicht); vorher ist der Import zurückzuziehen (Abschnitt 7.7). Im Prüfer-CSV erscheinen gelöschte Importe nicht mehr.
 
 ---
 
@@ -773,7 +849,7 @@ Die sechs Sammlungen (`plattformimporte`, `plattformpakete`, `plattformtage`, `p
 | `tage_erwartet` | höchstens 400 | technisch [Annahme] |
 | Antwort `vorschau` | höchstens 100 KB, `beispiele` höchstens 20 je Code | technisch [Annahme] |
 | Archiv-ZIP | kleiner als 10.485.760 Bytes | technisch (`storage.rules`, nicht Vertrag) |
-| Index je Tagesdokument | höchstens 8.000 Einträge (ein Textwert je Eintrag, Abschnitt 10.3) | technisch (Firestore) [Annahme, Q20] |
+| Index je Tagesdokument | höchstens 8.000 Einträge (ein Textwert je Eintrag, Abschnitt 10.3) | technisch (Firestore) [Annahme, Frage O10] |
 | Altbestand-Suche (Deckung Weg 3) | höchstens 10 Seiten | technisch (Budget) [Annahme] |
 | Regeln je Plattform | höchstens 300 | technisch (Dokumentgröße) |
 
@@ -785,19 +861,21 @@ Die sechs Sammlungen (`plattformimporte`, `plattformpakete`, `plattformtage`, `p
 
 **Zähler (M9, entschieden zu Q8).** Der Belegzähler `users/{uid}/webhook_processed/zaehler_belege_{JJJJ-MM}` und ein Zeilenzähler im selben Dokument werden **nur gemessen** (Abschnitt 7.3 Nr. 6). Der Bericht-Import prüft sie **nie** und sperrt auf keiner Stufe (**kein** `429 GRENZE_ERREICHT`, keine Grenze je Konto und Tag). Begründung: Jede Obergrenze je Konto, Monat oder Tag wäre eine Kundengrenze und widerspräche "unbegrenzt"; die Größe eines einzelnen Aufrufs ist ohnehin technisch begrenzt, die Schreibrate je Dokument durch die 1 s Abstand. Missbrauchsschutz geschieht **ohne Kundengrenze**: Der Admin-Bericht (nicht Teil dieses Vertrags) weist auffälliges Volumen aus; ein Eingriff geschieht nur im Einzelfall nach AGB, von Hand, nicht durch eine automatische Sperre.
 
+**Q27 beantwortet (Prüfung am Worker-Stand `3097c17` und im App-Zweig).** `zaehler_belege_*` ist im Worker an genau zwei Stellen in Gebrauch: Schreiben über `zaehleBeleg` (`W:worker.js:8210`, `incrementWebhookBelegCount`, ohne Sperre, Fehler werden verschluckt) und Lesen über `leseBelegZaehler` (`W:worker.js:8378`) nur für das Feld `belegzaehler` der Integrationsstatus-Antwort (Anzeige; ein Lesefehler ergibt `null`). Nirgends wird `anzahl` mit einer Grenze verglichen: In `W:regel/` steht der Zähler nur in `integr-fundament.js` (Definition, Schreiben, Lesen), die Suche nach `GRENZE_ERREICHT` und Monatslimits fand nichts, `W:worker.js:7798` hält fest, dass das Upload-Kontingent nicht mehr existiert; die App verwendet weder `zaehler_belege` noch `belegzaehler` (nur Dokumente erwähnen sie). `leseBelegZaehler` liest nur `anzahl`; das zusätzliche Feld `zeilen` stört nicht. Folge: Bericht-Belege erhöhen `anzahl` und erscheinen in der Anzeige "Belege in diesem Monat" der Integrationen; das ist reine Anzeige und wird hingenommen.
+
 ---
 
 ## 12. Abweichungen und Abgleich mit Y, T, X2, Z, W-API (Frage Q1, beantwortet)
 
-Dieser Abschnitt führt **16** Abweichungen (Nr. 1 bis 16), durchgehend nummeriert. Verweise im Vertrag ("Abschnitt 12 Nr. N") beziehen sich auf diese Nummern.
+Dieser Abschnitt führt **28** Abweichungen (Nr. 1 bis 28), durchgehend nummeriert; Nr. 17 bis 28 sind neu in Version 3. Verweise im Vertrag ("Abschnitt 12 Nr. N") beziehen sich auf diese Nummern.
 
 | Nr. | Gegenstand | Befund | Entscheidung dieses Vertrags |
 |---|---|---|---|
 | 1 | **Feldnamen** `korrektur_art`, `ursprung_id`, `erstattung`, `plattform_ref`, `datum` | Stimmen mit W-API 2.2 und Y überein (Y V1 und Abschnitt 2.3 führen `korrektur_art 'rueckbuchung'`, `ursprung_id`, `rueckzahlung { datum, betrag_cent, abfluss_cent }`; im Worker `W:regel/erstattung-korrektur.js:364`, `:429`). Abweichend: J3 10(d) und T 3.9 nennen `erstattung_voll`, `erstattung_teil`, `wiedergutschrift`, `gebuehr_erstattet` | Nur `'erstattung'` und `'rueckbuchung'` (Abschnitt 9.2). Z Ä14/B9 verlangt `'wiedergutschrift'`; der Worker kennt den Wert nicht (`ERSTATTUNG_ARTEN`) |
 | 2 | **Z Ä14, Zeilenangaben** | Z nennt `:140-152`, `:185-242`; im Stand `a12bc18` stehen `originalFinden :141`, `korrekturBauen :244`. `korrekturBauen` hat neue Eingaben `optionen`, `fremdErst` und den Grund `kurs_offen` (Y W4) | Fundstellen in Abschnitt 9.2 neu. Z Ä14 gilt sonst unverändert (gemeinsamer Erzeuger) |
-| 3 | **Wiedergutschrift** (`rueckbuchung_zurueck`) | T 3.4, T 3.9 und Z Ä11: Korrekturbeleg `wiedergutschrift`. Y (Abschnitt 3.1 Schluss: "Jun neue Einnahme +100,00 / +19,00") und W-API: eine **neue Einnahme**, kein Korrekturbeleg; der Worker hat keinen Weg dafür | Version 2: Zeile bleibt "Prüfen" (`WIEDERGUTSCHRIFT`), keine Buchung. Frage Q21 |
-| 4 | **Kleinunternehmer-Erstattung** | Z Ä14: "bleiben bis 2b-II unter Prüfen" (`status_nicht_regel`). Y K10 und W4 (Stand `a12bc18`) lassen sie mit der Kern-Option `plattform_erstattung` zu (`A_KU`) | Überholt: Vertrag folgt dem Ergebnis von `korrekturBauen` (Abschnitt 9.2). Der Goldentest B3 und die KU-Sperre für § 13b-Gebühren bleiben unverändert |
-| 5 | **Fremdwährung und Kursdifferenz** | T 3.10 "Nach 2b": die App bucht einen Kursdifferenz-Sammelbeleg je Tag. Y K6: der **Kern** rechnet die Kursdifferenz an der Einnahme aus `fremd.plattform` (Euro-Gutschrift, Gebühr); ein zweiter Beleg würde doppelt zählen. W-2b2 Abschnitt 7: Erstattungen ohne Abfluss-Angabe rechnen mit dem Ursprungsanteil "bis Stufe 3 sie bucht" | Version 2: Zeilen mit Fremdwährungssaldo (`waehrung != 'EUR'`) und Umrechnungszeilen bleiben vollständig "Prüfen" (`FREMDWAEHRUNG`, `UMRECHNUNG`). `fremd` wird nur gesetzt, wenn die Kundenwährung von `waehrung` abweicht (Stripe füllt `customer_facing_*` auch bei EUR). Bei `waehrung == 'EUR'` mit `fremd` bleibt nur der Verkaufs-/Erstattungsteil "Prüfen"; der Gebührenteil wird gebucht (kein Doppelzählen, Y V3/K6). `bericht_art 'kursdifferenz'` ist reserviert und wird **nicht** geschrieben. Ob Stufe 3 später Euro-Gutschrift/Abfluss an Webhook-Belege nachträgt: Frage Q22 |
+| 3 | **Wiedergutschrift** (`rueckbuchung_zurueck`) | T 3.4, T 3.9 und Z Ä11: Korrekturbeleg `wiedergutschrift`. Y (Abschnitt 3.1 Schluss: "Jun neue Einnahme +100,00 / +19,00") und W-API: eine **neue Einnahme**, kein Korrekturbeleg; der Worker hat keinen Weg dafür | Seit Version 2: Zeile bleibt "Prüfen" (`WIEDERGUTSCHRIFT`), keine Buchung. Frage O11 |
+| 4 | **Kleinunternehmer-Erstattung** | Z Ä14: "bleiben bis 2b-II unter Prüfen" (`status_nicht_regel`). Y K10 und W4 (Stand `a12bc18`) lassen sie mit der Kern-Option `plattform_erstattung` zu (`A_KU`) | Überholt: Vertrag folgt dem Ergebnis von `korrekturBauen` (Abschnitt 9.2). Der Goldentest B3 ist seit Version 3 grün; die Voraussetzungen und die Sperre für § 13b-Gebühren stehen in Abschnitt 7.3 und 8 |
+| 5 | **Fremdwährung und Kursdifferenz** | T 3.10 "Nach 2b": die App bucht einen Kursdifferenz-Sammelbeleg je Tag. Y K6: der **Kern** rechnet die Kursdifferenz an der Einnahme aus `fremd.plattform` (Euro-Gutschrift, Gebühr); ein zweiter Beleg würde doppelt zählen. W-2b2 Abschnitt 7: Erstattungen ohne Abfluss-Angabe rechnen mit dem Ursprungsanteil "bis Stufe 3 sie bucht" | Seit Version 2: Zeilen mit Fremdwährungssaldo (`waehrung != 'EUR'`) und Umrechnungszeilen bleiben vollständig "Prüfen" (`FREMDWAEHRUNG`, `UMRECHNUNG`). `fremd` wird nur gesetzt, wenn die Kundenwährung von `waehrung` abweicht (Stripe füllt `customer_facing_*` auch bei EUR). Bei `waehrung == 'EUR'` mit `fremd` bleibt nur der Verkaufs-/Erstattungsteil "Prüfen"; der Gebührenteil wird gebucht (kein Doppelzählen, Y V3/K6). `bericht_art 'kursdifferenz'` ist reserviert und wird **nicht** geschrieben. Ob Stufe 3 später Euro-Gutschrift/Abfluss an Webhook-Belege nachträgt: Frage O12 |
 | 6 | **Wert `status` des Protokolls** | T 3.6 (a) nennt `'vorschau'`; `vorschau` schreibt nach Z nichts | `'vorschau'` entfällt (Abschnitt 10.1) |
 | 7 | **Index-Größe** | T 3.6 (c): Fortsetzung ab 20.000 Zeilen; Z B1 macht die Werte größer (`{ p, s }`) | 8.000 Einträge, je Eintrag **ein Textwert** `"<p>:<s>"` statt Map `{ p, s }` (ein Feld je Eintrag; Feldlimit je Dokument, AS M10) (Abschnitt 10.3) |
 | 8 | **`paket_id`** | T 3.6 (b): `pp_<plattform>_<tag>_<import_id[0:12]>_<teil>`; Aufruf-Teil und Paketnummer sind zwei Zähler | `…_<aufruf_teil>_<paket_nr>` (Abschnitt 10.2) |
@@ -809,55 +887,80 @@ Dieser Abschnitt führt **16** Abweichungen (Nr. 1 bis 16), durchgehend nummerie
 | 14 | **Belegzähler** | T 3.13: `reserviereZaehler`; Z Ä15: `zaehleBeleg` | Der Worker schreibt im Tages-Commit einen **Inkrement-Write** (`schreibe.erhoehen(belegZaehlerPfad(…), …, { anzahl: n, zeilen: m })`); `zaehleBeleg` (eigener Commit, `W:regel/integr-fundament.js:72-75`) bleibt unverändert. Gezählt werden Belege **und Zeilen**, nur zur Messung, nie als Grenze (Abschnitt 7.3 Nr. 6, Abschnitt 11) |
 | 15 | **Kommentarzeile in Fixtures** | T 4 Teststrategie Nr. 2 und Z B4 | nicht Gegenstand dieses Vertrags |
 | 16 | **Weitere Abweichungen von Z/T** | (a) `KU_13B_HINWEIS_FEHLT` steht in Z B1 in der Fehlerliste, ist aber kein HTTP-Fehler. (b) Z Ä3 verbietet "ignorieren" nur für Zeilen **mit** Saldowirkung. (c) T 3.13 zählt "Belege und Zeilen", Z nur Belege. (d) Das Kassenbuch nennt den Formfehler `FORMAT` (`W:regel/kasse.js`) | (a) erscheint nur als `gebuehren_offen[].code` (Abschnitt 7.1). (b) Ziel `ohne_wirkung` ist **nur** bei fehlender Saldowirkung zulässig, jedes andere "Ignorieren" bleibt verboten (Abschnitt 5). (c) Belege und Zeilen im selben Zähler, nur gemessen (Nr. 14). (d) Bewusst `FORM` (Z B1); die App behandelt `FORM` und `FORMAT` gleich |
+| 17 | **`SUMMENPROBE_ZEILE` gegen `FORM`** (B5 Nr. 2) | Version 2 ließ beides zu: Der Worker lehnt `brutto + gebuehr != netto` mit `FORM` ab, die Codeliste führt aber `SUMMENPROBE_ZEILE` als Prüfen-Code | Abschnitt 2a: Trägt die Zeile den Parser-Code, bleibt sie unter "Prüfen" und wird nie gebucht; ein nicht gekennzeichneter Bruch ist `FORM` |
+| 18 | **Gebührenrückgabe als eigener Beleg** (T 3.8, AS H4) | Version 2 sah einen Rückgabebeleg `gebuehr_art: 'rueckgabe'` mit negativer Position vor, wenn der Kern sie abbilden kann; die Opus-Prüfung AU zeigt: Der Kern nimmt keine negative § 13b-Position an (Q28 = nein) | Kein Rückgabebeleg in Version 3; ganze Zeile unter "Prüfen" (`GEBUEHR_RUECKGABE`, Abschnitt 3 und 8); `rueckgabe` reserviert; `gebuehr_rueckgabe_summe_cent` entfällt |
+| 19 | **Dauerhafte KU-Sperre bei rotem Goldentest** (Z Ä9, B3) | Z und Version 2: Sperre, solange Q18 offen ist; AU und B3: Q18 = ja | Sperre nur noch bei fehlender Bannerbestätigung oder nicht erfüllten Voraussetzungen B-1/B-2 (Abschnitt 7.3 und 8) |
+| 20 | **Kern-Eingabe der Gebühr** (T 3.8, T 1.2 B7) | "Netto = Gebühr" genügt nicht: Ohne `gegenpartei.land` oder ohne Kern-Option `rc_eingang` schließt der Kern den Beleg aus (AU B-1) | Abschnitt 8: Land aus dem Profil, Kern-Option, Code `RC_EINGANG_AUS` |
+| 21 | **`beleg_id` je Zeile** (Z Ä12) | Eine Zeile kann zwei Belege berühren (gedeckter Verkauf mit gebuchter Gebühr, B6 Nr. 5) | `beleg_id` genauer gefasst, neues Feld `gebuehr_beleg_id` (Abschnitt 2 und 15) |
+| 22 | **Codeliste `pruefen` und `gebuehren_offen`** | Version 2 nannte "Bekannte Codes" ohne die Codes des Plan-Moduls | Neue Codes (Abschnitt 2, 3, 7.1): `DECKUNG_FEHLT`, `MOEGLICHERWEISE_GEDECKT`, `BETRAG_WEICHT_AB`, `OHNE_SALDOWIRKUNG`, `AUSZAHLUNG_MIT_GEBUEHR`, `KU_13B_GOLDENTEST_OFFEN`, `RC_EINGANG_AUS`, `BESTRITTEN_OFFEN`, `PLAN_INKONSISTENT` |
+| 23 | **`summen_app` bei Dubletten** (B5 Nr. 6, B6 Nr. 7) | B6 rechnet gegen die rohen Zeilen mit Dubletten, B5 entdoppelt vor dem Senden; beides passt nur, wenn die Summen über dieselbe Menge laufen | `summen_app` über die gesendeten, entdoppelten Zeilen; der Worker entdoppelt vor der Nachrechnung (Abschnitt 2 und 7.2) |
+| 24 | **Wertfilter Telefon** (Z B1 Punkt 3) | `regex_telefon` auf alle behaltenen Texte verstümmelt ISO-Daten und Dezimalbeträge (B5 Nr. 1) | `telefon_ausnahme_ganzer_wert`, `eingabe_max_zeichen`, `negativliste_version: 3` (Abschnitt 4) |
+| 25 | **`paket_nr` bei erneuter Planung** (T 3.6 (b)) | Version 2 zählte ab 1; ein zweites Paket derselben Nummer kollidiert (B6 Nr. 6) | `paket_zaehler_start` (Abschnitt 10.2) |
+| 26 | **PayPal-Status** (Z 3.2 "Refunded laut Profil") | Z nennt keinen Wert; belegt ist nur `completed` (B5 Nr. 5) | Nur `completed` gebucht, `pending` und `voided` ausgelassen, `refunded` und der Rest `STATUS_UNBEKANNT` (Abschnitt 2a) |
+| 27 | **Zeilen ohne Zeit oder ID** (T 3.5) | Version 2 führte `ZEITZONE_UNBEKANNT` in der Codeliste, eine solche Zeile ist aber nicht sendbar (B5 Nr. 3) | `lokal_pruefen`: nie gesendet, blockiert den Tag (Abschnitt 2a) |
+| 28 | **Betrag in 1/100** (T 3.5) | Für JPY, KWD und ähnliche Währungen ist 1/100 falsch (B5 Nr. 10) | Kleinste Einheit der Währung, immer `WAEHRUNG_STELLEN` (Abschnitt 2a) |
 
 Übereinstimmungen mit Y: `plattform_ref` an Einnahmen (`stripe:<pi_…>`, `paypal:<capture>`) ohne Schalter (W-API 2.1); `ursprung_id` und `korrekturBauen` als gemeinsamer Erzeuger; die Restbetragsregel K9 und das Entfallen von `kern_summe` bei glatten Teilerstattungen (Y K9) gelten damit auch für Bericht-Erstattungen, sobald die Kern-Optionen des Kontos an `korrekturBauen` gehen; `kernNimmtKorrekturAn` prüft gegen den Kern. Y Abschnitt 8.2 (Notaus `erstattung_korrektur`): Bericht-Korrekturbelege folgen demselben Schalter, weil sie `kontoKern` nutzen (`{ an: false }` ergibt keinen Korrekturbeleg, sondern "Prüfen").
 
 ---
 
-## 13. Fragen (Stand Version 2)
+## 13. Fragen (Stand Version 3)
 
-Stand nach der Gegenlesung AS und der Entscheidung von Jona zu Q8. Status: **beantwortet** (Antwort gilt im Vertrag), **entschieden** (Jona), **offen, Blocker**, **offen, kein Blocker** (vorsichtige Variante gilt bis zur Antwort). Bei Unklarheit gilt die vorsichtige Variante (Z Gemeinsame Regeln Nr. 9).
+Stand nach B5, B6 und der Opus-Prüfung Q18/Q28. **Offene Fragen sind neu mit `O1` bis `O17` nummeriert** (Spalte "früher" nennt die alte Nummer; Verweise im Vertrag verwenden die neuen Nummern). Beantwortete Fragen stehen darunter mit ihrer alten Nummer `Q…`, weil Berichte und Abschnitte sich darauf beziehen. Status: **offen, kein Blocker** (vorsichtige Variante gilt bis zur Antwort). **In Version 3 gibt es keinen Blocker mehr** (Q18 ist beantwortet). Bei Unklarheit gilt die vorsichtige Variante (Z Gemeinsame Regeln Nr. 9).
 
-| Nr. | Frage | Status | Antwort bzw. vorsichtige Variante |
-|---|---|---|---|
-| Q1 | Stimmen Z Ä14 und B9 mit Y überein? | beantwortet | Abschnitt 12 (16 Abweichungen) |
-| Q2 | Akzeptiert `korrekturBauen` eine Erstattung mit `erst.quelle = plattformbericht_stripe` gegen ein Original mit Quelle `stripe_webhook`? | beantwortet | Ja: `istOriginalKandidat` prüft die übergebene Quelle (`W:regel/erstattung-korrektur.js:136`), `herkunft.weg` wird `plattformbericht_stripe` (`wegVon`, `:328`). `istWebhookErstattungKorrektur` wertet jeden Weg außer `migration` als Webhook-Korrektur; DATEV exportiert Bericht-Korrekturen daher auch bei ausgeschaltetem Schalter (gewollt). Testpflicht: B11 (Export) und B9 (`migrationsPlan` mit dieser Kombination) |
-| Q3 | Ist die PayPal-Transaktions-ID im Bericht gleich der Capture-ID/Refund-ID im Webhook? | offen, kein Blocker (echte Datei, B20) | Deckung nur `moeglicherweise_gedeckt` |
-| Q4 | Hat der deutsche Aktivitätsbericht `Status`, heißt die Typ-Spalte `Typ` oder `Beschreibung`? | beantwortet (englisch), deutsch offen | Englisch: `Status` und `Type` existieren [belegt, PayPal-Doku]. Deutsch [nicht belegt]: Fixture-Annahme genügt für B5, endgültig echte Datei; ohne `Status` alle Zeilen "Prüfen" (`STATUS_FEHLT`) |
-| Q5 | Zeitzone der Stripe-Dashboard-CSV bei `created` | offen, kein Blocker (echte Datei) | Frage an den Nutzer ohne Vorauswahl (`zeitzone_datei`) |
-| Q6 | `CompressionStream('deflate-raw')` in allen Browsern? | beantwortet | Seit 2023 in Chrome, Firefox und Safari verfügbar [Wissen, nicht abgerufen]; Rückfall Methode 0 (gespeichert), sonst Wahl `selbst` mit Hinweis bleibt |
-| Q7 | Prüft der Worker die archivierte ZIP selbst? | beantwortet (Empfehlung AS) | Ja: ein Storage-Metadaten-GET (1 Unteranfrage) prüft Existenz und Größe (Abschnitt 7.3) |
-| Q8 | Zählt der Archiv-Upload in `/check-upload-limit`, gibt es ein Monatslimit? | **entschieden (Jona)** | **Kein** vertragliches Monats- oder Belegelimit ("unbegrenzt"); alle Grenzen sind technisch je Aufruf; kein Volumenvorbehalt; der Archiv-Upload zählt nicht in `/check-upload-limit` und die App ruft es dafür nicht auf; Zähler nur messen (Abschnitt 11) |
-| Q9 | Gleicher HMAC-Schlüssel oder eigener? | beantwortet | Gleicher Schlüssel (`PLATTFORM_DATEN_HMAC_KEY`) mit eigenem Nachrichtenpräfix `kontolux.plattformbericht.v` (Domänentrennung); fail-closed (`SCHLUESSEL_FEHLT`) |
-| Q10 | Wo liegt `datev_plattformkonten` und liest der DATEV-Export dort? | offen, kein Blocker (B11) | `profil/settings`, Prüfung bei jedem Export |
-| Q11 | Fassungsnummer der Paid-Start-Fassung | offen, kein Blocker (Jona/B2, B12) | `AGB_MINDESTFASSUNG_BERICHT = null` (fail-closed) |
-| Q12 | Gilt das Sperrfenster 20.12. bis 12.01. auch für Index-Deploys? | offen, kein Blocker (Jona beim Go für B10) | Deploy vor dem 20.12. |
-| Q13 | Gleiches `z` mit abweichenden Beträgen | offen, kein Blocker (B5/B7, echte Datei) | alle betroffenen Zeilen "Prüfen" (`ZEILE_MEHRDEUTIG`) |
-| Q14 | Kürzung von `extra`-Werten über 200 Zeichen für die Aufbewahrungspflicht? | beantwortet | Unproblematisch: die gespeicherten Zeilen ersetzen die Originaldatei nicht, die Aufbewahrung läuft über die Pflichtwahl; kein Steuerberater nötig (AS 7.1) |
-| Q15 | Wertfilter verliert lange Ziffern-IDs in `extra` | beantwortet | Filtern ist richtig (Datenschutz vor Vollständigkeit; die Originaldatei deckt ab) |
-| Q16 | Satzwahl für "Einnahme fehlt" | offen, kein Blocker (Jona, Default reicht) | nur `UNBEKANNT`, kein Satz geraten |
-| Q17 | Monat des Belegzählers: Buchungszeitpunkt oder Tag der Belege? | beantwortet | Buchungszeitpunkt (heutige Semantik, `zaehleBeleg(fs, userId, berlinDatumAlsString().slice(0,7), …)`, `W:worker.js:8208`) |
-| Q18 | Rechnet der Kern § 13b-Gebühren beim Kleinunternehmer ohne Kz 67 (Goldentest B3)? | **offen, Blocker** (Ergebnis B3 vor dem Einschalten) | bei Befund KU-Sperre dauerhaft an |
-| Q19 | Storno als Gegenbeleg oder Flag `storniert`? | offen, kein Blocker (B9 mit Kern-Nachbau) | Storno-Gegenbeleg (`beleg_pbs_…`) |
-| Q20 | Größe des Tagesindex bei 8.000 Einträgen; Index-Ausnahme für `zeilen` | offen, kein Blocker (B10, Messung) | ein Textwert je Eintrag (Abschnitt 10.3), Fortsetzung ab 8.000, Messung im Gate |
-| Q21 | Weg für Wiedergutschriften (neue Einnahme mit Bezug, Y) | offen, kein Blocker (Jona/Y-Bauer) | "Prüfen", keine Buchung; offene Wiedergutschrift blockiert `monat_vollstaendig` |
-| Q22 | Trägt Stufe 3 Euro-Gutschrift/Abfluss an Webhook-Belege nach? | offen, kein Blocker (Jona) | nein; Fremdwährung bleibt "Prüfen" (Gebühr in EUR wird gebucht) |
-| Q23 | `kurs_offen` fehlt in `ERSTATTUNG_GRUENDE` | beantwortet | Bestätigt (`:255` gibt zurück, `:39-40` führt nicht): Grund in der Liste ergänzen (Änderung am Worker in B9) |
-| Q24 | "Mindert das Guthaben" für Regel `auszahlung` | beantwortet | PayPal `Balance Impact` existiert [belegt]: `saldo_wirkung == 'debit'` und `netto_cent < 0`; fehlt die Spalte, nur `netto_cent < 0` plus Dateiprobe; `Memo` führt zu Ziel `ohne_wirkung` (Abschnitt 5) |
-| Q25 | Paid-Plan: Grenzen und Messung | beantwortet | Belegt: 10.000 Subrequests, 30 s CPU, 128 MB, 30 Mio. CPU-ms/Monat; Aufrufgrenzen konservativ (Abschnitt 11). Zu messen bleiben nur CPU und Speicher bei 2.000 Zeilen (B20), keine Annahme mehr |
-| Q26 | Prüfer-CSV: `extra` als eine Spalte oder je Schlüssel? | beantwortet | Eine Spalte `extra_json` (maschinell auswertbar, Abschnitt 15) |
-| Q27 | Speist `zaehler_belege_*` oder der neue Zeilenzähler irgendwo eine Grenze oder Anzeige (Tarifregel), die den Bericht-Import treffen könnte? | offen, kein Blocker (B9) | Der Bericht-Import prüft den Zähler nie; B9 stellt sicher, dass kein anderer Code daraus eine Sperre für Bericht-Belege macht |
-| Q28 | Nimmt der Kern eine negative § 13b-Position (Gebührenrückgabe) an? | offen, kein Blocker (Goldentest B3) | Rückgaben bleiben "Prüfen" (`GEBUEHR_RUECKGABE`) |
+### 13.1 Offene Fragen
+
+| Nr. | früher | Frage | Status | Vorsichtige Variante |
+|---|---|---|---|---|
+| O1 | Q3 | Ist die PayPal-Transaktions-ID im Bericht gleich der Capture-ID/Refund-ID im Webhook? | offen, kein Blocker (echte Datei, B20) | Deckung nur `moeglicherweise_gedeckt` |
+| O2 | Q4 | Deutscher PayPal-Aktivitätsbericht: Köpfe (`Status`; `Typ` oder `Beschreibung`), Trennzeichen, Status- und Typwerte, Köpfe der Negativliste | offen, kein Blocker (echte Datei, B5/B20) | Englisch belegt (`Status`, `Type`). Deutsch Annahme: beide Typ-Varianten gebaut; ohne `Status` alle Zeilen `STATUS_FEHLT`; Trennzeichen unbelegt (Excel-Erkennung nur über die Zahlenschreibweise); Fixture mit den vermuteten Köpfen |
+| O3 | Q5 | Zeitzone der Stripe-Dashboard-CSV bei `created` (ohne `_utc`) | offen, kein Blocker (echte Datei) | Frage an den Nutzer ohne Vorauswahl (`zeitzone_datei`) |
+| O4 | Q10 | Wo liegt `datev_plattformkonten`, und liest der DATEV-Export dort? | offen, kein Blocker (B11) | `profil/settings`, Prüfung bei jedem Export |
+| O5 | Q11 | Fassungsnummer der Paid-Start-Fassung | offen, kein Blocker (Jona/B2, B12) | `AGB_MINDESTFASSUNG_BERICHT = null` (fail-closed) |
+| O6 | Q12 | Gilt das Sperrfenster 20.12. bis 12.01. auch für Index-Deploys? | offen, kein Blocker (Jona beim Go für B10) | Deploy vor dem 20.12. |
+| O7 | Q13 | Gleiches `z` mit abweichenden Beträgen | offen, kein Blocker (echte Datei, B7/B20) | Alle betroffenen Zeilen "Prüfen" (`ZEILE_MEHRDEUTIG`) |
+| O8 | Q16 | Satzwahl für "Einnahme fehlt" | offen, kein Blocker (Jona, Default reicht) | Nur `UNBEKANNT`, kein Satz geraten |
+| O9 | Q19 | Storno als Gegenbeleg oder Flag `storniert`? | offen, kein Blocker (B9 mit Kern-Nachbau) | Storno-Gegenbeleg (`beleg_pbs_…`) |
+| O10 | Q20 | Größe des Tagesindex bei 8.000 Einträgen; Index-Ausnahme für `zeilen` | offen, kein Blocker (B10, Messung) | Ein Textwert je Eintrag (Abschnitt 10.3), Fortsetzung ab 8.000, Messung im Gate |
+| O11 | Q21 | Weg für Wiedergutschriften (neue Einnahme mit Bezug, Y) | offen, kein Blocker (Jona/Y-Bauer) | "Prüfen", keine Buchung; offene Wiedergutschrift blockiert `monat_vollstaendig` |
+| O12 | Q22 | Trägt Stufe 3 Euro-Gutschrift/Abfluss an Webhook-Belege nach? | offen, kein Blocker (Jona) | Nein; Fremdwährung bleibt "Prüfen" (Gebühr in EUR wird gebucht) |
+| O13 | neu (B5 Nr. 7) | Vollständige Spaltenliste des PayPal-Aktivitätsberichts (86 Spalten laut Dokumentation, im Repo etwa 45) | offen, kein Blocker (B4/B20) | Bekannte und plausible Personenspalten getestet, Mustertests decken ähnliche Köpfe; Nachtrag aus der PayPal-Dokumentation |
+| O14 | neu (B5 Nr. 5, 8; Hinweise B7) | Welche Typ- und Statuswerte kennen die Berichte: Stripe `adjustment` (Streit), `transfer`, `partial_capture_reversal`; PayPal-Typwerte, Status `refunded`, Abbuchungszeile der Auszahlung, Wirkung ausgelassener Zeilen auf die Saldenkette | offen, kein Blocker (B7 mit echter Datei) | Stripe: nur `charge`, `refund`, `fee`, `payout_reversal` belegt, alles andere `ART_UNBEKANNT`; PayPal: `arten` leer (Regeln des Nutzers), `refunded` und unbekannte Status `STATUS_UNBEKANNT`, `auszahlung_ref` nicht bestimmt |
+| O15 | neu (AU B-1) | Ist das Sitzland des Rechnungsstellers je Konto immer `IE` (Stripe) und `LU` (PayPal)? Rechnungen anderer Gesellschaften (zum Beispiel Drittland) bräuchten einen anderen Steuerfall (`E_13B_DRITTLAND_DL`) | offen, kein Blocker (Jona; Hinweis im Steuerart-Dialog B15) | Land aus dem Profil; der Nutzer bestätigt die Steuerart anhand seiner Rechnung, `UNKLAR` bleibt möglich |
+| O16 | neu (AU B-5, B3-6, J1 3 (f)) | Steuerliche Fragen aus Q18: Pflicht von Zeile 23 (Kz 48) in der reinen § 18 Abs. 4a-Voranmeldung; EÜR beim Jahreswechsel (§ 11 Abs. 2 S. 2 EStG, Test B3-6); § 13b-Steuer in Kz 186 oder brutto nach § 9b EStG | offen, kein Blocker (Jona) | Banner-Hinweise wie in Abschnitt 8; EÜR nach Abfluss (§ 11 Abs. 2 S. 1 EStG); die Zahlen im Kern bleiben unverändert |
+| O17 | neu (B5 Nr. 4) | Rangfolge der Landquelle (Stripe Adresse vor Karte, PayPal Käufer-Land vor Adresse) mit J2 5(d) abgleichen | offen, kein Blocker (Jona) | Rangfolge aus Abschnitt 2a |
+
+### 13.2 Beantwortete Fragen (alte Nummern)
+
+| Nr. | Frage | Antwort |
+|---|---|---|
+| Q1 | Stimmen Z Ä14 und B9 mit Y überein? | Abschnitt 12 (28 Abweichungen) |
+| Q2 | Akzeptiert `korrekturBauen` eine Erstattung mit `erst.quelle = plattformbericht_stripe` gegen ein Original mit Quelle `stripe_webhook`? | Ja: `istOriginalKandidat` prüft die übergebene Quelle (`W:regel/erstattung-korrektur.js:136`), `herkunft.weg` wird `plattformbericht_stripe` (`wegVon`, `:328`). `istWebhookErstattungKorrektur` wertet jeden Weg außer `migration` als Webhook-Korrektur; DATEV exportiert Bericht-Korrekturen daher auch bei ausgeschaltetem Schalter (gewollt). Testpflicht: B11 (Export) und B9 (`migrationsPlan` mit dieser Kombination) |
+| Q6 | `CompressionStream('deflate-raw')` in allen Browsern? | Seit 2023 in Chrome, Firefox und Safari verfügbar [Wissen, nicht abgerufen]; Rückfall Methode 0 (gespeichert), sonst Wahl `selbst` mit Hinweis bleibt |
+| Q7 | Prüft der Worker die archivierte ZIP selbst? | Ja: ein Storage-Metadaten-GET (1 Unteranfrage) prüft Existenz und Größe (Abschnitt 7.3) |
+| Q8 | Zählt der Archiv-Upload in `/check-upload-limit`, gibt es ein Monatslimit? | **Entschieden (Jona):** Kein vertragliches Monats- oder Belegelimit ("unbegrenzt"); alle Grenzen sind technisch je Aufruf; kein Volumenvorbehalt; der Archiv-Upload zählt nicht in `/check-upload-limit`, die App ruft es dafür nicht auf; Zähler nur messen (Abschnitt 11) |
+| Q9 | Gleicher HMAC-Schlüssel oder eigener? | Gleicher Schlüssel (`PLATTFORM_DATEN_HMAC_KEY`) mit eigenem Nachrichtenpräfix `kontolux.plattformbericht.v` (Domänentrennung); fail-closed (`SCHLUESSEL_FEHLT`) |
+| Q14 | Kürzung von `extra`-Werten über 200 Zeichen für die Aufbewahrungspflicht? | Unproblematisch: die gespeicherten Zeilen ersetzen die Originaldatei nicht, die Aufbewahrung läuft über die Pflichtwahl; kein Steuerberater nötig (AS 7.1) |
+| Q15 | Wertfilter verliert lange Ziffern-IDs in `extra` | Filtern ist richtig (Datenschutz vor Vollständigkeit; die Originaldatei deckt ab) |
+| Q17 | Monat des Belegzählers: Buchungszeitpunkt oder Tag der Belege? | Buchungszeitpunkt (heutige Semantik, `zaehleBeleg(fs, userId, berlinDatumAlsString().slice(0,7), …)`, `W:worker.js:8210`) |
+| Q18 | Rechnet der Kern § 13b-Gebühren beim Kleinunternehmer ohne Kz 67 (Goldentest B3)? | **Ja** (Opus-Prüfung AU, Kern 2026.11.28-28; Goldentest B3 grün, Commit `668ada4`): Kz 46/47, Kz 83 = Kz 47, Kz 67 = 0, EÜR Kz 183. Voraussetzungen B-1 (`gegenpartei.land`, `rc_eingang`) und B-2 (bestätigter Zeitraum); Banner-Hinweise B-5 und B-6 (Abschnitt 8) |
+| Q23 | `kurs_offen` fehlt in `ERSTATTUNG_GRUENDE` | Bestätigt (`:255` gibt zurück, `:39-40` führt nicht): Grund in der Liste ergänzen (Änderung am Worker in B9) |
+| Q24 | "Mindert das Guthaben" für Regel `auszahlung` | PayPal `Balance Impact` existiert [belegt]: `saldo_wirkung == 'debit'` und `netto_cent < 0`; fehlt die Spalte, nur `netto_cent < 0` plus Dateiprobe; `Memo` führt zu Ziel `ohne_wirkung` (Abschnitt 5) |
+| Q25 | Paid-Plan: Grenzen und Messung | Belegt: 10.000 Subrequests, 30 s CPU, 128 MB, 30 Mio. CPU-ms/Monat; Aufrufgrenzen konservativ (Abschnitt 11). Zu messen bleiben nur CPU und Speicher bei 2.000 Zeilen (B20); der Parser braucht bei 300.000 Zeilen in Node rund 1,2 GB, im Browser Gate B20 |
+| Q26 | Prüfer-CSV: `extra` als eine Spalte oder je Schlüssel? | Eine Spalte `extra_json` (maschinell auswertbar, Abschnitt 15) |
+| Q27 | Speist `zaehler_belege_*` oder der neue Zeilenzähler irgendwo eine Grenze oder Anzeige (Tarifregel), die den Bericht-Import treffen könnte? | **Nein** (Prüfung `3097c17`): nur Schreiben ohne Sperre und Anzeige `belegzaehler` im Integrationsstatus; keine Grenze (Abschnitt 11) |
+| Q28 | Nimmt der Kern eine negative § 13b-Position (Gebührenrückgabe) an? | **Nein, Rückfall aktiv:** Der Kern lehnt jede Form ab (`PF_BETRAG`, `negative_zahlung`, `rc_korrektur`). Rückgabebelege nicht in den Kern schreiben; `GEBUEHR_RUECKGABE` gilt verbindlich (Abschnitt 3 und 8); B3-10 ist Wächter |
 
 ---
 
 ## 14. Gegenlesung (Notizen)
 
-Die Notizen ändern nur diesen Abschnitt und die Summe (Abschnitt 0).
+Die Notizen ändern nur diesen Abschnitt und die Summe (Abschnitt 0). Regeländerungen aus Gegenlesungen laufen über eine neue `vertrag_version` (Version 3: siehe unten und Abschnitt 16).
 
 - **AS (Opus, 28.11.2026, `D:AS-gegenlesung-datenvertrag.md`):** Gegenlesung von Version 1 mit den Befunden H1 bis H5 und M1 bis M13 sowie den niedrigen Befunden L1 bis L13. Alle H- und M-Befunde sind in **Version 2** umgesetzt oder begründet abgelehnt (Tabelle unten). Dazu kommt die Entscheidung von Jona zu Q8 (kein vertragliches Limit). Die Prüfsumme und die Bytegleichheit der Kopien in Version 1 hat AS bestätigt.
-- B5 (Parser): ausstehend
-- B6 (Plan-Modul): ausstehend
+- **B5 (Parser, `A:docs/stufe3-b5-bericht.md`, 28.11.2026):** Gebaut gegen Version 2, 116 Tests grün, Mutationstest der Negativliste mit 86 Mutanten (einer als bekannte Redundanz zugelassen). Die Fixture-Pflicht aus AS H1 ist für Stripe (26 Spalten), PayPal englisch (30) und PayPal deutsch (18, vermutete Köpfe) erfüllt; die vollständige Spaltenliste fehlt (O13). Die 13 Fragen und Annahmen des Berichts sind in Version 3 umgesetzt oder als offene Fragen geführt (Abschnitt 16). Wirkungsvollster Befund: `regex_telefon` verstümmelte Daten und Beträge (Nr. 1). Die Zusage zur Datenminimierung (Abschnitt 4.3) bleibt unverändert.
+- **B6 (Plan-Modul, `W:docs/stufe3-b6-bericht.md`, 28.11.2026):** Gebaut gegen Version 2, nicht verdrahtet. Die 14 Entscheidungen des Berichts sind in Version 3 übernommen, eine davon (Nr. 7, `summen_app` mit Dubletten) mit Gegenvorschlag (Abschnitt 12 Nr. 23, Abschnitt 16). Der Bericht hat den Eintrag "B6: ausstehend" in dieser Datei bewusst nicht geändert; er ist hiermit erledigt.
+- **B3 und Opus-Prüfung Q18/Q28 (`D:AU-q18-13b-kleinunternehmer.md`, `A:docs/stufe3-b3-bericht.md`, 28.11.2026):** Q18 = ja, Q28 = nein. Der Goldentest B3 (Commit `668ada4`: 25 Tests, 16 Mutanten rot) stimmt in den Zahlen mit der Handrechnung und der Opus-Prüfung überein; B3 hat zusätzlich N3 (Gebühr plus Rückgabe) geprüft: Eine in den Kern geschriebene Rückgabe macht Kz 83 und die EÜR des ganzen Zeitraums zum Zwischenwert, das begründet den Rückfall `GEBUEHR_RUECKGABE`. Unsicher bleibt der EÜR-Zeitpunkt im Jahreswechsel (§ 11 Abs. 2 S. 2 EStG, B3-6; Frage O16). Befunde B-1 bis B-7 und Q28-1 bis Q28-4: Abschnitt 16.
 
 **Befund → Änderung in Version 2 / bewusst nicht**
 
@@ -866,7 +969,7 @@ Die Notizen ändern nur diesen Abschnitt und die Summe (Abschnitt 0).
 | H1 Negativliste lässt Personenspalten durch | **umgesetzt:** Rollen PayPal/Stripe ergänzt (`town/city`, `state / province …`, `buyer id`, `comment 1/2`, `item details`, `option 1/2 value`, `customer_description`, `customer_id`, `description`; deutsche Köpfe `adresszeile`, `adresszusatz`, `bundesland`, `hinweis`, `option 1 wert`, `kaeufer-id`); Muster mit Leerzeichen und Schrägstrich, zusammengesetzte Wörter über `muster_kompakt`; Telefon- und E-Mail-Wertfilter; Fixture-Pflicht B5; `negativliste_version: 2` | 4 |
 | H2 Erstattungsdeckung sucht das Original | **umgesetzt:** neues Feld `objekt_ref`; Deckung über `plattform_ref` der Webhook-Erstattung (`rechnung_eingehend`, `erstattung == true`), Weg 1b über `ursprung_id`; fehlt `objekt_ref`, gilt `moeglicherweise_gedeckt` | 2, 9.1 |
 | H3 Regeln überschreiben Sicherheitscodes | **umgesetzt:** Regeln wirken nur bei `ART_UNBEKANNT` | 3, 5 |
-| H4 Gebührenbetrag undefiniert | **umgesetzt:** `gebuehr_betrag_cent` (`−netto` bei `art == 'gebuehr'`, sonst `−gebuehr_cent`); Rückgaben als eigener Beleg `gebuehr_art: 'rueckgabe'`, sonst `GEBUEHR_RUECKGABE` "Prüfen"; Regel 3 für `gebuehr`: `netto_cent < 0`. Goldentest B3 um negative Position erweitern (Q28) | 3, 5, 8 |
+| H4 Gebührenbetrag undefiniert | **umgesetzt:** `gebuehr_betrag_cent` (`−netto` bei `art == 'gebuehr'`, sonst `−gebuehr_cent`); Rückgaben als eigener Beleg `gebuehr_art: 'rueckgabe'`, sonst `GEBUEHR_RUECKGABE` "Prüfen"; Regel 3 für `gebuehr`: `netto_cent < 0`. Goldentest B3 um negative Position erweitern (Q28). **Version 3:** Q28 = nein, der Rückgabebeleg entfällt, `GEBUEHR_RUECKGABE` gilt verbindlich (Abschnitt 12 Nr. 18) | 3, 5, 8 |
 | H5 Unteranfragen-Budget | **umgesetzt:** gebündelte `in`-Abfragen (höchstens 30 Werte), Formel `U(Z, G, K)`, eigenes Budget 400, Grenzen daraus abgeleitet, `BUDGET_ERSCHOEPFT` vor dem Lesen | 9.1, 11 |
 | M1 Index- und Paketstatus von Prüfen-/gedeckt-Zeilen | **umgesetzt:** Indexstatus `p`, `f`, `w` (erneut planbar), `ueberholt_durch` im CSV; Auszahlungssumme über alle neu indexierten Zeilen | 10.3, 10.4, 15 |
 | M2 Fremdwährungs-Auslöser zu weit | **umgesetzt:** `fremd` nur bei abweichender Währung; Gebühr in EUR wird gebucht (Index `f`) | 2, 3 |
@@ -881,7 +984,7 @@ Die Notizen ändern nur diesen Abschnitt und die Summe (Abschnitt 0).
 | M11 Betrag des Korrekturbelegs | **umgesetzt:** `cent = \|brutto_cent\|`, Gebührenanteil in die Gebühren, Einnahme fehlt = Σ brutto | 3, 9.2 |
 | M12 Zeilen aus festgeschriebenen Tagen | **umgesetzt:** `ZEITRAUM_FESTGESCHRIEBEN` mit Weg (Entsperren oder bewusst ausnehmen, `tage_ausnehmen`), `monat_vollstaendig` nach Transaktionstag | 7.3, 7.6 |
 | M13 Bankzeile mehreren Auszahlungen | **umgesetzt:** Sperrdokument `plattformbank/…` mit `exists=false` | 7.5, 10.7 |
-| L1 bis L13 (niedrig) | **umgesetzt:** L1/L2 (siehe M1), L3 (`modus` gleich Status), L4 (Archiv-Wiederholung, Storage-GET), L5 (`automatisch`), L7 (Auszahlungsbetrag: erster Wert gilt), L8 (Inkrement-Write im Commit), L9 (CSV `zurueckgezogen`), L10 (höchstens 300 Regeln), L11 (Fundstelle `berlinDatumAlsString`), L12 (Commit-Grenze), L13 (`FORM`/`FORMAT` in Abschnitt 12). Beispiel: Korrekturbeleg `buchbar: false` ohne Bestätigung. `withheld_tax` führt zu `GEBUEHR_MIT_STEUER`. **Bewusst nicht:** Steuerfall `A_KU` statt `UNBEKANNT` bei "Einnahme fehlt" (optional laut AS, Satzwahl bleibt Q16 bei Jona) und Umbenennung `E_INLAND_OHNE_VORSTEUER` (nur Anzeige, Kernname) | verteilt |
+| L1 bis L13 (niedrig) | **umgesetzt:** L1/L2 (siehe M1), L3 (`modus` gleich Status), L4 (Archiv-Wiederholung, Storage-GET), L5 (`automatisch`), L7 (Auszahlungsbetrag: erster Wert gilt), L8 (Inkrement-Write im Commit), L9 (CSV `zurueckgezogen`), L10 (höchstens 300 Regeln), L11 (Fundstelle `berlinDatumAlsString`), L12 (Commit-Grenze), L13 (`FORM`/`FORMAT` in Abschnitt 12). Beispiel: Korrekturbeleg `buchbar: false` ohne Bestätigung. `withheld_tax` führt zu `GEBUEHR_MIT_STEUER`. **Bewusst nicht:** Steuerfall `A_KU` statt `UNBEKANNT` bei "Einnahme fehlt" (optional laut AS, Satzwahl bleibt O8 (früher Q16) bei Jona) und Umbenennung `E_INLAND_OHNE_VORSTEUER` (nur Anzeige, Kernname) | verteilt |
 
 ---
 
@@ -889,11 +992,67 @@ Die Notizen ändern nur diesen Abschnitt und die Summe (Abschnitt 0).
 
 Zweck: maschinell auswertbarer Export der Pakete je Zeitraum (Datenzugriff nach § 147 Abs. 6 AO, J2 5(d) Aufbewahrung, J2 6(b) Nr. 5; Z Ä16). Format: CSV nach RFC 4180, Trenner `;`, Zeilenende CRLF, UTF-8 mit BOM, Beträge als ganze Cent-Zahlen (keine Formatierung), leere Zelle für fehlende Werte. [Annahme: Format, Frage Q26]
 
-Spalten in dieser Reihenfolge (Felder der normalisierten Zeile plus `extra` plus `paket_id`, `beleg_id`, `sha256`): [Z B1 "Feldliste für die Paket-CSV"]
+Spalten in dieser Reihenfolge (Felder der normalisierten Zeile plus `extra` plus `paket_id`, `beleg_id`, `gebuehr_beleg_id`, `sha256`): [Z B1 "Feldliste für die Paket-CSV"]
 
-`paket_id`, `beleg_id`, `sha256`, `herkunft`, `plattform`, `konto_ref`, `import_id`, `profil_id`, `profil_version`, `tag`, `zeit_utc`, `z`, `ref`, `bezug_ref`, `objekt_ref`, `auszahlung_ref`, `art`, `art_roh`, `klasse`, `brutto_cent`, `gebuehr_cent`, `netto_cent`, `waehrung`, `fremd_waehrung`, `fremd_betrag_cent`, `land_code`, `land_quelle`, `artikel`, `rechnung_nr`, `pruefen`, `saldo_cent`, `saldo_wirkung`, `ueberholt_durch`, `zurueckgezogen`, `extra_json`
+`paket_id`, `beleg_id`, `gebuehr_beleg_id`, `sha256`, `herkunft`, `plattform`, `konto_ref`, `import_id`, `profil_id`, `profil_version`, `tag`, `zeit_utc`, `z`, `ref`, `bezug_ref`, `objekt_ref`, `auszahlung_ref`, `art`, `art_roh`, `klasse`, `brutto_cent`, `gebuehr_cent`, `netto_cent`, `waehrung`, `fremd_waehrung`, `fremd_betrag_cent`, `land_code`, `land_quelle`, `artikel`, `rechnung_nr`, `pruefen`, `saldo_cent`, `saldo_wirkung`, `ueberholt_durch`, `zurueckgezogen`, `extra_json`
 
-- `sha256` = Prüfsumme des Pakets (nicht der Zeile). `beleg_id` = `beleg_id` der Paketzeile, sonst das Beleg mit `bericht.z == z` (nachgetragene Korrekturbelege), sonst leer.
+- `sha256` = Prüfsumme des Pakets (nicht der Zeile). `beleg_id` = `beleg_id` der Paketzeile, sonst der Beleg mit `bericht.z == z` (nachgetragene Korrekturbelege), sonst leer. `gebuehr_beleg_id` = `gebuehr_beleg_id` der Paketzeile (Beleg des Gebührenteils), sonst leer.
 - `extra_json` = `extra` als JSON-Text (Schlüssel sortiert).
 - `ueberholt_durch` = `paket_id` des neueren Pakets, auf das der Tagesindex für diese Zeile inzwischen verweist (Zeile wurde erneut geplant, Abschnitt 10.3), sonst leer. `zurueckgezogen` = Tag des Zurückziehens (Abschnitt 7.7) oder leer; zurückgezogene Pakete bleiben unverändert. [AS L1, L9]
 - Für Zeilen mit `herkunft: 'webhook'` (später, F2) gelten dieselben Spalten.
+
+---
+
+## 16. Änderungen Version 2 → Version 3 (Quelle → Änderung / bewusst nicht)
+
+Quellen: **B5** = `A:docs/stufe3-b5-bericht.md` (Nr. = Nummer in "Fragen und Annahmen"), **B6** = `W:docs/stufe3-b6-bericht.md` (Nr. = Nummer in "Entscheidungen"), **AU** = `D:AU-q18-13b-kleinunternehmer.md`, **B3** = `A:docs/stufe3-b3-bericht.md`. Die Spalte "Stelle" nennt den Abschnitt dieses Vertrags.
+
+| Quelle | Änderung bzw. bewusst nicht (mit Grund) | Stelle |
+|---|---|---|
+| B5 Nr. 1 `regex_telefon` trifft ISO-Daten und Dezimalbeträge | **umgesetzt:** `telefon_ausnahme_ganzer_wert` (nur wenn der ganze Wert so aussieht; alle anderen Filter laufen weiter); `negativliste_version: 3` | 4.2, 4.3 |
+| B5 Nr. 2 `SUMMENPROBE_ZEILE` gegen `FORM` | **umgesetzt:** Parser-Code gesetzt = Zeile unter "Prüfen", nie gebucht; nicht gekennzeichneter Bruch = `FORM`; Rangfolge der Parser-Codes festgeschrieben | 2a, 12 Nr. 17 |
+| B5 Nr. 3 Zeilen ohne Zeit oder ID | **umgesetzt:** `lokal_pruefen`, nie gesendet, nicht in `summen_app`, Oberfläche blockiert den Tag (ist er nicht bestimmbar, die Datei) | 2a, 12 Nr. 27 |
+| B5 Nr. 4 Rangfolge Land | **festgelegt** [Annahme]: Stripe Adresse vor Karte, PayPal Käufer-Land vor Adresse; Abgleich mit J2 5(d) bleibt offen (J2 nennt keine Rangfolge) | 2a, O17 |
+| B5 Nr. 5 PayPal-Status | **umgesetzt:** nur `completed` gebucht; `pending` und `voided` ausgelassen und gezählt; `refunded` und der Rest `STATUS_UNBEKANNT`; Werte offen (O14) | 2a, 12 Nr. 26 |
+| B5 Nr. 6 Entdoppeln in der App | **umgesetzt:** App entdoppelt vor dem Senden, Worker nochmals vor der Nachrechnung | 2, 7.2, 12 Nr. 23 |
+| B5 Nr. 7 PayPal-Spaltenliste unvollständig | **übernommen als Pflicht und offene Frage** (Nachtrag B4/B20); Mutationstest als Teil der Testpflicht | 4.5, O13 |
+| B5 Nr. 8 und 9 Q4, Q5, Trennzeichen PayPal deutsch | **offen geführt** (echte Datei, B20): Trennzeichen und Typ-Spalte in O2, Zeitzone Stripe in O3 | 13.1 |
+| B5 Nr. 10 Nicht-Cent-Währungen | **umgesetzt:** kleinste Einheit der Währung, immer `WAEHRUNG_STELLEN`, gleiche Tabelle im Worker, Worker setzt den Code selbst | 2a, 12 Nr. 28 |
+| B5 Nr. 11 Kappung der Wertfilter-Eingabe | **umgesetzt:** `eingabe_max_zeichen: 2000` in der Negativliste, App und Worker gleich | 4.2, 4.3 |
+| B5 Nr. 12 `artikel`, `rechnung_nr`, `art_roh` | **umgesetzt:** `artikel` nur bei `verkauf`; `rechnung_nr` bei E-Mail oder über 40 Zeichen weggelassen; leerer `art_roh` = `leer` | 2a |
+| B5 Nr. 13 Strukturbericht | **bewusst nicht:** reine App-Interna (Maskierung in `kontoauszug.js`), kein Vertragsinhalt | – |
+| B5 Hinweise B7 (Profile) | **teilweise:** Profilspalten-Ausnahme nur für die gewählte Spalte (4.3); unbelegte Arten (Stripe Streit, PayPal Typwerte) als O14. **Bewusst nicht:** Regel "Profiländerung erhöht `profil_version`" (steht schon in Abschnitt 1) | 4.3, O14 |
+| B5 Messung 300.000 Zeilen (rund 1,2 GB in Node) | **bewusst nicht geändert:** Grenze 300.000 Zeilen bleibt (Abschnitt 11); Messung im Browser ist Gate B20, ein Rückfall (Web Worker) wäre App-Sache, nur bei Scheitern Version 4 | 13.2 Q25 |
+| B6 Nr. 1 Gebührensumme der Bestätigung | **umgesetzt:** Definition von `gebuehr_summe_cent`, neues Feld `gebuehr_erwartet` in der Vorschau | 7.2, 7.3 |
+| B6 Nr. 2 Ganze Zeile wartet | **umgesetzt:** nie halbe Zeile; Vorschau zeigt alle Belege | 7.3 Nr. 1 |
+| B6 Nr. 3 Gebührenrückgabe (mit Q28) | **umgesetzt:** ganze Zeile `GEBUEHR_RUECKGABE`, auch PayPal-Erstattung mit Entgelt-Rückgabe; kein Rückgabebeleg; `gebuehr_rueckgabe_summe_cent` entfällt | 3, 8, 12 Nr. 18 |
+| B6 Nr. 4 `withheld_tax` | **umgesetzt:** ganze Zeile `GEBUEHR_MIT_STEUER` (der Vertrag sagte nur "Gebührenteil") | 3 |
+| B6 Nr. 5 `gebuehr_beleg_id` | **umgesetzt:** Feld an der gespeicherten Zeile, Paket-CSV-Spalte, genauere Fassung von `beleg_id`, `beleg_ids[]` nur eigene Belege | 2, 10.2, 15, 12 Nr. 21 |
+| B6 Nr. 6 `paket_id`-Kollision | **umgesetzt:** `paket_zaehler_start` = 1 + Pakete mit gleicher `quelle_ref` | 10.2, 12 Nr. 25 |
+| B6 Nr. 7 `summen_app` mit Dubletten | **anders gelöst (Gegenvorschlag):** `summen_app` über die entdoppelten Zeilen, weil die App schon entdoppelt sendet; B6 muss gegen entdoppelte Zeilen rechnen. Grund: Roh-Summen setzten voraus, dass die App Dubletten sendet | 2, 7.2, 12 Nr. 23 |
+| B6 Nr. 8 neue Codes | **umgesetzt:** alle acht Codes des Berichts (`DECKUNG_FEHLT`, `MOEGLICHERWEISE_GEDECKT`, `BETRAG_WEICHT_AB`, `OHNE_SALDOWIRKUNG`, `AUSZAHLUNG_MIT_GEBUEHR`, `KU_13B_GOLDENTEST_OFFEN`, `BESTRITTEN_OFFEN`, `PLAN_INKONSISTENT`) und neu `RC_EINGANG_AUS` aus AU B-1; in der Anfrage nur die acht Parser-Codes zulässig | 2, 3, 7.1, 7.2, 12 Nr. 22 |
+| B6 Nr. 9 Kleinunternehmer § 13b | **umgesetzt, mit Q18 = ja:** `ku_13b_goldentest_gruen` darf `true` sein, wenn B3 grün und B-1/B-2 erfüllt; sonst `false` | 7.3, 8 |
+| B6 Nr. 10 Regel `umrechnung` (`g`) gegen Profilart (`p`) | **bewusst nicht geändert, klargestellt:** Regel = Nutzerentscheidung, Profilart = Erkennung | 5 Nr. 5 |
+| B6 Nr. 11 Dateiprobe PayPal und Stripe | **umgesetzt:** Einzelheiten (Memo, Zeile am Anfang, Stripe ohne `auszahlungen[]`) | 5 Nr. 2 |
+| B6 Nr. 12 Rückbuchung ohne Eintrag | **umgesetzt:** gilt wie `bestritten: null` | 7.3 |
+| B6 Nr. 13 `FESTGESCHRIEBEN` | **umgesetzt:** `weg`, `wege`; `tage_ausnehmen` nur bei festgeschriebenem Tag, sonst `FORM` | 7.1, 7.3 |
+| B6 Nr. 14 `PLAN_INKONSISTENT` | **umgesetzt:** interner Fehler (500), nichts geschrieben | 7.1, 7.8 |
+| B6 Hinweise B9 (Reihenfolge, `kontext`, Ausgabe) | **umgesetzt:** `deckungBenoetigt` → `planBilden` → `korrekturBauen` → zweiter Plan; Tabelle der `kontext`-Felder (neu `rc_eingang`); Vorschau-`auszahlungen[]` mit `betrag_cent` und `differenz_cent`; Zähler `m` | 7.2, 7.3, 7.8, 9.2 |
+| B6 Hinweis Worktree (fremde Änderungen, 4 rote Tests) | **bewusst nicht:** kein Vertragsinhalt | – |
+| AU Q18 = ja, B-1 | **umgesetzt:** `gegenpartei.land` aus dem Plattformprofil (`anbieter_land`), Kern-Option `rc_eingang`, sonst `RC_EINGANG_AUS` | 8, 7.3 |
+| AU B-2 | **umgesetzt:** Zeitraum im Banner bestätigen und als `voranmeldung_verlauf` speichern, sonst `KU_13B_GOLDENTEST_OFFEN` (`zeitraum_offen`) | 8 |
+| AU B-3, B3 Hinweis | **umgesetzt:** `kennzahlen['67']` ist `0`, Zeile 41 ohne Eintrag | 8 |
+| AU B-4 veraltete Normzitate im Kern | **bewusst nicht:** Kern und Kundentext, kein Vertragsinhalt; beim nächsten Kern-Release mit dem Bündel | – |
+| AU B-5 Zeile 23 / Kz 48 | **umgesetzt als Banner-Hinweis**; Pflicht in der 4a-Voranmeldung als O16 | 8, O16 |
+| AU B-6 Kz 186 | **umgesetzt als Banner-Hinweis** (erfasste Zahlung ans Finanzamt) | 8 |
+| AU B-7, B3 Hinweis Cent-Abweichung | **umgesetzt als Vermerk** (kein Fehler) | 8 |
+| AU Q28 = nein, Q28-1 | **umgesetzt:** Q28 beantwortet, Rückfall verbindlich, kein Rückgabe- und kein Korrekturbeleg in den Kern | 3, 8, 13.2 |
+| AU Q28-2 Saldieren von Gebühr und Rückgabe im selben Zeitraum | **bewusst nicht:** AU nennt es [unsicher], es verändert das Tagesbeleg-Modell und die Deckung; ohne Kernänderung kein Gewinn, der die Mehrdeutigkeit rechtfertigt | – |
+| AU Q28-3 § 17-Berichtigung im Kern | **bewusst nicht:** Kernänderung mit Opus-Gegenlesung; käme als Version 4 | 8 |
+| AU Q28-4 und B3-10 als Wächter | **umgesetzt:** B3-10 hält die Ablehnung fest; bei einer Kernänderung auf die Soll-Werte umstellen | 8 |
+| AU Gegenprobe DATEV (3143, BU 95 beim Kleinunternehmer) | **bewusst nicht:** nicht Gegenstand der Kernprüfung, gehört zu B11 | – |
+| B3 Abweichung EÜR Jahreswechsel (§ 11 Abs. 2 S. 2 EStG), Zahllast Z. 45 | **offen geführt** (EÜR-Zeitpunkt [unsicher]); Zahllast stimmt mit AU überein | O16 |
+| B3 Hinweis "Test nicht in `test-steuerkern-alle.mjs`" | **bewusst nicht:** Repo-Pflege, kein Vertragsinhalt | – |
+| Q27 (Zähler speist keine Grenze) | **beantwortet:** Nachweis im Worker-Code (Schreiben und Anzeige, keine Grenze); Fundstelle `:8208` auf `:8210` berichtigt | 11, 7.3 Nr. 6, 13.2 |
+| Offene Fragen | **neu nummeriert** (`O1` bis `O17`), beantwortete Fragen in 13.2; fünf neue offene Fragen (O13 bis O17) | 13 |
+| Form | `vertrag_version: 3`, `negativliste_version: 3`, Vertragsversion im Protokoll (10.1), Abschnitt 12 Nr. 17 bis 28, Abschnitt 14 B5, B6, B3/AU, Prüfsumme neu | 0, 10.1, 12, 14 |
