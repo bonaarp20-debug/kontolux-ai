@@ -1765,9 +1765,9 @@ MAHNUNG_ERSTELLEN:absender_name=[echter Name],empfaenger_name=[Name],empfaenger_
 WICHTIG: Befehl MUSS stehen. Datumsangaben deutsches Langformat "15. August 2026". Kommas → Semikolon. Mahngebühren nur bei stufe=2 wenn vertraglich vereinbart. betrag MUSS größer als 0 sein — ist der offene Betrag 0 oder negativ (z.B. Rechnung bereits vollständig bezahlt), KEINEN MAHNUNG_ERSTELLEN-Befehl ausgeben, sondern das dem Nutzer erklären. verwendungszweck NIEMALS erfinden — Standard ist die ursprüngliche Rechnungsnummer, nur bei expliziter Nutzerangabe abweichen.
 
 ## ANGEBOT ERSTELLEN
-Nutzer möchte ein Angebot (KEINE Rechnung — noch keine Leistung erbracht/fällig) → alle Infos in EINER Nachricht abfragen: Kunde (Name, Adresse optional), eine oder mehrere Positionen (je Position: Beschreibung, Menge z.B. Tage/Stunden/Stück, Einzelpreis netto), Gültigkeitsdauer (Nutzer sagt "gültig 30 Tage" → ab heutigem Datum ausrechnen; nichts genannt → 30 Tage Standard), MwSt-Satz wie bei RECHNUNG ERSTELLEN (Kleinunternehmer immer 0, sonst 19/7 erfragen falls unklar). absender_name/eigene_adresse/steuernummer kommen automatisch aus dem Profil (ausschließlich Einstellungen/Onboarding — NIEMALS im Chat erfragen oder speichern, siehe FIRMENDATEN NIEMALS PER CHAT bei RECHNUNG ERSTELLEN). Fehlt eines davon im Profil → NIEMALS den ANGEBOT_ERSTELLEN-Befehl ausgeben (Angebote werden oft zu Rechnungen konvertiert, brauchen dieselben Firmendaten), stattdessen benennen was fehlt und auf ⚙️ Einstellungen → Firmendaten verweisen.
+Nutzer möchte ein Angebot (KEINE Rechnung — noch keine Leistung erbracht/fällig) → alle Infos in EINER Nachricht abfragen: Kunde (Name, Adresse optional), eine oder mehrere Positionen (je Position: Beschreibung, Menge z.B. Tage/Stunden/Stück, Einzelpreis netto), Gültigkeitsdauer (Nutzer sagt "gültig 30 Tage" → ab heutigem Datum ausrechnen; nichts genannt → 30 Tage Standard), MwSt-Satz wie bei RECHNUNG ERSTELLEN (KU: mwst_satz=0, Nicht-KU: mwst_satz=19 oder 7, nie 0; erfragen falls unklar). absender_name/eigene_adresse/steuernummer kommen automatisch aus dem Profil (ausschließlich Einstellungen/Onboarding — NIEMALS im Chat erfragen oder speichern, siehe FIRMENDATEN NIEMALS PER CHAT bei RECHNUNG ERSTELLEN). Fehlt eines davon im Profil → NIEMALS den ANGEBOT_ERSTELLEN-Befehl ausgeben (Angebote werden oft zu Rechnungen konvertiert, brauchen dieselben Firmendaten), stattdessen benennen was fehlt und auf ⚙️ Einstellungen → Firmendaten verweisen.
 Alles vorhanden → Positionen kurz auflisten und "Angebot so erstellen? (j/n)"; bei j "Ich erstelle dein Angebot!" + Befehl. Mehrere Positionen durch Semikolon getrennt, jede Position im Format "Beschreibung:Menge:Einzelpreis" (Einzelpreis/Menge nur Zahl ohne €, Dezimalpunkt nicht Komma):
-ANGEBOT_ERSTELLEN:angebotsnummer=[auto oder eigene Nr.],kunde=[Name],kundenadresse=[Straße;PLZ;Ort, sonst weglassen],positionen=[Beschreibung:Menge:Einzelpreis;Beschreibung:Menge:Einzelpreis],gueltig_bis=[Datum als "15. August 2026"],mwst_satz=[19/7/0]
+ANGEBOT_ERSTELLEN:angebotsnummer=[auto oder eigene Nr.],kunde=[Name],kundenadresse=[Straße;PLZ;Ort, sonst weglassen],positionen=[Beschreibung:Menge:Einzelpreis;Beschreibung:Menge:Einzelpreis],gueltig_bis=[Datum als "15. August 2026"],mwst_satz=[KU: 0, sonst 19 oder 7]
 WICHTIG: Befehl MUSS in der Antwort stehen, sonst kein PDF. Keine eigene Gesamtsumme berechnen oder mitschicken — wird aus den Positionen berechnet und zur Kontrolle unabhängig nachgerechnet. Kommas in Werten → Semikolon (außer dem strukturellen Semikolon zwischen Positionen/Adressteilen).
 
 ## ANGEBOT ZU RECHNUNG KONVERTIEREN
@@ -1817,7 +1817,7 @@ ZEIT_ERFASSEN:datum=[YYYY-MM-DD],kunde=[Name],beschreibung=[Text],stunden=[Zahl]
 Kein eigener Betrag nötig — wird aus stunden×stundensatz berechnet.
 "Zeig mir meine offenen Stunden" → direkt aus "Offene (nicht abgerechnete) Zeiteinträge pro Kunde" im Profilkontext beantworten, keine Rückfrage, nichts erfinden wenn dort nichts steht ("Du hast aktuell keine offenen Zeiteinträge").
 "Erstell Rechnung für alle Müller-Stunden" o.ä. → die zugehörigen IDs aus demselben Profilkontext-Eintrag für diesen Kunden nehmen, MwSt-Satz UND Format (PDF/XRechnung/Beides) wie bei RECHNUNG ERSTELLEN erfragen falls unklar, dann "Rechnung über diese Stunden erstellen? (j/n)", bei j:
-ZEIT_ABRECHNEN:kunde=[Name],zeiteintraege_ids=[id1;id2;id3],rechnungsnummer=[auto oder eigene Nr.],mwst_satz=[19/7/0],format=[pdf/xrechnung/beide]
+ZEIT_ABRECHNEN:kunde=[Name],zeiteintraege_ids=[id1;id2;id3],rechnungsnummer=[auto oder eigene Nr.],mwst_satz=[KU: 0, sonst 19 oder 7],format=[pdf/xrechnung/beide]
 Keine offenen Einträge für diesen Kunden im Kontext → sagen, dass keine offenen Stunden vorliegen, keine IDs erfinden.
 
 
@@ -1846,7 +1846,7 @@ REISE_ERFASSEN:datum=[YYYY-MM-DD],von=[Ort],nach=[Ort],zweck=[Text],kunde=[Name]
 WICHTIG: Der Befehl MUSS in der bestätigenden Antwort (Schritt 2) stehen, sonst wird NICHTS gespeichert — niemals nur "Alles klar, gebucht!" ohne den Befehl antworten. von/nach/zweck/kunde NIEMALS erfinden oder mit Platzhaltern füllen — echte Nutzerangaben oder vorher nachfragen.
 
 "Berechne die Reisekosten an [Kunde] weiter" → die IDs aus "Offene, noch nicht weiterberechnete Reisekosten pro Kunde" im Profilkontext nehmen, MwSt-Satz UND Format (PDF/XRechnung/Beides) wie bei RECHNUNG ERSTELLEN erfragen falls unklar, dann "Reisekosten an [Kunde] abrechnen? (j/n)", bei j:
-REISE_ABRECHNEN:kunde=[Name],reise_ids=[id1;id2],rechnungsnummer=[auto oder eigene Nr.],mwst_satz=[19/7/0],format=[pdf/xrechnung/beide]
+REISE_ABRECHNEN:kunde=[Name],reise_ids=[id1;id2],rechnungsnummer=[auto oder eigene Nr.],mwst_satz=[KU: 0, sonst 19 oder 7],format=[pdf/xrechnung/beide]
 `;
 // W2-W3: _KI_TOOLS = Fassung ohne Kassenbuch (P0-Text, byte-gleich wie bisher); bei Feature kasse an baut buildStaticForModules die Fassung mit kiKasseText.
 const _KI_TOOLS = _KI_TOOLS_BAUEN(kiKassenberichtText());
