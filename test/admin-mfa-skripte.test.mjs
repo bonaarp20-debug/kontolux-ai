@@ -2,9 +2,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
 import { fuehreAus as einschalten, totpStand } from '../scripts/admin-mfa-einschalten.mjs';
 import { fuehreAus as zuruecksetzen, liesArgumente } from '../scripts/admin-mfa-zuruecksetzen.mjs';
 
+const WURZEL = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const SK = (n) => resolve(WURZEL, 'scripts', n);
 const GEHEIM = 'TESTTOKEN-GEHEIM-123';
 const auth = { getClient: async () => ({ getRequestHeaders: async () => ({ Authorization: `Bearer ${GEHEIM}` }) }) };
 const tty = () => true;
@@ -91,6 +95,23 @@ test('--einschalten: Antwort mit verändertem SMS-Zustand oder ohne TOTP wird al
     assert.match(u.text(), /ACHTUNG, Antwort passt nicht/);
   }
 });
+test('--einschalten: nur enabledProviders verändert (state gleich) wird als Fehler erkannt', async () => {
+  const u = umgebung((e) => {
+    if (e.methode === 'GET') return [200, cfg(JSON.parse(JSON.stringify(SMS)))];
+    return [200, cfg({ ...SMS, enabledProviders: [], providerConfigs: e.body.mfa.providerConfigs })];
+  });
+  assert.equal(await einschalten({ modus: '--einschalten', auth, fetch: u.fetch, ausgabe: u.aus, terminal: tty, frage: async () => 'j' }), 1);
+  assert.match(u.text(), /enabledProviders/);
+});
+test('--einschalten: Kontrolllesen zeigt TOTP aus = Exit 1', async () => {
+  let gets = 0;
+  const u = umgebung((e) => {
+    if (e.methode === 'PATCH') return [200, cfg({ providerConfigs: e.body.mfa.providerConfigs })];
+    return [200, ++gets === 1 ? cfg({}) : cfg({})];
+  });
+  assert.equal(await einschalten({ modus: '--einschalten', auth, fetch: u.fetch, ausgabe: u.aus, terminal: tty, frage: async () => 'j' }), 1);
+  assert.match(u.text(), /Kontrolllesen zeigt TOTP nicht als AN/);
+});
 test('--einschalten: PATCH-Fehler = Exit 1', async () => {
   const u = umgebung((e) => e.methode === 'GET' ? [200, cfg({})] : [400, { error: { status: 'INVALID_ARGUMENT' } }]);
   assert.equal(await einschalten({ modus: '--einschalten', auth, fetch: u.fetch, ausgabe: u.aus, terminal: tty, frage: async () => 'j' }), 1);
@@ -101,10 +122,10 @@ test('totpStand liest nur ENABLED als an', () => {
 });
 test('Aufruf ohne oder mit falschem Modus: Exit 1; echter Prozess ohne Terminal bricht vor dem Netz ab', () => {
   for (const args of [[], ['--foo'], ['--pruefen', '--einschalten']]) {
-    const r = spawnSync(process.execPath, ['scripts/admin-mfa-einschalten.mjs', ...args], { encoding: 'utf8', input: '', timeout: 20000 });
+    const r = spawnSync(process.execPath, [SK('admin-mfa-einschalten.mjs'), ...args], { encoding: 'utf8', cwd: WURZEL, input: '', timeout: 20000 });
     assert.equal(r.status, 1);
   }
-  const r = spawnSync(process.execPath, ['scripts/admin-mfa-einschalten.mjs', '--einschalten'], { encoding: 'utf8', input: 'j\n', timeout: 20000 });
+  const r = spawnSync(process.execPath, [SK('admin-mfa-einschalten.mjs'), '--einschalten'], { encoding: 'utf8', cwd: WURZEL, input: 'j\n', timeout: 20000 });
   assert.equal(r.status, 1); assert.match(r.stdout, /braucht ein Terminal/);
 });
 
@@ -140,6 +161,13 @@ test('zuruecksetzen per uid: lookup mit localId', async () => {
   assert.deepEqual(u.log[0].body, { localId: ['uidAdmin1'] });
   assert.equal(u.log.filter((l) => l.url === UPD).length, 0, 'ohne Faktoren nichts zu tun');
 });
+test('zuruecksetzen: nur Enter, "ja", "ja nein", "J." = kein Schreibaufruf (nur exakt j)', async () => {
+  for (const a of ['', 'ja', 'ja nein', 'J.', 'y', 'n']) {
+    const u = umgebung((e) => e.url === LOOK ? [200, { users: [NUTZER] }] : [200, {}]);
+    assert.equal(await zuruecksetzen({ ziel: { uid: 'x' }, auth, fetch: u.fetch, ausgabe: u.aus, terminal: tty, frage: async () => a }), 1, JSON.stringify(a));
+    assert.equal(u.log.filter((l) => l.url === UPD).length, 0, JSON.stringify(a));
+  }
+});
 test('zuruecksetzen: n, kein Terminal, 0 oder 2 Konten = kein update', async () => {
   const mit = () => umgebung((e) => e.url === LOOK ? [200, { users: [NUTZER] }] : [200, {}]);
   let u = mit();
@@ -160,8 +188,8 @@ test('zuruecksetzen: Kontrolllookup zeigt noch Faktoren = Exit 1', async () => {
   assert.match(u.text(), /ACHTUNG/);
 });
 test('zuruecksetzen: echter Prozess ohne Argumente oder ohne Terminal bricht ab', () => {
-  let r = spawnSync(process.execPath, ['scripts/admin-mfa-zuruecksetzen.mjs'], { encoding: 'utf8', input: '', timeout: 20000 });
+  let r = spawnSync(process.execPath, [SK('admin-mfa-zuruecksetzen.mjs')], { encoding: 'utf8', cwd: WURZEL, input: '', timeout: 20000 });
   assert.equal(r.status, 1);
-  r = spawnSync(process.execPath, ['scripts/admin-mfa-zuruecksetzen.mjs', '--uid', 'x'], { encoding: 'utf8', input: 'j\n', timeout: 20000 });
+  r = spawnSync(process.execPath, [SK('admin-mfa-zuruecksetzen.mjs'), '--uid', 'x'], { encoding: 'utf8', cwd: WURZEL, input: 'j\n', timeout: 20000 });
   assert.equal(r.status, 1); assert.match(r.stdout, /braucht ein Terminal/);
 });
