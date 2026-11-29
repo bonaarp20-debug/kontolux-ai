@@ -6,11 +6,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { alleSzenarien, SZENARIEN } from './integr-2b2-szenarien.mjs';
+import { mitFesterUhr } from './integr-2b2-feste-uhr.mjs';
 
 const golden = JSON.parse(readFileSync(new URL('./integr-2b2-rueckfall-golden.json', import.meta.url), 'utf8'));
 
 test('Rückfall: alle Szenarien mit den neuen Schaltern aus sind byte-gleich zum Golden (Stand bee6c57)', async () => {
-  const ist = await alleSzenarien();
+  const ist = await mitFesterUhr(alleSzenarien); // feste Uhr: legacy_hash im Golden enthält den Berliner Tag von createdAt
   for (const s of SZENARIEN) {
     assert.equal(JSON.stringify(ist[s.name]), JSON.stringify(golden[s.name]), `Szenario ${s.name}`);
   }
