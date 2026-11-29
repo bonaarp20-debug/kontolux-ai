@@ -49,7 +49,7 @@ Grundlage: Sicherheitscheck 2026-11-29, Abschnitt 4. Tests: `test/sicherheitsfix
 - Der Audit-Eintrag wird jetzt auch geschrieben, wenn der Firestore-Abruf selbst wirft (`firestore_status` `netzfehler`); die Antwort bleibt 500 "Interner Fehler" ohne Inhalt. Test: Abruf wirft, Eintrag mit `seed_steuerrecht` und `netzfehler`, nie der Inhalt.
 
 ## Läufe
-- `npm test`: 1187 Tests (Hauptlauf) und 118 (Zeitraum-Lauf) grün, Testskripte 18 ok.
+- `npm test`: 1191 Tests (Hauptlauf, nach Fix-Runde 2; zuvor 1187) und 118 (Zeitraum-Lauf) grün, Testskripte 18 ok.
 - `node test-integrationen-lokal.mjs` auch mit `TZ=UTC`: je 86 bestanden.
 - `scripts/deploy-check.mjs`: OK (Nachbarordner ds-wt/Kontolux, Landing-Symlink vorhanden). Vorprüfung nicht gestartet.
 
