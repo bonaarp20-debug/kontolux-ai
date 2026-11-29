@@ -2207,6 +2207,12 @@ async function handleSeedSteuerrecht(authHeader, body, env, cors) {
   if (!verified) return adminAntwort({ error: 'Unauthorized' }, 401, cors);
   if (!istAdmin(verified, env)) return adminAntwort({ error: 'forbidden' }, 403, cors);
   const inhalt = typeof body === 'string' ? body : JSON.stringify(body);
+  // Audit: wer, wann, SHA-256 des Inhalts (nie der Inhalt selbst); der Eintrag entsteht auch bei fehlgeschlagenem Schreiben, auch bei einem Netzfehler des Abrufs (firestore_status 'netzfehler')
+  const audit = async (firestoreStatus) => {
+    try {
+      await protokollSchreiben(env, { admin: verified.email, aktion: 'seed_steuerrecht', uid: null, details: { inhalt_sha256: await sha256Hex(inhalt), zeichen: inhalt.length, firestore_status: firestoreStatus } });
+    } catch (e) { console.error('seed-steuerrecht Audit:', e.message); }
+  };
   try {
     const token = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
     const res = await fetch(
@@ -2218,15 +2224,13 @@ async function handleSeedSteuerrecht(authHeader, body, env, cors) {
       }
     );
     const resultText = await res.text();
-    // Audit: wer, wann, SHA-256 des Inhalts (nie der Inhalt selbst); der Eintrag entsteht auch bei fehlgeschlagenem Schreiben
-    try {
-      await protokollSchreiben(env, { admin: verified.email, aktion: 'seed_steuerrecht', uid: null, details: { inhalt_sha256: await sha256Hex(inhalt), zeichen: inhalt.length, firestore_status: res.status } });
-    } catch (e) { console.error('seed-steuerrecht Audit:', e.message); }
+    await audit(res.status);
     return new Response(resultText, {
       status: res.status,
       headers: { ...cors, 'Content-Type': 'application/json' }
     });
   } catch (e) {
+    await audit('netzfehler');
     return new Response(JSON.stringify({ error: 'Interner Fehler' }), {
       status: 500, headers: { ...cors, 'Content-Type': 'application/json' }
     });
@@ -2364,6 +2368,19 @@ async function handleSendPasswordReset(body, env, cors = {}) {
 // returnOobLink) und verschickt ihn stattdessen custom-branded via Resend an
 // die NEUE Adresse. currentEmail kommt aus dem verifizierten Token, nie vom
 // Client — sonst könnte jeder fremde Konten umbiegen.
+// Schluessel fuer das Limit je Zieladresse (nur dafuer, die Mail geht an die eingegebene Adresse): klein geschrieben, ohne "+tag" im lokalen Teil;
+// bei Gmail zusaetzlich ohne Punkte und googlemail.com = gmail.com (dasselbe Postfach). Bei anderen Anbietern bleiben Punkte erhalten (verschiedene Postfaecher).
+function adresseFuerLimit(adresse) {
+  const a = String(adresse).trim().toLowerCase();
+  const at = a.lastIndexOf('@');
+  if (at < 1) return a;
+  let lokal = a.slice(0, at).replace(/\+.*$/, '');
+  let domain = a.slice(at + 1);
+  if (domain === 'googlemail.com') domain = 'gmail.com';
+  if (domain === 'gmail.com') lokal = lokal.replace(/\./g, '');
+  return (lokal || a.slice(0, at)) + '@' + domain;
+}
+
 async function handleSendEmailChangeVerification(currentEmail, body, env, cors = {}) {
   const newEmail = (body.newEmail || '').trim();
   if (!currentEmail || !newEmail) {
@@ -2385,7 +2402,7 @@ async function handleSendEmailChangeVerification(currentEmail, body, env, cors =
   // Wegwerf-Adressen werden nicht beliefert (gleiche Antwort wie sonst, verrät nichts)
   if (istWegwerfMail(newEmail)) return antwort();
   // F-N13: pro Zieladresse höchstens 3 Änderungsmails pro Stunde (Mail-Bombing gegen Dritte), unabhängig davon, ob die Adresse vergeben ist
-  if (!(await globalesLimit(env, 'aenderung-mail:' + (await sha256Hex(newEmail.toLowerCase())), 3, 3600))) {
+  if (!(await globalesLimit(env, 'aenderung-mail:' + (await sha256Hex(adresseFuerLimit(newEmail))), 3, 3600))) {
     return new Response(JSON.stringify({ error: 'Too Many Requests' }), {
       status: 429, headers: { ...cors, 'Content-Type': 'application/json' }
     });
@@ -8459,7 +8476,7 @@ async function archiveInvoicePdf(userId, platformPrefix, fileNameSuffix, pdfUrl,
   // Nur https, und nie eine lokale/interne Adresse (die URL stammt aus einem signierten, aber vom Nutzer selbst gesendeten Ereignis)
   let pdfZiel;
   try { pdfZiel = new URL(pdfUrl); } catch (e) { throw new Error('Invoice-PDF-URL ungültig'); }
-  if (pdfZiel.protocol !== 'https:' || /^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.)/i.test(pdfZiel.hostname) || !pdfZiel.hostname.includes('.')) throw new Error('Invoice-PDF-URL nicht erlaubt');
+  if (pdfZiel.protocol !== 'https:' || /^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.)/i.test(pdfZiel.hostname) || !pdfZiel.hostname.includes('.')) throw new Error(`Invoice-PDF-URL nicht erlaubt: ${pdfZiel.hostname}`);
   const udHeaders = { 'User-Agent': 'Kontolux-AI-Webhook/1.0 (+https://kontolux-ai.de)' };
   let pdfRes;
   if (opts.erlaubteHosts) {
@@ -8467,7 +8484,7 @@ async function archiveInvoicePdf(userId, platformPrefix, fileNameSuffix, pdfUrl,
     const hostOk = (u) => u.protocol === 'https:' && !u.username && !u.password && (!u.port || u.port === '443')
       && !/^[\d.]+$/.test(u.hostname) && !u.hostname.includes(':') && !u.hostname.startsWith('[')
       && opts.erlaubteHosts.some((d) => u.hostname.toLowerCase() === d || u.hostname.toLowerCase().endsWith('.' + d));
-    if (!hostOk(pdfZiel)) throw new Error('Invoice-PDF-Host nicht erlaubt');
+    if (!hostOk(pdfZiel)) throw new Error(`Invoice-PDF-Host nicht erlaubt: ${pdfZiel.hostname}`); // nur der Hostname (F-N3), damit er im Worker-Log ablesbar ist (Hostliste ergänzen)
     let aktuell = pdfZiel;
     for (let sprung = 0; ; sprung++) {
       pdfRes = await fetch(aktuell.href, { redirect: 'manual', headers: udHeaders });
@@ -8475,7 +8492,7 @@ async function archiveInvoicePdf(userId, platformPrefix, fileNameSuffix, pdfUrl,
       if (!ort) break;
       let naechster;
       try { naechster = new URL(ort, aktuell); } catch (e) { throw new Error('Invoice-PDF-Weiterleitung ungültig'); }
-      if (sprung >= 3 || !hostOk(naechster)) throw new Error('Invoice-PDF-Weiterleitung nicht erlaubt');
+      if (sprung >= 3 || !hostOk(naechster)) throw new Error(`Invoice-PDF-Weiterleitung nicht erlaubt: ${aktuell.hostname} -> ${naechster.hostname}`); // nur Hostnamen, nie Pfad/Query/Token
       aktuell = naechster;
     }
   } else {

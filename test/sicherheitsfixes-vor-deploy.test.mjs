@@ -11,6 +11,7 @@ const users = {
   'tok-admin': { uid: 'uid-admin', email: 'admin@example.invalid', emailVerified: true },
   'tok-user': { uid: 'uid-user', email: 'user@example.invalid', emailVerified: true },
   'tok-unbestaetigt': { uid: 'uid-unb', email: 'unb@example.invalid', emailVerified: false },
+  'tok-n7': { uid: 'uid-n7', email: 'n7@example.invalid', emailVerified: true },
   'tok-b': { uid: 'uid-b', email: 'vergeben@example.invalid', emailVerified: true }
 };
 
@@ -167,4 +168,72 @@ test('F-N13: Limit je Zieladresse (3 pro Stunde), danach 429 ohne Mail', async (
     const andere = await anfrage(env, { path: '/send-email-change-verification', body: { newEmail: 'andere@example.invalid' }, headers: h, ip: '10.52.0.10' });
     assert.equal(andere.status, 200, 'andere Zieladresse nicht betroffen');
   } finally { dienste.restore(); }
+});
+
+// ── Fix-Runde 2 (Opus-Lesung BK: M-5, N-7, N-9) ──
+test('M-5: Ablehnungsmeldungen nennen den Hostnamen (Aus- und Zielhost), nie Pfad, Query oder Token', async () => {
+  const f1 = mockFetch(() => pdfBytes());
+  await assert.rejects(archivFunktion(f1)('u1', 'ablefy', 'e1', 'https://cdn.fremd.example/rechnung/GEHEIMTOKEN.pdf?sig=GEHEIMSIG', {}, opts()), (e) => {
+    assert.match(e.message, /cdn\.fremd\.example/);
+    assert.ok(!/GEHEIMTOKEN|GEHEIMSIG|rechnung\/|sig=/.test(e.message), e.message);
+    return true;
+  });
+  assert.equal(f1.aufrufe.length, 0);
+  const f2 = mockFetch((x) => (x.startsWith('https://ablefy.io/') ? umleitung('https://s3.eu-west-1.amazonaws.com/bucket/GEHEIMTOKEN.pdf?X-Amz-Signature=GEHEIMSIG') : pdfBytes()));
+  await assert.rejects(archivFunktion(f2)('u1', 'ablefy', 'e1', 'https://ablefy.io/a/GEHEIMPFAD', {}, opts()), (e) => {
+    assert.match(e.message, /Weiterleitung nicht erlaubt/);
+    assert.match(e.message, /s3\.eu-west-1\.amazonaws\.com/, 'Zielhost steht in der Meldung');
+    assert.match(e.message, /ablefy\.io/, 'Ausgangshost steht in der Meldung');
+    assert.ok(!/GEHEIM|bucket|Signature|\/a\//.test(e.message), e.message);
+    return true;
+  });
+  const f3 = mockFetch(() => pdfBytes());
+  await assert.rejects(archivFunktion(f3)('u1', 'stripe', 'e1', 'http://pay.stripe.com/GEHEIMTOKEN', {}), (e) => { assert.match(e.message, /pay\.stripe\.com/); assert.ok(!/GEHEIMTOKEN/.test(e.message)); return true; });
+});
+
+test('N-7: Plus-Adressen und Gmail-Punkte umgehen das Limit je Zieladresse nicht', async () => {
+  const env = await erzeugeTestEnv();
+  const dienste = mockExterneDienste({ users });
+  try {
+    const h = { Authorization: 'Bearer tok-n7' };
+    const varianten = ['opfer@example.invalid', 'opfer+a@example.invalid', 'Opfer+b@Example.invalid'];
+    for (let i = 0; i < 3; i++) {
+      const r = await anfrage(env, { path: '/send-email-change-verification', body: { newEmail: varianten[i] }, headers: h, ip: `10.53.0.${i + 1}` });
+      assert.equal(r.status, 200);
+    }
+    const vier = await anfrage(env, { path: '/send-email-change-verification', body: { newEmail: 'opfer+c@example.invalid' }, headers: h, ip: '10.53.0.9' });
+    assert.equal(vier.status, 429, 'Plus-Variante zählt zur selben Adresse');
+    assert.equal(dienste.log.mails.length, 3);
+    // Gmail: Punkte und googlemail.com sind dasselbe Postfach
+    const hb = { Authorization: 'Bearer tok-b' }; // anderes Konto: das UID-Limit (5 je 10 Minuten) soll nicht mitzaehlen
+    const g = ['max.mustermann@gmail.com', 'maxmustermann+x@gmail.com', 'm.a.x.mustermann@googlemail.com'];
+    for (let i = 0; i < 3; i++) {
+      assert.equal((await anfrage(env, { path: '/send-email-change-verification', body: { newEmail: g[i] }, headers: hb, ip: `10.54.0.${i + 1}` })).status, 200);
+    }
+    assert.equal((await anfrage(env, { path: '/send-email-change-verification', body: { newEmail: 'max.mustermann@gmail.com' }, headers: hb, ip: '10.54.0.9' })).status, 429);
+    // Punkte bei anderen Anbietern sind verschiedene Postfaecher: nicht zusammengelegt
+    const ha = { Authorization: 'Bearer tok-admin' };
+    for (let i = 0; i < 3; i++) assert.equal((await anfrage(env, { path: '/send-email-change-verification', body: { newEmail: 'a.b@example.invalid' }, headers: ha, ip: `10.55.0.${i + 1}` })).status, 200);
+    assert.equal((await anfrage(env, { path: '/send-email-change-verification', body: { newEmail: 'ab@example.invalid' }, headers: ha, ip: '10.55.0.9' })).status, 200, 'Punkte bei anderen Anbietern bleiben getrennt');
+  } finally { dienste.restore(); }
+});
+
+test('N-9: Audit-Eintrag auch, wenn der Firestore-Abruf selbst wirft (Netzfehler); Antwort 500 ohne Inhalt', async () => {
+  const env = await erzeugeTestEnv({ ADMIN_EMAILS: 'admin@example.invalid' });
+  const dienste = mockExterneDienste({ users });
+  const bodys = [];
+  const innen = globalThis.fetch;
+  globalThis.fetch = async (u, init = {}) => {
+    bodys.push({ url: String(u), body: init.body ? String(init.body) : '' });
+    if (String(u).includes('/steuerrecht/de')) throw new TypeError('Netzwerk weg');
+    return innen(u, init);
+  };
+  try {
+    const r = await anfrage(env, { path: '/admin/seed-steuerrecht', body: { geheimer_marker: 'STEUERWERT-XYZ-123' }, ip: '198.51.100.20', headers: { Authorization: 'Bearer tok-admin' } });
+    assert.equal(r.status, 500);
+    const protokoll = bodys.find(b => b.url.includes('/admin_protokoll'));
+    assert.ok(protokoll, 'Audit-Eintrag trotz Netzfehler');
+    assert.ok(protokoll.body.includes('seed_steuerrecht') && protokoll.body.includes('netzfehler'));
+    assert.ok(!protokoll.body.includes('STEUERWERT-XYZ-123'));
+  } finally { globalThis.fetch = innen; dienste.restore(); }
 });
