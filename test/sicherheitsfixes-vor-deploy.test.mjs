@@ -237,3 +237,15 @@ test('N-9: Audit-Eintrag auch, wenn der Firestore-Abruf selbst wirft (Netzfehler
     assert.ok(!protokoll.body.includes('STEUERWERT-XYZ-123'));
   } finally { globalThis.fetch = innen; dienste.restore(); }
 });
+
+test('M-4: Seed-Hilfsskript gibt Token und Passwort nie aus, geht nur an Google-Anmeldung und Worker; --pruefen laeuft ohne Netz', async () => {
+  const skript = readFileSync(new URL('../scripts/seed-steuerrecht-aufruf.mjs', import.meta.url), 'utf8');
+  assert.ok(!/console\.(log|error)\([^)]*(token|passwort)/i.test(skript.replace(/'[^'\n]*'|`[^`\n]*`/g, '')), 'Token/Passwort nie in einer Ausgabe');
+  const hosts = [...skript.matchAll(/https:\/\/([a-z0-9.-]+)/g)].map(m => m[1]).filter(h => !/gstatic/.test(h));
+  assert.deepEqual([...new Set(hosts)].sort(), ['identitytoolkit.googleapis.com', 'kontolux-main.jonadrews012.workers.dev']);
+  assert.ok(!/X-Admin-Key|ADMIN_SEED_KEY/.test(skript.replace(/\/\/.*$/gm, '')), 'kein alter Header-Weg');
+  const { spawnSync } = await import('node:child_process');
+  const r = spawnSync(process.execPath, [new URL('../scripts/seed-steuerrecht-aufruf.mjs', import.meta.url).pathname, '--pruefen'], { encoding: 'utf8' });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /Version in der Datei: \d{4}-\d{2}-\d{2}/);
+});

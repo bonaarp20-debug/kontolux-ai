@@ -1,0 +1,85 @@
+diff -ru y/docs/regelbesteuerung/15-phase2/rollout-drehbuch.md x/docs/regelbesteuerung/15-phase2/rollout-drehbuch.md
+--- a/docs/regelbesteuerung/15-phase2/rollout-drehbuch.md	2026-11-29 13:49:40
++++ b/docs/regelbesteuerung/15-phase2/rollout-drehbuch.md	2026-11-29 13:49:40
+@@ -5,7 +5,7 @@
+ **Fortschreibung G1 (15.11.2026, Gegenprüfung G-SYS TR5-sys-002, -003, -005, -006):** `config/features` „alles aus“ jetzt per curl direkt nach dem Worker-Deploy (neuer Schritt 3, vor Rules und App); Rules Stufe 1 enthält auch `agb_zustimmung` (37 Zeilen, rein additiv); `npm run deploy` fährt den ganzen `npm test`; AGB-Stand ist das Datum des Texts (Stolperstein 14); Entscheidung Orchestrator zur Landing: Schritt 6 = Freischaltblock S1 bis S7 am Deploy-Tag, direkt danach Landing mit Rechtstexten, Hilfe und Werbeseiten zusammen mit der App; die Werbeseiten nennen nur Funktionen, die dann aktiv sind (Festschreibung „folgt“, Landing-Commit L7 `4aeea5a`), S8 kommt später. Die Vorprüfung führt jetzt 10 Firestore- und 3 Storage-Emulator-Tests.
+ Grundlage: `orchestrator-stand.md`, `masterplan.md` (1.3, 1.6, 4 Nr. 6, 9), `migration-rollout.md` 6, `bp13-bericht.md` 3, 5, 6, `w0-bericht.md` 3.4, 4, 5, `bp14-bericht.md`, `bp22a-bericht.md` 5.3, `e1-bericht.md`, `13-testrunde/welle3-G-SYS.md` 5, `13-testrunde/offen.md`, Memory „Kontolux Repos & Deploy“, dazu der Code (`regel/loader.js`, `KontoluxWorker/regel/gemeinsam.js`, `kern-modus.js`, `admin-features.js`, `worker.js`).
+ 
+-Ausführender: Orchestrator (Jona hat das Deploy für alle freigegeben), nach der Gegenprüfung. Jona wird gebraucht für: Anmeldung mit dem Admin-Konto (Adresse aus `ADMIN_EMAILS` in `KontoluxWorker/wrangler.toml`), den Seed-Schlüssel `ADMIN_SEED_KEY` und die vier Testkonten der Rückfallprobe.
++Ausführender: Orchestrator (Jona hat das Deploy für alle freigegeben), nach der Gegenprüfung. Jona wird gebraucht für: Anmeldung mit dem Admin-Konto (Adresse aus `ADMIN_EMAILS` in `KontoluxWorker/wrangler.toml`), das Passwort des Admin-Kontos für den Seed (nur ins Terminal, siehe `KontoluxWorker/docs/anleitung-seed-steuerrecht.md`) und die vier Testkonten der Rückfallprobe.
+ 
+ Kurzform der Reihenfolge (Begründung je Schritt unten):
+ 
+@@ -67,7 +67,7 @@
+ 10. **Reihenfolge App vor Rules:** In Phase 1 brach die alte App an den strengen Betragsregeln (`betrag_netto: null`). Für Release A ist der Stufe-1-Diff rein additiv (`git diff --numstat origin/main..HEAD -- firestore.rules storage.rules`, `origin/main` = Stand vor Release A: 37 Zeilen hinzu, 0 entfernt, Stand 15.11.2026 mit der Regel `agb_zustimmung` aus R2; `storage.rules` unverändert), Stufe 1 darf also vor der App laufen und muss es sogar, damit die neue App `config/features` lesen kann. **Stufe 2 dagegen nur nach der App** mit Haken `festschreibungPruefen` (`festschreibung-ui`) und umgestelltem Storno-Weg (`weicheLoeschung` mit `gesperrt`), sonst scheitern Storno und Bearbeitung gesperrter Belege mit `permission-denied`.
+ 11. ~~Notaus mit Stufe 2 live: der Altpfad versucht, das gesperrte Original beim Storno zu ändern.~~ **Erledigt (E2, Patch aus S2):** `belegInFestgeschriebenemMonat` (`index.html`, Marke `KX-S2 gesperrt`) liest auch ohne Haken `gesperrt` am Beleg; Storno legt dann nur den Storno-Beleg an, Bearbeiten und Löschen zeigen den Festschreibungshinweis. Die Storno-Kaskade gibt die Sperre einer mitgesperrten Mahnung weiter (`gesperrt: await belegInFestgeschriebenemMonat(m)`). **Folge für den Notaus schon unter Stufe 1:** vom Worker gesperrte Belege bleiben auch mit `kern_max: 'aus'` oder `festschreibung: 'aus'` in der App gesperrt (sichere Richtung, GoBD); entsperren kann man sie erst wieder mit aktiver Festschreibung (Rücknahme mit Grund).
+ 12. **Rules Stufe 1 nie zurückrollen, solange Funktionen an sind.** Ohne die `config`-Regel kann die App den Schalter nicht mehr lesen und nimmt den letzten Wert aus dem Cache, also womöglich `an`. Erst Notaus, Clients lesen lassen, dann Regeln.
+-13. **Seed: Berechtigung ist der Header `X-Admin-Key` (Worker-Secret `ADMIN_SEED_KEY`), nicht `ADMIN_EMAILS`.** Der Seed gehört zum neuen Worker (der neue Seed hat die Kennzahlen-Teilliste nicht mehr, die steht jetzt im Prompt-Modul): erst nach Schritt 2 einspielen, bei einem Worker-Rollback den alten Seed zurückspielen.
++13. **Seed: Berechtigung ist die Anmeldung des Admin-Kontos (Firebase-Token plus Admin-Prüfung `ADMIN_EMAILS` mit bestätigter E-Mail), nicht mehr der Header `X-Admin-Key`.** Seit dem Worker-Deploy der Sicherheitsfixes (F-M5) liest der Worker `ADMIN_SEED_KEY` nicht mehr; jeder Seed wird mit Hash (ohne Inhalt) in `admin_protokoll` (Aktion `seed_steuerrecht`) festgehalten. Das Secret wird erst nach einem erfolgreichen Probe-Seed mit dem neuen Weg gelöscht (Anleitung: `KontoluxWorker/docs/anleitung-seed-steuerrecht.md`). Der Seed gehört zum neuen Worker (der neue Seed hat die Kennzahlen-Teilliste nicht mehr, die steht jetzt im Prompt-Modul): erst nach Schritt 2 einspielen, bei einem Worker-Rollback den alten Seed zurückspielen.
+ 14. **Rechtstexte und Zustimmungsdialog:** Die neue App zeigt beim nächsten Login den Dialog mit Links auf Datenschutz und AVV. Bis die Landing live ist, verlinkt er auf die alten Texte (Stand 11.11.). Landing deshalb am selben Termin direkt nach dem Freischaltblock (Schritt 6, höchstens etwa 90 Minuten nach dem App-Hosting). **Stand und Deploy-Tag (G1, TR5-sys-006):** „Stand: 14. November 2026“ ist das Datum des TEXTS, nicht des Deploys. Wird später deployt (etwa am 01.12.2026) und sind Nutzungsbedingungen, Datenschutzerklärung und AVV unverändert, bleibt alles, wie es ist: `AGB_VERSION '2026-11-14-1'` in `index.html` bleibt, die drei Rechtstexte und das Impressum behalten „Stand: 14. November 2026“. Nur wenn einer der Texte inhaltlich geändert wird, bekommt er ein neues Datum, und dann gemeinsam: neuer Stand in allen drei Rechtstexten (und im Impressum, falls geändert), neue `AGB_VERSION` mit demselben Datum (dann erscheint der Zustimmungsdialog erneut), Archiv der Nutzungsbedingungen ergänzen. Die Vorprüfung prüft die Gleichheit `AGB_VERSION` = Stand (ROT bei Ungleichheit) und meldet ein anderes Tagesdatum nur als WARNUNG („AGB-Stand (Datum des Texts)“); diese Warnung ist bei unveränderten Texten kein Grund zum Handeln.
+ 15. ~~KU-Eingangsrechnungen mit 19 % werden nach der Umstellung „unklar“.~~ **Erledigt (K-D, Kern 2026.11.14-3):** Das war ein Fehler. Eingang eines Kleinunternehmers mit 19/7, Zahl, Prozent-Text oder ohne Satz ist jetzt `E_INLAND_OHNE_VORSTEUER` (Brutto als Betriebsausgabe im Zahlungsjahr, § 15 Abs. 2 S. 1 Nr. 1 i. V. m. § 19 Abs. 1 UStG, § 9b EStG); T-KU rechnet Ausgaben 119,00 ohne Klärung. `STATUS_WIDERSPRUCH` bleibt nur für Ausgangsrechnungen. Zusätzlich: Altbelege mit 19/7 vor dem ersten Statuseintrag sind jetzt `UNBEKANNT` statt still regelbesteuert (`kd-bericht.md`).
+ 16. **Bereitschaft braucht bei Bestandskonten eine abgeschlossene Umstellung.** Alle Funktionen mit `bereitschaft: true` (in `regel/loader.js` `FEATURES`: `beleg_formular`, `voranmeldung`, `fristen`, `festschreibung`, `festschreibung_abgabe`, `euer`, `dashboard`, `wechsel`, `umfang`, dazu die Release-B/C-Namen) wirken für Bestandskonten erst nach Profil bestätigt UND umgestellt UND Selbsttest bestanden. **Ausnahme Neukonten (N1):** Ein Konto, das beim ersten Bestätigen des Steuerprofils noch keine Belege hat, bekommt vom Worker den Merker `neukonto` und ist sofort bereit (ohne Umstellung; Selbsttest nur, falls später Belege ohne v2 dazukommen). Folge für die Stufen: Ab S2 (Steuerprofil an) sieht jedes neue Konto nach dem Onboarding alle Funktionen, die zu diesem Zeitpunkt schon `an` sind. Darum bleiben alle Stufen bis zu ihrem Schritt `aus` (Startzustand Schritt 3); S1 bis S7 kommen im Freischaltblock am Deploy-Tag, S8 später. Eine Auswahl „Altbestand-Grenze“ ist nicht gebaut (`bp14-bericht.md` 7).
+@@ -87,7 +87,7 @@
+   - Worker: `cd /Users/jona/Desktop/KontoluxWorker && npx wrangler deployments list` → oberste Version (Stand 14.11.: `02090606-2664-42d5-8a40-5d61bfd30ca1`).
+   - Hosting App und Landing: Firebase-Konsole → Hosting → Release-Verlauf, aktuelle Version notieren (Kennung steht in der Zeile; alternativ `node scripts/hosting-versionen-aufraeumen.mjs kontolux-ai 1000`, das ohne `--ausfuehren` nur auflistet). **`hosting-versionen-aufraeumen.mjs` nicht mit `--ausfuehren` vor dem Release laufen lassen**, die Vorversion muss für den Rollback bleiben.
+   - Rules: Commit des Live-Stands ist `origin/main` (`git log -1 origin/main -- firestore.rules`); die Konsole zeigt den Verlauf ebenfalls.
+-- [ ] Jona: Admin-Konto im Browser angemeldet erreichbar, `ADMIN_SEED_KEY` griffbereit (nicht in Dateien oder Chat ablegen).
++- [ ] Jona: Passwort des Admin-Kontos griffbereit (nur ins Terminal tippen, nicht in Dateien oder Chat ablegen); Admin-Konto auch im Browser angemeldet erreichbar (Protokoll-Nachweis).
+ 
+ ## 4. Schritt 1: Vorprüfung
+ 
+@@ -229,19 +229,18 @@
+ 
+ ## 10. Schritt 7: Seed `steuerrecht/de` einspielen
+ 
+-Wer: wer den Worker-Secret `ADMIN_SEED_KEY` kennt (Jona). Der Endpunkt schreibt per Dienstkonto `steuerrecht/de.inhalt` (ganzer Dateiinhalt als Text).
++Wer: Jona mit dem Admin-Konto (E-Mail bestätigt, in `ADMIN_EMAILS`). Der Endpunkt schreibt per Dienstkonto `steuerrecht/de.inhalt` (ganzer Dateiinhalt als Text) und ist seit F-M5 nur mit Anmeldung des Admin-Kontos erreichbar (Firebase-Token plus Admin-Prüfung). Das Hilfsskript meldet am Terminal an (Passwort unsichtbar, nur an Googles Anmeldedienst) und ruft den Endpunkt auf; vollständige Anleitung: `KontoluxWorker/docs/anleitung-seed-steuerrecht.md`.
+ 
+ ```sh
+ cd /Users/jona/Desktop/KontoluxWorker
+-grep -m1 '"version"' steuerrecht_de.json                                          # "2026-11-14"
+-read -s ADMIN_SEED_KEY                                                            # Eingabe ohne Anzeige, nicht in die Shell-History
+-curl -s -X POST https://kontolux-main.jonadrews012.workers.dev/admin/seed-steuerrecht \
+-  -H 'Content-Type: application/json' -H "X-Admin-Key: $ADMIN_SEED_KEY" \
+-  --data-binary @steuerrecht_de.json | grep -c '2026-11-14'                        # >= 1 (Antwort ist das gespeicherte Dokument)
+-unset ADMIN_SEED_KEY
++node scripts/seed-steuerrecht-aufruf.mjs --pruefen   # Version in der Datei (derzeit 2026-11-20), kein Netz
++node scripts/seed-steuerrecht-aufruf.mjs --probe     # ohne Anmeldung muss 401 kommen; Admin-Prüfung lesend, schreibt nichts
++node scripts/seed-steuerrecht-aufruf.mjs             # Seed; erwartet "Seed: HTTP 200" und die Version in der Antwort
+ ```
+ 
+-401 = falscher Schlüssel. Wirkung: neue Chats laden die neue Wissensbasis (alte Isolates nutzen ihren Fallback bis zum nächsten erfolgreichen Lesen). Token-Budget gilt mit und ohne neuen Seed (`bp22a-bericht.md` 1).
++Prüfschritte: ohne Anmeldung 401 (das Skript prüft es in jedem Lauf); mit Admin 200; in der Admin-Konsole, Protokoll, Aktion `seed_steuerrecht`, steht ein neuer Eintrag mit Admin-Adresse und Hash. **Erst danach** das Worker-Secret `ADMIN_SEED_KEY` in Cloudflare löschen (der Code liest es nicht mehr; ein erneuter `--probe` bestätigt, dass der Seed weiter geht).
++
++401 = Anmeldung ungültig, 403 = Konto ist kein Admin oder E-Mail unbestätigt. Wirkung: neue Chats laden die neue Wissensbasis (alte Isolates nutzen ihren Fallback bis zum nächsten erfolgreichen Lesen). Token-Budget gilt mit und ohne neuen Seed (`bp22a-bericht.md` 1).
+ Rückfall (nur bei Worker-Rollback): `git show 6c85df0:steuerrecht_de.json > /tmp/seed-alt.json` und denselben Aufruf mit dieser Datei.
+ 
+ ## 11. Schritt 8: Push aller Repos
+diff -ru y/docs/regelbesteuerung/19-phase3/abnahme-checkliste-jona.md x/docs/regelbesteuerung/19-phase3/abnahme-checkliste-jona.md
+--- a/docs/regelbesteuerung/19-phase3/abnahme-checkliste-jona.md	2026-11-29 13:49:40
++++ b/docs/regelbesteuerung/19-phase3/abnahme-checkliste-jona.md	2026-11-29 13:49:40
+@@ -463,19 +463,17 @@
+ 
+ ## 17. Admin: Seed neu einspielen (Version 2026-11-20, nur du)
+ 
+-Die KI-Wissensbasis `steuerrecht_de.json` (Version 2026-11-20, liegt im Worker-Ordner) wird nicht automatisch deployt. Der Worker liest sie aus Firestore `steuerrecht/de`. Den Schlüssel kenne ich nicht; du holst ihn aus deinem Passwort-Manager.
++Die KI-Wissensbasis `steuerrecht_de.json` (Version 2026-11-20, liegt im Worker-Ordner) wird nicht automatisch deployt. Der Worker liest sie aus Firestore `steuerrecht/de`. Seit den Sicherheitsfixes (F-M5) gibt es keinen Seed-Schlüssel mehr: du meldest dich mit dem Admin-Konto an (E-Mail und Passwort tippst du nur ins Terminal). Ausführliche Anleitung: `KontoluxWorker/docs/anleitung-seed-steuerrecht.md`.
+ 
+ - [ ] **17.1 Seed senden** (Terminal, nur du)
+   - Tun:
+     ```sh
+     cd /Users/jona/Desktop/KontoluxWorker
+-    read -s KEY        # Schlüssel einfügen, Enter (er wird nicht angezeigt)
+-    curl -s -o /dev/null -w "%{http_code}\n" -X POST https://kontolux-main.jonadrews012.workers.dev/admin/seed-steuerrecht \
+-      -H "X-Admin-Key: $KEY" -H "Content-Type: application/json" --data-binary @steuerrecht_de.json
+-    unset KEY
++    node scripts/seed-steuerrecht-aufruf.mjs --probe   # zuerst: ohne Anmeldung 401, Admin-Prüfung 200, schreibt nichts
++    node scripts/seed-steuerrecht-aufruf.mjs           # E-Mail und Passwort des Admin-Kontos eingeben (Passwort wird nicht angezeigt)
+     ```
+-  - Soll: Ausgabe **200**.
+-  - Wenn anders → sag mir: 401 heißt Schlüssel falsch (nicht erneut raten, erst im Passwort-Manager prüfen), alles andere sag mir mit der Zahl. Den Schlüssel NIE in den Chat schreiben.
++  - Soll: "Seed: HTTP 200" und "Antwort enthält die Version ...: gespeichert". In der Admin-Konsole (Protokoll, Aktion `seed_steuerrecht`) steht ein neuer Eintrag.
++  - Wenn anders → sag mir die Meldung: 403 heißt, das Konto ist kein Admin oder die E-Mail ist unbestätigt; 401 heißt Anmeldung ungültig (Skript neu starten). Das Passwort NIE in den Chat schreiben. Erst nach einem erfolgreichen Seed das Secret `ADMIN_SEED_KEY` in Cloudflare löschen.
+ - [ ] **17.2 Kontrolle in Firestore**
+   - Tun: Firebase-Konsole (Projekt kontolux-ai), Firestore, Sammlung **steuerrecht**, Dokument **de**, Feld **inhalt**.
+   - Soll: Der Text beginnt mit `{"version":"2026-11-20","beschreibung":...` (der Worker speichert die ganze Datei als Text).
