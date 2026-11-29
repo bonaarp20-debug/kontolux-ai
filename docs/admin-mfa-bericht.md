@@ -22,7 +22,7 @@ Stand 29.11.2026. Zwei Zweige `admin-mfa` (Worktrees unter `/Users/jona/Desktop/
 
 - Worker: neue `test/admin-mfa.test.mjs`, 11 Tests: Schalter fehlt/`0`/`true` = Admin ohne Faktor kommt durch (HTTP 200 auf `/admin/features`, auch mit Faktor); Schalter `1` ohne Faktor, mit leerem Claim, mit Nicht-JWT = 403; mit `totp`-Claim = 200; Nicht-Admin mit Faktor = 403; Wächter auf Quelltext und `wrangler.toml`. Mutation (Faktorprüfung durch `false` ersetzt): 4 Tests schlagen fehl.
 - Worker vollständig (`npm test`): 1202 von 1202 und 118 von 118 bestanden, Testskripte 18 ok, 0 fehlgeschlagen. Zusätzlich `node test-admin-zugang.mjs`: 7 bestanden.
-- Admin-Seite: das Repo hat keine UI-Tests für `admin/`; neue statische Wächter `scripts/test-admin-mfa.mjs` (10 bestanden). Mutation (Fehlertext-Bedingung verändert): 2 Fehlschläge. `scripts/test-csp.mjs --ohne-browser` grün (keine neuen Fremdquellen). Ergebnis des Laufs aller `scripts/test-*.mjs` im App-Repo siehe Übergabe-Meldung.
+- Admin-Seite: das Repo hat keine UI-Tests für `admin/`; neue statische Wächter `scripts/test-admin-mfa.mjs` (10 bestanden). Mutation (Fehlertext-Bedingung verändert): 2 Fehlschläge. `scripts/test-csp.mjs --ohne-browser` grün (keine neuen Fremdquellen). Lauf aller 343 `scripts/test-*.mjs` im App-Repo-Zweig (jeweils `--ohne-browser`, ohne Emulatoren): 316 grün, 26 rot (25 Exit 1, 1 Zeitüberschreitung; Firestore-/Storage-Regeln, Bughunt-Server, einzelne Kern-Tests). Dieselben 26 laufen auf `main` genauso rot (am selben Rechner nachgeprüft, Ursache nicht untersucht, vermutlich fehlende Emulatoren/Umgebung); keiner berührt `admin/index.html`.
 
 ## NICHT live geprüft
 
