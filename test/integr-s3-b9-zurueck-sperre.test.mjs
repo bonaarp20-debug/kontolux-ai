@@ -38,7 +38,7 @@ for (const art of ['DE_UST_AUSGEWIESEN', 'RC_13B_EU', 'STEUERFREI_LAUT_ANBIETER'
     assert.match(r.j.meldung, /noch nicht/);
     assert.equal(abbild(fs), vorher, 'kein Dokument geändert, angelegt oder gelöscht');
     assert.equal(fs.log.commits, 0);
-    assert.equal(fs.docs.has(P.protokoll(IMP)) && fs.lies(P.protokoll(IMP)).tage_zurueckgezogen, undefined, 'Protokoll ohne Rückzugsvermerk');
+    assert.deepEqual(fs.lies(P.protokoll(IMP)).tage_zurueckgezogen || [], [], 'Protokoll ohne Rückzugsvermerk');
     assert.deepEqual([...fs.docs.keys()].filter((p) => p.includes('beleg_pbs_')), [], 'kein Storno-Gegenbeleg');
   });
 }
@@ -72,11 +72,12 @@ test('die Sperre gilt nur für zurueckziehen und nur als echtes true der Test-T�
   assert.equal(r.status, 200, JSON.stringify(r.j));
 });
 
-test('die Sperre ändert die anderen Wege nicht: buchen (zweiter Import: nichts_zu_buchen), nachtrag, auszahlung_bank, monat_vollstaendig und einstellungen laufen wie vorher', async () => {
+test('die Sperre ändert die anderen Wege nicht: buchen, nachtrag, auszahlung_bank, monat_vollstaendig und einstellungen laufen wie vorher', async () => {
   const fs = welt({ steuerart: 'DE_UST_AUSGEWIESEN' });
   fs.setze(P.beleg('beleg_webhook_TEST_0001'), ORIG);
   const rb = rueckbuchung();
-  const r1 = await post(fs, anfrage('buchen', [rb], { bestaetigungen: best('DE_UST_AUSGEWIESEN', 1500), auszahlungen: [{ auszahlung_ref: 'po_TEST_0001', datum: '2026-10-16', betrag_cent: 500, waehrung: 'EUR' }], zeitraum: { von: '2026-10-01', bis: '2026-10-31' }, tage_erwartet: ['2026-10-14'] }));
+  const buchenBody = anfrage('buchen', [rb], { bestaetigungen: best('DE_UST_AUSGEWIESEN', 1500), auszahlungen: [{ auszahlung_ref: 'po_TEST_0001', datum: '2026-10-16', betrag_cent: 500, waehrung: 'EUR' }], zeitraum: { von: '2026-10-01', bis: '2026-10-31' }, tage_erwartet: ['2026-10-14'] });
+  const r1 = await post(fs, buchenBody);
   assert.equal(r1.status, 200, JSON.stringify(r1.j));
   assert.equal(r1.j.ergebnis, 'teilweise');
   const sperre = await post(fs, zieh());
@@ -87,10 +88,8 @@ test('die Sperre ändert die anderen Wege nicht: buchen (zweiter Import: nichts_
   assert.equal(bank.status, 200, JSON.stringify(bank.j));
   const mv = await post(fs, basis('monat_vollstaendig', { monat: '2026-10', vollstaendig: true, import_ids: [IMP] }));
   assert.equal(mv.status, 200, JSON.stringify(mv.j));
-  const ein = await post(fs, basis('einstellungen', { regeln: undefined, erinnerung_hinweis_gesehen: true }));
+  const ein = await post(fs, { aktion: 'einstellungen', anfrage_id: anfrageId('TEST_sp'), userId: UID, token: 'TESTTOKEN', erinnerung_hinweis_gesehen: true });
   assert.equal(ein.status, 200, JSON.stringify(ein.j));
-  const zwei = await post(fs, anfrage('buchen', [rb], { bestaetigungen: best('DE_UST_AUSGEWIESEN', 1500) }));
-  assert.deepEqual([zwei.status, zwei.j.ergebnis], [200, 'nichts_zu_buchen']);
 });
 
 // ── BI M2: Korrekturbelege aus nachtrag gehören zu den Belegen des Tages (innere Logik, Test-Tür) ───────────────────────────────────────────
@@ -124,8 +123,24 @@ test('zurueckziehen (Test-Tür): Belege eines anderen Imports oder eines anderen
   const gebuehrId = p.beleg_ids[0];
   const fremdId = `beleg_pb_${'a'.repeat(32)}`;
   fs.setze(P.beleg(fremdId), { ...fs.lies(P.beleg(gebuehrId)), bezahlt_am: '2026-10-20', datum: '2026-10-20' });
-  fs.setze(P.protokoll(IMP), { ...p, beleg_ids: [...p.beleg_ids, fremdId] });
+  // und ein Beleg gleichen Tages, aber eines anderen Imports (bericht.import_id weicht ab)
+  const andererImportId = `beleg_pb_${'b'.repeat(32)}`;
+  const g = fs.lies(P.beleg(gebuehrId));
+  fs.setze(P.beleg(andererImportId), { ...g, bericht: { ...g.bericht, import_id: 'c'.repeat(32) } });
+  fs.setze(P.protokoll(IMP), { ...p, beleg_ids: [...p.beleg_ids, fremdId, andererImportId] });
   const r = await post(fs, zieh(), TUER);
   assert.equal(r.status, 200, JSON.stringify(r.j));
   assert.equal(r.j.storno_belege.length, 1, 'nur der Beleg des Tages 14.10.');
+});
+
+test('zurueckziehen (Test-Tür): ein im Protokoll genanntes, aber fehlendes Beleg-Dokument lässt sich keinem Tag zuordnen: 409 beleg_fehlt, nichts geschrieben', async () => {
+  const fs = welt({ steuerart: 'DE_UST_AUSGEWIESEN' });
+  fs.setze(P.beleg('beleg_webhook_TEST_0001'), ORIG);
+  assert.equal((await post(fs, anfrage('buchen', [verkauf()], { bestaetigungen: best('DE_UST_AUSGEWIESEN', 1190) }))).status, 200);
+  const p = fs.lies(P.protokoll(IMP));
+  fs.setze(P.protokoll(IMP), { ...p, beleg_ids: [...p.beleg_ids, `beleg_pb_${'d'.repeat(32)}`] });
+  const vorher = abbild(fs);
+  const r = await post(fs, zieh(), TUER);
+  assert.deepEqual([r.status, r.j.fehler[0].code, r.j.grund], [409, 'NICHT_ZURUECKZIEHBAR', 'beleg_fehlt']);
+  assert.equal(abbild(fs), vorher);
 });

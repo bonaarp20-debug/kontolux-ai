@@ -99,7 +99,12 @@ function stornoSteuer(os, { originalId, tag, heute }) {
   return s;
 }
 
+// SPERRE (Abschluss B9, Opus-Gegenlesung BI H1): Ein Gegenbeleg verändert die Gesamtauswertung nicht (Kern behandelt ihn nach R-KOR-13, der EÜR-Teil wird nie gespiegelt, UNBEKANNT bleibt als
+// Zwischenwert stehen). Bis der Kern-Zweig "Bericht-Storno" gebaut ist (eigenes Paket), lehnt die Aktion für ALLE Steuerfälle ab, bevor etwas gelesen oder geschrieben wird. Die innere Logik
+// bleibt erhalten und ist nur über die Test-Tür deps.berichtStornoVorhanden === true erreichbar (nur im Code gesetzt, nie aus der Anfrage; mit dem Kern-Zweig wird die Sperre entfernt).
+export const ZURUECKZIEHEN_MELDUNG = 'Ein Import lässt sich noch nicht zurückziehen: Der Rückzug würde die Umsatzsteuer- und EÜR-Werte nicht aufheben und wäre deshalb falsch. Er wird erst mit dem Bericht-Storno freigeschaltet. Es wurde nichts geändert.';
 export async function aktionZurueckziehen(c, w) {
+  if (!c.deps || c.deps.berichtStornoVorhanden !== true) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'bericht_storno_fehlt', meldung: ZURUECKZIEHEN_MELDUNG });
   const { fs, uid, body: a, zeit, env } = c;
   const k = await w.kontextLesen(c, a.import_id);
   const alt = protokollRoh(k);
@@ -116,6 +121,17 @@ export async function aktionZurueckziehen(c, w) {
     if (!d || !istObjekt(d.daten)) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'paket_fehlt' });
     for (const id of Array.isArray(d.daten.beleg_ids) ? d.daten.beleg_ids : []) belegIds.add(id);
     for (const t of String(d.daten.zeilen || '').split('\n').filter(Boolean)) { try { zeilenAlle.push(JSON.parse(t)); } catch { /* unlesbare Zeile: keine Summe */ } }
+  }
+  // BI M2: Korrekturbelege aus nachtrag stehen in keinem Paket, nur im Protokoll (beleg_ids). Belege des Tages = Pakete dieses Tages plus Belege des Protokolls mit diesem Import und diesem Tag.
+  // Ein im Protokoll genannter, aber fehlender oder unlesbarer Beleg kann dem Tag nicht zugeordnet werden: sicher ist 409 beleg_fehlt (nichts geschrieben).
+  const weitere = (Array.isArray(alt.beleg_ids) ? alt.beleg_ids : []).filter((id) => typeof id === 'string' && !belegIds.has(id));
+  if (weitere.length) {
+    const wd = await fs.batchGet(weitere.map((id) => PF.beleg(uid, id)));
+    for (const id of weitere) {
+      const d = wd.get(PF.beleg(uid, id));
+      if (!d || !istObjekt(d.daten)) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'beleg_fehlt' });
+      if (d.daten.bezahlt_am === a.tag && istObjekt(d.daten.bericht) && d.daten.bericht.import_id === a.import_id && d.daten.bericht_art !== 'storno') belegIds.add(id);
+    }
   }
   const ids = [...belegIds].sort();
   const belegDocs = ids.length ? await fs.batchGet(ids.map((id) => PF.beleg(uid, id))) : new Map();
