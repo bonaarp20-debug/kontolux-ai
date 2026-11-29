@@ -1986,7 +1986,7 @@ async function verifyFirebaseToken(authHeader, env) {
   // falls dieser Cache je wieder ungefiltert genutzt wird.
   const cached = tokenCache.get(token);
   if (cached && Date.now() < cached.expiry && cached.emailVerified) {
-    return { uid: cached.uid, email: cached.email, emailVerified: cached.emailVerified, emailVerifiedRoh: cached.emailVerifiedRoh, createdAt: cached.createdAt };
+    return { uid: cached.uid, email: cached.email, emailVerified: cached.emailVerified, emailVerifiedRoh: cached.emailVerifiedRoh, createdAt: cached.createdAt, zweiterFaktor: cached.zweiterFaktor };
   }
 
   try {
@@ -2007,11 +2007,25 @@ async function verifyFirebaseToken(authHeader, env) {
     const emailVerifiedRoh = !!data.users?.[0]?.emailVerified; // echtes Firebase-Flag, ohne Google-Sonderregel (für Admin)
     const emailVerified = isGoogleUser || emailVerifiedRoh;
     if (uid) {
-      tokenCache.set(token, { uid, email, emailVerified, emailVerifiedRoh, createdAt: Number(data.users?.[0]?.createdAt) || 0, expiry: Date.now() + 60 * 1000 });
+      // Zweiter Faktor (Admin-MFA): Claim firebase.sign_in_second_factor ('totp'/'phone'). Das Token wurde oben von Google geprüft (accounts:lookup), die Nutzlast darf daher gelesen werden.
+      const zweiterFaktor = tokenZweiterFaktor(token);
+      tokenCache.set(token, { uid, email, emailVerified, emailVerifiedRoh, zweiterFaktor, createdAt: Number(data.users?.[0]?.createdAt) || 0, expiry: Date.now() + 60 * 1000 });
       if (tokenCache.size > 1000) tokenCache.clear(); // Speicher begrenzen
     }
-    return uid ? { uid, email, emailVerified, emailVerifiedRoh, createdAt: Number(data.users?.[0]?.createdAt) || 0 } : null;
+    return uid ? { uid, email, emailVerified, emailVerifiedRoh, createdAt: Number(data.users?.[0]?.createdAt) || 0, zweiterFaktor: tokenZweiterFaktor(token) } : null;
   } catch(e) { return null; }
+}
+
+// Liest firebase.sign_in_second_factor aus der Nutzlast eines ID-Tokens (nur nach erfolgreicher Google-Prüfung des Tokens verwenden).
+// Gibt den Faktortyp ('totp', 'phone') oder '' zurück.
+function tokenZweiterFaktor(token) {
+  try {
+    const teil = String(token).split('.')[1] || '';
+    const b64 = teil.replace(/-/g, '+').replace(/_/g, '/');
+    const json = new TextDecoder().decode(Uint8Array.from(atob(b64 + '='.repeat((4 - b64.length % 4) % 4)), c => c.charCodeAt(0)));
+    const f = JSON.parse(json)?.firebase?.sign_in_second_factor;
+    return typeof f === 'string' ? f : '';
+  } catch (e) { return ''; }
 }
 
 // ── Google-Admin-Zugriff (Firebase Admin Service Account) ────────────────
@@ -6656,7 +6670,10 @@ function istAdmin(verified, env) {
   // Admin nur mit echt bestätigter E-Mail (Firebase-Flag), nicht über die Google-Anbieter-Sonderregel für normale Nutzer
   if (!verified || !verified.emailVerifiedRoh || !verified.email) return false;
   const erlaubt = String(env.ADMIN_EMAILS || '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean);
-  return erlaubt.includes(verified.email.toLowerCase());
+  if (!erlaubt.includes(verified.email.toLowerCase())) return false;
+  // Zweiter Faktor (F-M1): nur wenn ADMIN_MFA_PFLICHT === '1'. Standard aus, damit ein Deploy niemanden aussperrt.
+  if (String(env.ADMIN_MFA_PFLICHT || '') === '1' && !verified.zweiterFaktor) return false;
+  return true;
 }
 
 // E-Mail-Adressen zu UIDs (Batch, bis 100 je Aufruf). Gesperrte Konten werden mitgeliefert.
