@@ -707,6 +707,7 @@ export default {
           const emailVerifiedRequiredPaths = ['/chat', '/image', '/document', '/frist', '/datev-export', '/steuerprofil', '/festschreibung', '/entsperren', '/migration', '/agb-zustimmung'];
           emailVerifiedRequiredPaths.push(...ZAEHLER_PFADE); // KX-RB
           emailVerifiedRequiredPaths.push('/oss-meldung', '/ezb-kurs'); // WORKER-C
+          emailVerifiedRequiredPaths.push('/send-email-change-verification'); // F-N13: Änderungsmail nur von bestätigter Adresse
           emailVerifiedRequiredPaths.push(...KASSE_PFADE); // KASSE-P1b
           emailVerifiedRequiredPaths.push(KASSE_ZBON_PFAD); // KASSE-P5-KI
           if (emailVerifiedRequiredPaths.includes(url.pathname) && !verified.emailVerified) {
@@ -801,7 +802,7 @@ export default {
       if (url.pathname === '/send-verification-email') return handleSendVerificationEmail(verifiedEmail, env, cors);
       if (url.pathname === '/send-password-reset') return handleSendPasswordReset(body, env, cors);
       if (url.pathname === '/send-email-change-verification') return handleSendEmailChangeVerification(verifiedEmail, body, env, cors);
-      if (url.pathname === '/admin/seed-steuerrecht') return handleSeedSteuerrecht(request, body, env, cors);
+      if (url.pathname === '/admin/seed-steuerrecht') return handleSeedSteuerrecht(authHeader, body, env, cors);
       // Regelbesteuerung Phase 2 (W0): Logik in regel/*.js; UID kommt aus dem geprüften Token (protectedPaths), Firestore per Dienstkonto
       if (url.pathname === '/steuerprofil') return handleSteuerprofil(body, env, cors);
       if (url.pathname === '/festschreibung' || url.pathname === '/entsperren') return handleFestschreiben(url.pathname, body, env, cors);
@@ -2181,7 +2182,8 @@ async function loadDashboardContext(env, userId) {
   }
 }
 
-// ── /admin/seed-steuerrecht (einmalige Datenpflege, per ADMIN_SEED_KEY-Header geschützt) ──
+// ── /admin/seed-steuerrecht (Datenpflege der KI-Wissensbasis, nur mit Admin-Login: Firebase-Token + istAdmin) ──
+// Sicherheitscheck F-M5: der frühere Header-Schlüssel (ADMIN_SEED_KEY) ist entfernt; das Secret kann in Cloudflare gelöscht werden.
 // Schreibt/aktualisiert Firestore steuerrecht/de, Feld "inhalt" = kompletter JSON-Inhalt der
 // mitgeschickten Datei als String. Nutzt denselben Admin-Service-Account/JWT wie oben, nur mit
 // dem Firestore-('datastore')-statt dem Identity-Toolkit-Scope.
@@ -2200,11 +2202,10 @@ async function istGleichesGeheimnis(a, b) {
   return diff === 0;
 }
 
-async function handleSeedSteuerrecht(request, body, env, cors) {
-  const adminKey = request.headers.get('X-Admin-Key') || '';
-  if (!env.ADMIN_SEED_KEY || !(await istGleichesGeheimnis(adminKey, env.ADMIN_SEED_KEY))) {
-    return new Response('Unauthorized', { status: 401, headers: cors });
-  }
+async function handleSeedSteuerrecht(authHeader, body, env, cors) {
+  const verified = await verifyFirebaseToken(authHeader, env);
+  if (!verified) return adminAntwort({ error: 'Unauthorized' }, 401, cors);
+  if (!istAdmin(verified, env)) return adminAntwort({ error: 'forbidden' }, 403, cors);
   const inhalt = typeof body === 'string' ? body : JSON.stringify(body);
   try {
     const token = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
@@ -2217,6 +2218,10 @@ async function handleSeedSteuerrecht(request, body, env, cors) {
       }
     );
     const resultText = await res.text();
+    // Audit: wer, wann, SHA-256 des Inhalts (nie der Inhalt selbst); der Eintrag entsteht auch bei fehlgeschlagenem Schreiben
+    try {
+      await protokollSchreiben(env, { admin: verified.email, aktion: 'seed_steuerrecht', uid: null, details: { inhalt_sha256: await sha256Hex(inhalt), zeichen: inhalt.length, firestore_status: res.status } });
+    } catch (e) { console.error('seed-steuerrecht Audit:', e.message); }
     return new Response(resultText, {
       status: res.status,
       headers: { ...cors, 'Content-Type': 'application/json' }
@@ -2379,6 +2384,12 @@ async function handleSendEmailChangeVerification(currentEmail, body, env, cors =
   }
   // Wegwerf-Adressen werden nicht beliefert (gleiche Antwort wie sonst, verrät nichts)
   if (istWegwerfMail(newEmail)) return antwort();
+  // F-N13: pro Zieladresse höchstens 3 Änderungsmails pro Stunde (Mail-Bombing gegen Dritte), unabhängig davon, ob die Adresse vergeben ist
+  if (!(await globalesLimit(env, 'aenderung-mail:' + (await sha256Hex(newEmail.toLowerCase())), 3, 3600))) {
+    return new Response(JSON.stringify({ error: 'Too Many Requests' }), {
+      status: 429, headers: { ...cors, 'Content-Type': 'application/json' }
+    });
+  }
   try {
     const link = await generateFirebaseActionLink('VERIFY_AND_CHANGE_EMAIL', currentEmail, env, newEmail);
     await sendEmail(newEmail, 'Bestätige deine neue E-Mail-Adresse — Kontolux AI', emailChangeEmailHtml(link, newEmail), env, 'Kontolux AI <jona@kontolux-ai.de>');
@@ -8406,6 +8417,11 @@ export function mwstSettingAnwenden(belegData, mwstSetting) {
   return kategorie;
 }
 
+// Hosts, von denen Kontolux eine Ablefy-Rechnung (invoice_link) abruft: Ablefy-Domains samt Unterdomains (ablefy.io und myablefy.com laut Ablefy-Seiten und API-Basis,
+// elopage.com als frühere Marke). Ablefy sendet keine Signatur, der Link steht ungeprüft in der Nutzlast: jeder andere Host wird nicht abgerufen, der Beleg entsteht dann
+// ohne PDF. [Annahme: Hostliste aus dem Zweig integrationen übernommen, nicht live gegen echte Ablefy-Rechnungen geprüft; weitere Hosts hier ergänzen]
+const ABLEFY_PDF_HOSTS = ['ablefy.io', 'ablefy.com', 'myablefy.com', 'elopage.com'];
+
 /**
  * Lädt eine Rechnungs-PDF-URL herunter und archiviert sie in Firebase Storage unter
  * users/{userId}/belege/{platformPrefix}_{fileNameSuffix}.pdf — per REST-API (Firebase-Storage-
@@ -8423,11 +8439,14 @@ export function mwstSettingAnwenden(belegData, mwstSetting) {
  * @param {string} fileNameSuffix - z.B. die Stripe-Event-/Mollie-Payment-ID, wird Teil des Dateinamens
  * @param {string} pdfUrl - `invoice_pdf` aus dem Stripe-Event bzw. `_links.invoicePdf.href` aus dem Mollie-Payment
  * @param {object} env
+ * @param {{erlaubteHosts?: string[]}} [opts] - mit erlaubteHosts (Domains samt Unterdomains) wird nur von diesen Hosts abgerufen: https ohne Port und Zugangsdaten,
+ *   keine IP-Adressen, Weiterleitungen werden einzeln geprüft (höchstens 3) und nie auf einen nicht erlaubten Host verfolgt (Ablefy, Sicherheitscheck F-N2).
+ *   Fehlertexte nennen nur den Hostnamen, nie die volle URL (F-N3: Stripe-invoice_pdf-Links sind öffentlich abrufbar).
  * @returns {Promise<string>} - öffentlich abrufbare Download-URL
  * @throws bei jedem Fehlschlag (Download ODER Upload) — Aufrufer MUSS das abfangen, ein
  *   fehlgeschlagenes PDF-Archiv darf den Beleg selbst nie blockieren (siehe handleStripeWebhook/handleMollieWebhook).
  */
-async function archiveInvoicePdf(userId, platformPrefix, fileNameSuffix, pdfUrl, env) {
+async function archiveInvoicePdf(userId, platformPrefix, fileNameSuffix, pdfUrl, env, opts = {}) {
   // redirect: 'follow' ist der fetch()-Default, aber hier bewusst explizit — Fund beim
   // Debuggen: eine per Redirect erreichte URL kann mit `200 OK` und einer normalen HTML-Seite
   // enden (z.B. eine "Rechnung nicht gefunden"-Weboberfläche statt eines echten PDFs).
@@ -8441,12 +8460,29 @@ async function archiveInvoicePdf(userId, platformPrefix, fileNameSuffix, pdfUrl,
   let pdfZiel;
   try { pdfZiel = new URL(pdfUrl); } catch (e) { throw new Error('Invoice-PDF-URL ungültig'); }
   if (pdfZiel.protocol !== 'https:' || /^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.)/i.test(pdfZiel.hostname) || !pdfZiel.hostname.includes('.')) throw new Error('Invoice-PDF-URL nicht erlaubt');
-  const pdfRes = await fetch(pdfUrl, {
-    redirect: 'follow',
-    headers: { 'User-Agent': 'Kontolux-AI-Webhook/1.0 (+https://kontolux-ai.de)' }
-  });
+  const udHeaders = { 'User-Agent': 'Kontolux-AI-Webhook/1.0 (+https://kontolux-ai.de)' };
+  let pdfRes;
+  if (opts.erlaubteHosts) {
+    // Allowlist: nur Domainnamen (kein IPv4/IPv6/Dezimal-Literal; URL() normalisiert sie, sie passen auf keine Domain der Liste)
+    const hostOk = (u) => u.protocol === 'https:' && !u.username && !u.password && (!u.port || u.port === '443')
+      && !/^[\d.]+$/.test(u.hostname) && !u.hostname.includes(':') && !u.hostname.startsWith('[')
+      && opts.erlaubteHosts.some((d) => u.hostname.toLowerCase() === d || u.hostname.toLowerCase().endsWith('.' + d));
+    if (!hostOk(pdfZiel)) throw new Error('Invoice-PDF-Host nicht erlaubt');
+    let aktuell = pdfZiel;
+    for (let sprung = 0; ; sprung++) {
+      pdfRes = await fetch(aktuell.href, { redirect: 'manual', headers: udHeaders });
+      const ort = pdfRes.status >= 300 && pdfRes.status < 400 ? pdfRes.headers.get('location') : null;
+      if (!ort) break;
+      let naechster;
+      try { naechster = new URL(ort, aktuell); } catch (e) { throw new Error('Invoice-PDF-Weiterleitung ungültig'); }
+      if (sprung >= 3 || !hostOk(naechster)) throw new Error('Invoice-PDF-Weiterleitung nicht erlaubt');
+      aktuell = naechster;
+    }
+  } else {
+    pdfRes = await fetch(pdfUrl, { redirect: 'follow', headers: udHeaders });
+  }
   if (!pdfRes.ok) {
-    throw new Error(`Invoice-PDF-Download fehlgeschlagen (${pdfRes.status}): ${pdfUrl}`);
+    throw new Error(`Invoice-PDF-Download fehlgeschlagen (${pdfRes.status}): ${pdfZiel.hostname}`);
   }
   if (Number(pdfRes.headers.get('content-length') || 0) > 15 * 1024 * 1024) throw new Error('Invoice-PDF zu groß');
   const pdfBuffer = await pdfRes.arrayBuffer();
@@ -8458,7 +8494,7 @@ async function archiveInvoicePdf(userId, platformPrefix, fileNameSuffix, pdfUrl,
   const magicBytes = new Uint8Array(pdfBuffer.slice(0, 5));
   const magicString = new TextDecoder().decode(magicBytes);
   if (magicString !== '%PDF-') {
-    throw new Error(`Antwort von ${pdfUrl} ist kein PDF (erste Bytes: "${magicString}") — wird nicht hochgeladen`);
+    throw new Error(`Antwort von ${pdfZiel.hostname} ist kein PDF (erste Bytes: "${magicString}") — wird nicht hochgeladen`);
   }
 
   const objectPath = `users/${userId}/belege/${platformPrefix}_${fileNameSuffix}.pdf`;
@@ -10448,7 +10484,7 @@ async function handleAblefyWebhook(request, url, env, cors) {
     // namotto sie aus, maßgeblich ist dort die Ablefy-Gutschrift (Sammelbeleg).
     if (payload.invoice_link && ablefyModell === 'eigener_name') {
       try {
-        belegData.storage_url = await archiveInvoicePdf(userId, 'ablefy', eventKey, payload.invoice_link, env);
+        belegData.storage_url = await archiveInvoicePdf(userId, 'ablefy', eventKey, payload.invoice_link, env, { erlaubteHosts: ABLEFY_PDF_HOSTS });
       } catch (e) {
         console.error('Ablefy-Webhook: Invoice-PDF-Archivierung fehlgeschlagen, Beleg wird trotzdem angelegt:', e.message, 'userId=', kurz(userId), 'orderId=', orderId);
       }
