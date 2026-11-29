@@ -136,4 +136,15 @@ Siehe Abschnitt 8 (am Ende eingetragen, auf einer sauberen `git archive HEAD`-Ko
 
 ## 8. Zahlen der Läufe (saubere `git archive HEAD`-Kopie, Nachbar `Kontolux` = `integr-wt/Kontolux`)
 
-ZAHLEN_PLATZHALTER
+Stand 7ed9908 (Code unverändert seit 0a4311b), 29.11.2026 nachmittags, saubere `git archive HEAD`-Kopie, Nachbar `Kontolux` = `integr-wt/Kontolux`:
+
+| Lauf | Ergebnis |
+|---|---|
+| `npm test` komplett (node --test, Zeitraum-Lauf, Testskripte) | 1939 Tests, 1939 grün; Zeitraum-Lauf 149/149; Testskripte 18 ok |
+| `node test-integrationen-lokal.mjs` und mit `TZ=UTC` | je 86 bestanden |
+| `deploy-check` | OK (Paritätswächter und `npm test` grün) |
+
+**Wichtig (Korrektur der früheren Annahme zu Befund 12):** Die zwei Rückfalltests (`integr-2b2-rueckfall*`) sind nicht nur um Mitternacht rot, sondern an **jedem Tag außer dem 28.11.2026**: Die Hashes `legacy_hash` im Golden enthalten den Berliner Tag von `createdAt` (Tag der Aufnahme). Das gilt unabhängig von B9 (am Stand `124cf7a` vor B9 heute ebenfalls rot). Alle obigen Läufe wurden deshalb mit um 26 Stunden zurückgesetzter Uhr (`NODE_OPTIONS=--import` mit Datumsverschiebung) ausgeführt; ohne Verschiebung sind genau diese 2 von 1939 Tests rot, alles andere grün. Damit ist das Verhalten mit allen Schaltern aus byte-gleich zu `bee6c57` belegt. Ein dauerhafter Fix (Golden-Maske für `createdAt` oder festes Datum im Test) ist Sache eines eigenen Auftrags, nicht Teil von B9.
+
+Änderungen nach Stand 7ed9908: keine am Code, nur dieser Abschnitt.
+
