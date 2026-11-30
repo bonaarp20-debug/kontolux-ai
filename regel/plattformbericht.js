@@ -21,6 +21,7 @@ import { legacyHash, steuerGueltig } from './drift.js';
 import { originalFinden, korrekturBauen } from './erstattung-korrektur.js';
 import { planBilden, deckungBenoetigt, importId as importIdBilden, UNTERANFRAGEN_MAX } from './plattformbericht-plan.js';
 import { anfrageFormPruefen } from './plattformbericht-form.js';
+import { PROFILE_V6, UNGEPRUEFT_FASSUNGEN } from './plattformbericht-profile-v6-daten.js';
 import { paketSignieren, belegSignieren, schluesselVorhanden } from './plattformbericht-signatur.js';
 import { belegZaehlerPfad } from './integr-fundament.js';
 import { heuteBerlin } from './oss-meldung.js';
@@ -37,6 +38,10 @@ export const ABSTAND_MS = 1000; // Vertrag 7.3 Nr. 7: mindestens 1 Sekunde zwisc
 export const BUDGET_ENDPUNKT = 4 * UNTERANFRAGEN_MAX + 40; // Unteranfragen für den Aufruf samt Wiederholungen; die Vorabprüfung je Versuch (U <= 400) macht der Plan
 export const FEATURE_IMPORT = 'bericht_import';
 export const FEATURE_IMPORT_PAYPAL = 'bericht_import_paypal';
+// Version 6 (Vertrag 4.9, 7.1): Schalter für die fünf ungeprüften Berichtsprofile (Shopify, Mollie, SumUp, Digistore24, CopeCart). Fehlender Name = aus: dann gilt die Form von Version 5 (FORM, feld plattform).
+export const FEATURE_IMPORT_UNGEPRUEFT = 'bericht_import_ungeprueft';
+export const UNGEPRUEFT_MELDUNG = 'Dieses Berichtsformat ist ungeprüft: Es folgt der Anbieter-Dokumentation, eine echte Datei liegt noch nicht vor. Bitte bestätigen Sie zuerst in den Einstellungen, dass Sie Vorschau und Zuordnung besonders genau prüfen und dass jede Buchung aus diesem Import als „zu prüfen“ gekennzeichnet bleibt. Es wurde nichts gelesen und nichts geändert.';
+export const UNGEPRUEFT_HINWEIS = 'Dieser Import stammt aus einem ungeprüften Berichtsprofil. Alle daraus entstehenden Buchungen sind als „zu prüfen“ gekennzeichnet.';
 // B3 (Goldentest Kleinunternehmer mit § 13b, Commit 668ada4: 25 Tests, 16 Mutanten) ist grün: Konstante des Builds (Vertrag 7.3, Q18). Wird sie false, bleibt KU_13B_GOLDENTEST_OFFEN (grund goldentest_rot).
 export const KU_GOLDENTEST_B3_GRUEN = true;
 
@@ -67,11 +72,22 @@ export async function regelPlattformbericht(body, env, cors = {}, deps = {}) {
       const fassungen = await agbFassungenLaden(uid, { fs, streng: true });
       if (!mindest || !fassungen.some((v) => (agbFassungVergleich(v, mindest) ?? -1) >= 0)) return fehlerMit(403, 'AGB_FASSUNG', cors); // fail-closed: leerer Wert schaltet nichts frei
     }
-    const f = anfrageFormPruefen(body);
+    const f = anfrageFormPruefen(body, { ungeprueft: featureAktiv(config, FEATURE_IMPORT_UNGEPRUEFT) });
     if (!f.ok) return formFehlerAntwort(f.fehler, cors);
+    // Version 6: ein ungeprüftes Profil braucht die gespeicherte Bestätigung des Nutzers (einstellungen, ungeprueft_hinweis_bestaetigt) für JEDE Aktion außer einstellungen. Vor jeder weiteren Arbeit, nichts geschrieben.
+    const profilV6 = f.aktion !== 'einstellungen' && typeof f.anfrage.plattform === 'string' && Object.hasOwn(PROFILE_V6, f.anfrage.plattform) ? PROFILE_V6[f.anfrage.plattform] : null;
+    let ungeprueftHinweisVersion = null;
+    if (profilV6) {
+      const sd = await fs.get(PF.status(uid, f.anfrage.plattform));
+      const st = sd && istObjekt(sd.daten) ? sd.daten : {};
+      if (!st.ungeprueft_hinweis_bestaetigt_am || typeof st.ungeprueft_hinweis_version !== 'string' || !UNGEPRUEFT_FASSUNGEN.includes(st.ungeprueft_hinweis_version)) {
+        return fehlerMit(403, 'UNGEPRUEFT_NICHT_BESTAETIGT', cors, { plattform: f.anfrage.plattform, meldung: UNGEPRUEFT_MELDUNG });
+      }
+      ungeprueftHinweisVersion = st.ungeprueft_hinweis_version;
+    }
     const profilDok = gelesen.get(PF.profil(uid));
     const profil = profilDok && istObjekt(profilDok.daten) ? profilDok.daten : null;
-    const c = { fs, uid, body: f.anfrage, aktion: f.aktion, cors, zeit, heute, profil, config, configRoh, deps, env, nachgefiltert: f.werte_nachgefiltert, widerruf };
+    const c = { fs, uid, body: f.anfrage, aktion: f.aktion, cors, zeit, heute, profil, config, configRoh, deps, env, nachgefiltert: f.werte_nachgefiltert, widerruf, profilV6, ungeprueftHinweisVersion };
     if (f.aktion === 'vorschau') return await vorschau(c);
     if (f.aktion === 'einstellungen') return await mitWiederholung(c, () => aktionEinstellungen(c));
     // schreibende Aktionen: Kern an und Signaturschlüssel (fail-closed, vor jeder Arbeit)
@@ -308,9 +324,11 @@ function korrekturDokument(b, kr) {
 // Bericht-Felder, Signatur, Sperre; dann die Proben vor dem Schreiben (fail-closed): der Drift-Wächter des Kerns muss den Steuerteil zu den Altfeldern bestätigen, und der Beleg darf in
 // keinen festgeschriebenen Zeitraum wirken (zusätzlich zur Prüfung des Tages). Ergebnis { dok } oder { antwort }.
 async function belegFertig(c, k, b, dok) {
-  const sig = await belegSignieren(c.env, c.uid, b.beleg_id, b.bericht);
+  // Version 6: jede Buchung eines ungeprüften Profils ist als zu prüfen gekennzeichnet; die Kennzeichnung steht in bericht und damit in der Signatur (Vertrag 8)
+  const bericht = c.profilV6 ? { ...b.bericht, pruefstufe: c.profilV6.pruefstufe, zu_pruefen: true } : b.bericht;
+  const sig = await belegSignieren(c.env, c.uid, b.beleg_id, bericht);
   if (!sig) return { antwort: fehlerMit(503, 'SCHLUESSEL_FEHLT', c.cors) };
-  const fertig = { ...dok, bericht: b.bericht, bericht_sig: sig, gesperrt: true, gesperrt_durch: ['plattformbericht'], aufbewahrung_bis: b.aufbewahrung_bis };
+  const fertig = { ...dok, bericht, bericht_sig: sig, gesperrt: true, gesperrt_durch: ['plattformbericht'], aufbewahrung_bis: b.aufbewahrung_bis };
   let gueltig = false;
   try { gueltig = steuerGueltig(dekodiereWert(kodiereWert(fertig)), b.beleg_id, c.profil, k.kernOpt).gueltig === true; } catch { gueltig = false; } // so, wie Firestore das Dokument zurückgibt
   if (!gueltig) { console.error('plattformbericht_drift'); return { antwort: fehlerMit(500, 'PLAN_INKONSISTENT', c.cors) }; }
@@ -358,6 +376,9 @@ function planFehlerAntwort(f, c, plan, { vorschau = false } = {}) {
 }
 const fehlerOhneFest = (plan) => plan.fehler.filter((f) => f.code !== 'FESTGESCHRIEBEN');
 
+// Version 6: Prüfstufe und Kopfherkunft in der Antwort (nur ungeprüfte Profile; Stripe und PayPal: nichts, Antwort wie v5)
+const profilAntwort = (c) => (c.profilV6 ? { pruefstufe: c.profilV6.pruefstufe, kopf_quelle: c.profilV6.kopf_quelle, ungeprueft_hinweis: UNGEPRUEFT_HINWEIS } : {});
+
 // Gebührenangaben der Vorschau und der Antwort: Gründe, die nur der Endpunkt kennt (Vertrag 7.3 Zusatzfeld grund bei KU_13B_GOLDENTEST_OFFEN)
 function gebuehrenOffenAnreichern(plan, k) {
   return plan.gebuehren_offen.map((g) => (g.code === 'KU_13B_GOLDENTEST_OFFEN' ? { ...g, grund: KU_GOLDENTEST_B3_GRUEN ? 'zeitraum_offen' : 'goldentest_rot' } : g));
@@ -371,7 +392,7 @@ async function vorschau(c) {
   const harte = fehlerOhneFest(plan);
   if (harte.length) return planFehlerAntwort(harte[0], c, plan, { vorschau: true });
   return antwort({
-    ok: true, import_id: plan.import_id, tag: plan.tag, teil: plan.teil, teile: plan.teile,
+    ok: true, ...profilAntwort(c), import_id: plan.import_id, tag: plan.tag, teil: plan.teil, teile: plan.teile,
     zeilen: { gesamt: plan.zeilen.gesamt, neu: plan.zeilen.neu, schon_gebucht: plan.zeilen.schon_gebucht },
     klassen: plan.klassen, deckung: plan.deckung, belege_geplant: plan.belege_geplant, gebuehren_offen: gebuehrenOffenAnreichern(plan, k), gebuehr_erwartet: plan.gebuehr_erwartet, hinweise: plan.hinweise,
     pruefen: plan.pruefen, regeln_angewandt: plan.regeln_angewandt, auszahlungen: plan.auszahlungen, summenprobe: plan.summenprobe, paket_vorschau: plan.paket_vorschau,
@@ -423,7 +444,7 @@ async function buchen(c) {
   if (!plan.schreibt && !plan.ausgenommen) {
     const gebucht = alt && alt.status === 'gebucht';
     return { antwort: antwort({
-      ok: true, ergebnis: 'nichts_zu_buchen', ...(gebucht ? { grund: 'IMPORT_SCHON_GEBUCHT' } : {}), import_id: importIdWert, tag: a.tag, teil: a.teil, teile: a.teile, pakete: [], belege: [],
+      ok: true, ...profilAntwort(c), ergebnis: 'nichts_zu_buchen', ...(gebucht ? { grund: 'IMPORT_SCHON_GEBUCHT' } : {}), import_id: importIdWert, tag: a.tag, teil: a.teil, teile: a.teile, pakete: [], belege: [],
       zeilen: { neu: 0, schon_gebucht: plan.zeilen.schon_gebucht, offen: plan.zeilen.offen, pruefen: plan.zeilen.pruefen }, gebuehren_offen: gebuehrenOffenAnreichern(plan, k),
       offene_rueckbuchungen: plan.offene_rueckbuchungen, hinweise: plan.hinweise, auszahlungen: [],
       protokoll: { status: alt ? alt.status : 'teilweise', tage_gebucht: alt && Array.isArray(alt.tage_gebucht) ? alt.tage_gebucht.length : 0, tage_erwartet: a.tage_erwartet.length },
@@ -491,7 +512,7 @@ async function buchen(c) {
   }
   // Protokoll
   const zeilenNeu = plan.zeilen_plan.filter((z) => z.verpackt && zeilenMap.has(z.z)).map((z) => ({ ...zeilenMap.get(z.z), klasse: z.klasse }));
-  const protokoll = protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu, neuBelege, neuPakete, tagGebucht, ausgenommen: plan.ausgenommen, zeit, nachgefiltert: c.nachgefiltert, original: a.original });
+  const protokoll = protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu, neuBelege, neuPakete, tagGebucht, ausgenommen: plan.ausgenommen, zeit, nachgefiltert: c.nachgefiltert, original: a.original, ungeprueftHinweisVersion: c.ungeprueftHinweisVersion });
   writes.push(schreibe.setzen(PF.protokoll(uid, importIdWert), protokoll, k.protokollDok ? { updateTime: k.protokollDok.updateTime } : { exists: false }));
   // Zähler (nur Messung): Belege und neu indexierte Zeilen
   const neuIndexiert = Object.keys(plan.index_eintraege).filter((z16) => !(z16 in k.ix.zeilen)).length;
@@ -508,7 +529,7 @@ async function buchen(c) {
   return {
     writes, warteMs,
     erfolg: () => antwort({
-      ok: true, ergebnis, ...(plan.ausgenommen ? { ausgenommen: true } : {}), import_id: importIdWert, tag: a.tag, teil: a.teil, teile: a.teile, pakete: neuPakete,
+      ok: true, ...profilAntwort(c), ergebnis, ...(plan.ausgenommen ? { ausgenommen: true } : {}), import_id: importIdWert, tag: a.tag, teil: a.teil, teile: a.teile, pakete: neuPakete,
       belege: belegDokumente.map((b) => ({ beleg_id: b.id, bericht_art: b.daten.bericht_art, summe_cent: plan.belege.find((x) => x.beleg_id === b.id).summe_cent })),
       zeilen: { neu: zeilenNeu.length, schon_gebucht: plan.zeilen.schon_gebucht, offen: plan.zeilen.offen, pruefen: plan.zeilen.pruefen },
       gebuehren_offen: gebuehrenOffenAnreichern(plan, k), offene_rueckbuchungen: plan.offene_rueckbuchungen, hinweise: plan.hinweise, auszahlungen: auszahlungenAntwort,

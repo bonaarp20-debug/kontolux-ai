@@ -4,10 +4,11 @@
 import { schreibe, vorbedingungAus, kodiereFelder, vollerName, zeitstempel } from './firestore.js';
 import { listeAlle, istObjekt } from './gemeinsam.js';
 import { ersteFestePeriode } from './erstattung-korrektur.js';
+import { PROFILE_V6, PROFIL_V6_NACH_ID } from './plattformbericht-profile-v6-daten.js';
 
 export const INDEX_MAX_JE_DOKUMENT = 8000; // Vertrag 10.3: ab 8.000 Einträgen am Tag ein Fortsetzungsdokument (_2, _3, ...)
 export const COMMIT_SCHREIBVORGAENGE_MAX = 100; // Vertrag 11: Vertragsgrenze je Commit
-export const PLATTFORM_NAMEN = Object.freeze({ stripe: 'Stripe', paypal: 'PayPal' });
+export const PLATTFORM_NAMEN = Object.freeze({ stripe: 'Stripe', paypal: 'PayPal', ...Object.fromEntries(Object.entries(PROFILE_V6).map(([p, d]) => [p, d.anzeige])) }); // Version 6: plus die fünf Profile aus den Daten (Abschnitt 4.9)
 const SPERRENDE = ['festgeschrieben', 'sperre_laeuft'];
 const FORTSETZUNG_ERSTE_LESUNG = 5; // Basisdokument plus _2 bis _5 in der ersten Lesung
 
@@ -166,8 +167,9 @@ const addiereSummen = (alt, neu) => {
  * Neues Protokoll bzw. Fortschreibung nach einem gebuchten Tag. alt: gelesenes Protokoll (daten) oder null. a: bereinigte Anfrage. plan: Plan des Tages. neuBelege/neuPakete: IDs.
  * tagGebucht: der Tag zählt für den Status (keine wartende Zeile). ausgenommen: der Tag wurde bewusst nicht gebucht (nur bei festgeschriebenem Zeitraum).
  */
-export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu, neuBelege, neuPakete, tagGebucht, ausgenommen, zeit, nachgefiltert, original }) {
+export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu, neuBelege, neuPakete, tagGebucht, ausgenommen, zeit, nachgefiltert, original, ungeprueftHinweisVersion }) {
   const p0 = istObjekt(alt) ? alt : {};
+  const v6 = Object.hasOwn(PROFIL_V6_NACH_ID, a.profil_id) ? PROFIL_V6_NACH_ID[a.profil_id] : null; // ungeprüftes Profil der Version 6
   const summen = {}; const klassen = {};
   for (const z of zeilenNeu) {
     const k = `${z.art}|${z.waehrung}`;
@@ -187,7 +189,9 @@ export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilen
   const offeneAlt = Array.isArray(p0.offene_rueckbuchungen) ? p0.offene_rueckbuchungen : [];
   const offene = sortiert(mengeMit(offeneAlt, plan.offene_rueckbuchungen || []));
   const p = {
-    plattform: a.plattform, konto_ref: a.konto_ref, profil_id: a.profil_id, profil_version: a.profil_version, vertrag_version: 5,
+    plattform: a.plattform, konto_ref: a.konto_ref, profil_id: a.profil_id, profil_version: a.profil_version, vertrag_version: v6 ? 6 : 5,
+    // Version 6 (Abschnitt 10.1): nur bei einem ungeprüften Profil Prüfstufe, Kopfherkunft und die bestätigte Fassung des Hinweises; Stripe und PayPal tragen nichts davon (v5 byte-gleich)
+    ...(v6 ? { pruefstufe: v6.pruefstufe, kopf_quelle: v6.kopf_quelle, ungeprueft_hinweis_version: ungeprueftHinweisVersion } : {}),
     datei_sha256: a.datei_sha256, dateigroesse: a.datei_groesse,
     zeilen_anzahl: addiere(p0.zeilen_anzahl, klassen), zeitraum: a.zeitraum || p0.zeitraum, summen: addiereSummen(p0.summen, summen), abweichungen: sortiert(abweichungen),
     bestaetigungen, regeln_angewandt: sortiert([...regeln.values()].map((r) => JSON.stringify(r))).map((t) => JSON.parse(t)),

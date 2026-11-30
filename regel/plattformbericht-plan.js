@@ -17,8 +17,9 @@
 //   Fehler (FORM, SUMME_ABWEICHUNG, BUDGET_ERSCHOEPFT, FESTGESCHRIEBEN), Hinweise (u. a. GEBUEHR_BEI_PRUEFEN je Prüfen-Code und Währung), Budgetformel U.
 // Abgrenzung: Kein "ignorieren" bei Saldowirkung, keine Teilbuchung unsicherer Zeilen, keine Beträge in Logs (der Plan loggt nie).
 import { kanonisch, sha256Hex } from './gemeinsam.js';
+import { PROFILE_V6 } from './plattformbericht-profile-v6-daten.js';
 
-export const PLAN_VERTRAG_VERSION = 5; // = vertrag_version der Vertragsdatei (Test)
+export const PLAN_VERTRAG_VERSION = 6; // = vertrag_version der Vertragsdatei (Test). Version 6 nimmt die fünf ungeprüften Profile auf (Abschnitt 4.9); das Verhalten für Stripe und PayPal ist unverändert.
 export const UNTERANFRAGEN_MAX = 400; // PLATTFORMBERICHT_UNTERANFRAGEN_MAX (Vertrag Abschnitt 11)
 export const PAKET_BYTES_MAX = 700000;
 export const PAKET_ZEILEN_MAX = 2000;
@@ -29,7 +30,8 @@ const BETRAG_MAX = 10 ** 12;
 
 export const ARTEN = Object.freeze(['verkauf', 'erstattung', 'gebuehr', 'rueckbuchung', 'rueckbuchung_zurueck', 'umrechnung', 'auszahlung', 'auszahlung_zurueck', 'sonstiges']);
 export const REGEL_ZIELE = Object.freeze(['gebuehr', 'auszahlung', 'verkauf', 'erstattung', 'umrechnung', 'ohne_wirkung']);
-const PLATTFORMEN = { stripe: 'Stripe', paypal: 'PayPal' };
+// Anzeigenamen: Stripe und PayPal wie in Version 5; die fünf Profile der Version 6 (Abschnitt 4.9) tragen ihren Namen in den Daten.
+const PLATTFORMEN = { stripe: 'Stripe', paypal: 'PayPal', ...Object.fromEntries(Object.entries(PROFILE_V6).map(([p, d]) => [p, d.anzeige])) };
 // Abbildung Steuerart -> Kern-Eingabe (Vertrag Abschnitt 8, Kern bleibt unverändert)
 export const STEUERARTEN = Object.freeze({
   RC_13B_EU: { steuerwahl: 'reverse_charge_eu', steuerfall: 'E_13B_EU_DL' },
@@ -41,13 +43,17 @@ export const steuerartZuKern = (wert) => (Object.prototype.hasOwnProperty.call(S
 
 // Sitzland des Anbieters je Plattformprofil (Vertrag Abschnitt 8, AU Q18 B-1, Frage O15): gegenpartei.land der § 13b-Gebühr. Daten, nicht Code-Verzweigung.
 export const ANBIETER_LAND = Object.freeze({ stripe_payout_itemized: 'IE', paypal_aktivitaet: 'LU' });
-const PROFIL_PLATTFORM = Object.freeze({ stripe_payout_itemized: 'stripe', paypal_aktivitaet: 'paypal' });
+const PROFIL_PLATTFORM = Object.freeze({ stripe_payout_itemized: 'stripe', paypal_aktivitaet: 'paypal', ...Object.fromEntries(Object.entries(PROFILE_V6).map(([p, d]) => [d.profil_id, p])) });
+// Version 6: ein Profil mit Prüfstufe 'ungeprueft' (Daten, Abschnitt 4.9); Stripe und PayPal stehen dort nicht.
+const UNGEPRUEFT = Object.freeze(Object.fromEntries(Object.values(PROFILE_V6).filter((d) => d.pruefstufe === 'ungeprueft').map((d) => [d.profil_id, d])));
 // Die sieben Parser-Codes, die in der Anfrage zulässig sind (Vertrag Abschnitt 2a); jeder andere Code ist FORM (feld pruefen).
 export const PARSER_CODES = Object.freeze(['STATUS_FEHLT', 'STATUS_UNBEKANNT', 'WAEHRUNG_STELLEN', 'SALDO_ABWEICHUNG', 'OBJEKT_REF_FEHLT', 'ZEILE_MEHRDEUTIG', 'ART_UNBEKANNT']);
 // Zusatzspalten je Profil, deren Wert ungleich 0 die Zeile unter Prüfen stellt (ZUSATZBETRAG; Vertrag 4.2 pruefen_wenn_ungleich_null, Daten).
 export const ZUSATZ_PRUEFEN_WENN_UNGLEICH_NULL = Object.freeze({
   stripe_payout_itemized: Object.freeze([]),
   paypal_aktivitaet: Object.freeze(['campaign fee', 'credit transactional fee', 'installment fee', 'sales tax', 'tip']),
+  // Version 6 (Daten aus Abschnitt 4.9): Shopify vat und gst, SumUp tip amount und vat amount; Mollie, Digistore24 und CopeCart führen keine Steuerspalte. Ein Test hält die Tabelle gleich den Daten.
+  ...Object.fromEntries(Object.values(PROFILE_V6).map((d) => [d.profil_id, Object.freeze([...d.positivliste.pruefen_wenn_ungleich_null])])),
 });
 const BETRAG_TEXT = /^-?[0-9]{1,12}([.][0-9]{1,6})?$/; // Typ betrag der Zusatzspalten (Vertrag 4.1)
 const NULL_TEXT = /^-?0+([.]0+)?$/;
@@ -473,6 +479,7 @@ export async function planBilden(e, sammler = null) {
     steuerart = bs.wert;
     if (bs.gebuehr_summe_cent !== erwartet.summe_cent) fehler.push({ code: 'SUMME_ABWEICHUNG', feld: 'bestaetigungen.gebuehr_summe_cent' });
     if (einst.gebuehr_steuerart !== bs.wert) feeGrund = 'GEBUEHR_STEUERART_ABWEICHT';
+    else if (bs.wert === 'RC_13B_EU' && !Object.hasOwn(ANBIETER_LAND, e.profil_id)) feeGrund = 'ANBIETER_LAND_FEHLT'; // Version 6: Sitzland des Anbieters unbelegt (die fünf neuen Profile): kein § 13b-Beleg ohne gegenpartei.land
     else if (bs.wert === 'RC_13B_EU' && einst.rc_eingang !== true) feeGrund = 'RC_EINGANG_AUS'; // Kern-Option rc_eingang aus: der Kern schriebe den Beleg ohne Summenwirkung (AU B-1); geht den KU-Sperren vor (7.3)
     else if (ku && bs.wert === 'RC_13B_EU') {
       if (!einst.ku_13b_hinweis_bestaetigt_am) feeGrund = 'KU_13B_HINWEIS_FEHLT';
@@ -680,6 +687,7 @@ export async function planBilden(e, sammler = null) {
   const zeilen_plan = cs.map((c) => ({ z: c.z.z, art: c.z.art, klasse: c.klasse ?? null, klasse_plan: c.klasse_plan ?? null, s: c.s ?? null, pruefen: c.pruefen ?? null, beleg_id: c.beleg_id ?? null, gebuehr_beleg_id: c.gebuehr_beleg_id ?? null, verpackt: Boolean(c.verpackt), offen_grund: c.offen ?? null }));
   const hinweise = [];
   if (dubletten) hinweise.push({ code: 'DUBLETTEN', anzahl: dubletten });
+  if (Object.hasOwn(UNGEPRUEFT, e.profil_id)) hinweise.push({ code: 'PROFIL_UNGEPRUEFT', pruefstufe: UNGEPRUEFT[e.profil_id].pruefstufe, kopf_quelle: UNGEPRUEFT[e.profil_id].kopf_quelle }); // Version 6: jede Buchung dieses Imports ist als zu prüfen gekennzeichnet (Endpunkt, Abschnitt 8)
   if (belege.some((b) => b.bericht_art === 'einnahme')) hinweise.push({ code: 'EINNAHME_STEUERFALL_UNBEKANNT', anzahl: belege.filter((b) => b.bericht_art === 'einnahme').length });
   const offeneRueck = cs.filter((c) => c.main === 'korrektur_offen' && !c.offen).map((c) => c.z.z).sort();
   if (offeneRueck.length) hinweise.push({ code: 'RUECKBUCHUNG_OFFEN', anzahl: offeneRueck.length });

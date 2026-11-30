@@ -16,6 +16,7 @@ import { POSITIVLISTE } from '../regel/plattformbericht-positivliste-daten.js';
 import { PROFILE_V6, UNGEPRUEFT_FASSUNGEN, PLATTFORMEN_V6, POSITIVLISTE_V6_PROFILE } from '../regel/plattformbericht-profile-v6-daten.js';
 import { ZUSATZ_PRUEFEN_WENN_UNGLEICH_NULL, ANBIETER_LAND } from '../regel/plattformbericht-plan.js';
 import { FEATURES_BERICHT } from '../regel/gemeinsam.js';
+import { aktuelleProfilVersion, PROFIL_VERSIONEN } from '../regel/plattformbericht-aktionen.js';
 import { zeile, anfrage, welt, deps, ENV, UID, TAG, DATEI, P, CONFIG_AN, importIdOrakel, anfrageId } from './integr-s3-b9-helfer.mjs';
 import { eingabe, planBilden, GEDECKT } from './integr-s3-plan-helfer.mjs';
 
@@ -137,6 +138,7 @@ test('V6 Form: pruefstufe und kopf_quelle sind Pflicht und müssen die Tabelle d
     }
     for (const feld of ['pruefstufe', 'kopf_quelle']) { const { [feld]: _w, ...ohne } = basis; const r = anfrageFormPruefen(ohne, { ungeprueft: true }); assert.deepEqual([r.ok, r.fehler.code, r.fehler.feld], [false, 'FORM', feld], `${p} ohne ${feld}`); void _w; }
     const r = ok({ profil_id: 'mollie_abrechnung' === NEU[p][0] ? 'shopify_zahlungen' : 'mollie_abrechnung' }); assert.deepEqual([r.ok, r.fehler.feld], [false, 'profil_id']);
+    for (const v of [2, 0, '1', null]) { const r = ok({ profil_version: v }); assert.deepEqual([r.ok, r.fehler.feld], [false, 'profil_version'], `${p} profil_version=${v}`); }
   }
 });
 
@@ -207,7 +209,7 @@ test('V6 Endpunkt: ohne bericht_import_ungeprueft (fehlt oder aus) lehnt der Wor
     const vorher = abbild(fs); fs.log.commits = 0;
     for (const aktion of ['vorschau', 'buchen']) {
       const r = await post(fs, anfrageV6(aktion, [zeileV6(p, { ref: 'TEST_v6_0004', brutto: 1000 })], p));
-      assert.deepEqual([r.status, r.j.fehler[0].code, r.j.fehler[0].feld], [400, 'FORM', 'plattform'], `${p} ${aktion}`);
+      assert.deepEqual([r.status, r.j.fehler[0].code, r.j.feld], [400, 'FORM', 'plattform'], `${p} ${aktion}`);
     }
     assert.equal(fs.log.commits, 0); assert.equal(abbild(fs), vorher);
   }
@@ -228,9 +230,9 @@ test('V6 Endpunkt: Schalter an, aber keine gespeicherte Bestätigung: 403 UNGEPR
       const r = await post(fs, b);
       assert.equal(r.status, 403, `${p} ${b.aktion}: ${JSON.stringify(r.j)}`);
       assert.equal(r.j.fehler[0].code, 'UNGEPRUEFT_NICHT_BESTAETIGT', `${p} ${b.aktion}`);
-      assert.match(r.j.fehler[0].meldung, /ungeprüft/);
-      assert.match(r.j.fehler[0].meldung, /bestätig/i);
-      assert.equal(r.j.fehler[0].plattform, p);
+      assert.match(r.j.meldung, /ungeprüft/);
+      assert.match(r.j.meldung, /bestätig/i);
+      assert.equal(r.j.plattform, p);
     }
     assert.equal(fs.log.commits, 0); assert.equal(abbild(fs), vorher);
   }
@@ -358,4 +360,11 @@ test('V6 Endpunkt einstellungen: Regeln für ein neues Profil werden mit der Pro
   assert.ok(fs.lies(P.status('mollie')).regeln[regelId]);
   const r2 = await post(fs, { aktion: 'einstellungen', anfrage_id: anfrageId('TEST_v6r'), userId: UID, plattform: 'mollie', regeln_setzen: [{ ...regel, profil_version: 2 }] });
   assert.equal(r2.status, 400);
+});
+
+test('V6 aktuelleProfilVersion: Stripe und PayPal wie PROFIL_VERSIONEN (Version 5), die fünf aus den Daten, unbekannte Plattform undefined (auch Prototyp-Namen)', () => {
+  assert.equal(aktuelleProfilVersion('stripe'), PROFIL_VERSIONEN.stripe_payout_itemized);
+  assert.equal(aktuelleProfilVersion('paypal'), PROFIL_VERSIONEN.paypal_aktivitaet);
+  for (const [p, d] of Object.entries(PROFILE_V6)) assert.equal(aktuelleProfilVersion(p), d.profil_version, p);
+  for (const p of ['etsy', 'constructor', '__proto__', 'toString', '', undefined, 5]) assert.equal(aktuelleProfilVersion(p), undefined, String(p));
 });

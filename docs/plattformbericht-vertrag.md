@@ -1,10 +1,10 @@
-vertrag_version: 5
-sha256_inhalt: cb9cf7e3bfc40229369aac91d74a632bd83b87df3afce15f3716525858bbb2c5
-stand: 2026-11-28
+vertrag_version: 6
+sha256_inhalt: b807c87476729e1d7802039295120f1a90eda0dcc27fb2760e267da7755044cd
+stand: 2026-11-30
 
-# Datenvertrag Bericht-Import (Stufe 3), Version 5
+# Datenvertrag Bericht-Import (Stufe 3), Version 6
 
-Verbindlich für Worker (Plan, Endpunkt `POST /plattformbericht`) und App (Parser, Oberfläche). Diese Datei liegt mit gleichem Inhalt in beiden Repos (`docs/plattformbericht-vertrag.md`). Sie enthält keinen Code. Änderungen nur mit neuer `vertrag_version` und Notiz an alle laufenden Aufträge (Z Abschnitt 2, B1, Regeln). Version 2 setzt die Gegenlesung `D:AS-gegenlesung-datenvertrag.md` um (Abschnitt 14) und die Entscheidung des Gründers zu Q8 (kein vertragliches Limit, Abschnitt 11). Version 3 setzt die Berichte B5 (Parser) und B6 (Plan-Modul) sowie die Opus-Prüfung Q18/Q28 (Kleinunternehmer mit § 13b-Gebühr, negative § 13b-Position) um; die Liste aller Änderungen steht in Abschnitt 16, die Gegenlesungsnotizen in Abschnitt 14. **Version 4** setzt das Gutachten AX (Grundsatzentscheidung Option B: feste Positivliste der Zusatzspalten statt Negativliste, Abschnitt 4), die Korrektur des Plan-Moduls B6 nach der Gegenlesung AW, die Befunde M-B5-3 bis M-B5-5 und M-B8-1 sowie die kontoweite Einwilligung zur Erinnerungsmail (AY B-M1, B-M2) um; die Liste aller Änderungen steht in Abschnitt 17, die Gegenlesungsnotizen in Abschnitt 14. **Version 5** setzt die Gegenlesung BE (Parser B5 nach Version 4) um: doppelte Rollenköpfe lehnen die Datei ab (BE-M1), der IBAN-Filter im Typ `id` gilt nur für den ganzen Wert mit Prüfziffer (BE-M2), vom Händler belegbare Kennungen verlassen die Positivliste (BE-M3), die deutsche PayPal-Variante prüft Steuer-, Trinkgeld- und Gebührenspalten (BE-M4), dazu die Antworten auf die Fragen des Parsers und fünf Entscheidungen zum Plan-Modul B6 (Abschnitt 18, mit Bedingungen vor dem Freischalten in 4.8). Das ist keine Steuer- oder Rechtsberatung.
+Verbindlich für Worker (Plan, Endpunkt `POST /plattformbericht`) und App (Parser, Oberfläche). Diese Datei liegt mit gleichem Inhalt in beiden Repos (`docs/plattformbericht-vertrag.md`). Sie enthält keinen Code. Änderungen nur mit neuer `vertrag_version` und Notiz an alle laufenden Aufträge (Z Abschnitt 2, B1, Regeln). Version 2 setzt die Gegenlesung `D:AS-gegenlesung-datenvertrag.md` um (Abschnitt 14) und die Entscheidung des Gründers zu Q8 (kein vertragliches Limit, Abschnitt 11). Version 3 setzt die Berichte B5 (Parser) und B6 (Plan-Modul) sowie die Opus-Prüfung Q18/Q28 (Kleinunternehmer mit § 13b-Gebühr, negative § 13b-Position) um; die Liste aller Änderungen steht in Abschnitt 16, die Gegenlesungsnotizen in Abschnitt 14. **Version 4** setzt das Gutachten AX (Grundsatzentscheidung Option B: feste Positivliste der Zusatzspalten statt Negativliste, Abschnitt 4), die Korrektur des Plan-Moduls B6 nach der Gegenlesung AW, die Befunde M-B5-3 bis M-B5-5 und M-B8-1 sowie die kontoweite Einwilligung zur Erinnerungsmail (AY B-M1, B-M2) um; die Liste aller Änderungen steht in Abschnitt 17, die Gegenlesungsnotizen in Abschnitt 14. **Version 5** setzt die Gegenlesung BE (Parser B5 nach Version 4) um: doppelte Rollenköpfe lehnen die Datei ab (BE-M1), der IBAN-Filter im Typ `id` gilt nur für den ganzen Wert mit Prüfziffer (BE-M2), vom Händler belegbare Kennungen verlassen die Positivliste (BE-M3), die deutsche PayPal-Variante prüft Steuer-, Trinkgeld- und Gebührenspalten (BE-M4), dazu die Antworten auf die Fragen des Parsers und fünf Entscheidungen zum Plan-Modul B6 (Abschnitt 18, mit Bedingungen vor dem Freischalten in 4.8). **Version 6** (rückwärtskompatibel zu Version 5: jede gültige Anfrage von Version 5 für Stripe und PayPal bleibt gültig und liefert dieselbe Antwort) nimmt die fünf ungeprüften Berichtsprofile Shopify, Mollie, SumUp, Digistore24 und CopeCart auf (Abschnitt 4.9): Felder `plattform` und `profil_id` der fünf, Prüfstufe `pruefstufe` und Kopfherkunft `kopf_quelle` in der Anfrage, ihre Positivlisten der Zusatzspalten als Vertragsbestandteil, einen eigenen Schalter `bericht_import_ungeprueft` (Standard aus), das Opt-in des Nutzers (`ungeprueft_hinweis_bestaetigt`, Fehler `UNGEPRUEFT_NICHT_BESTAETIGT`), die Kennzeichnung jeder Buchung als zu prüfen und die Prüfspalten für Steuer und Trinkgeld; die Liste der Änderungen steht in Abschnitt 19. Das ist keine Steuer- oder Rechtsberatung.
 
 ## 0. Prüfsumme, Kürzel, Kennzeichnung
 
@@ -36,8 +36,10 @@ Bei Unklarheit gilt in diesem Vertrag die vorsichtige Variante (nicht buchen, Ze
 
 | Begriff | Festlegung | Fundstelle |
 |---|---|---|
-| `plattform` | `stripe` oder `paypal` (Stufe 3). Kleinbuchstaben, `^[a-z]{3,20}$` | [T 3.2, Z 0] |
-| `profil_id` | `stripe_payout_itemized` oder `paypal_aktivitaet` | [T 3.2, Z B7] |
+| `plattform` | `stripe` oder `paypal` (Stufe 3); **Version 6:** mit der Freigabe aus Abschnitt 4.9 zusätzlich `shopify`, `mollie`, `sumup`, `digistore24`, `copecart`. Kleinbuchstaben und Ziffern, `^[a-z][a-z0-9]{2,19}$` (Version 5: `^[a-z]{3,20}$`; `digistore24` enthält Ziffern) | [T 3.2, Z 0] |
+| `profil_id` | `stripe_payout_itemized` oder `paypal_aktivitaet`; **Version 6:** `shopify_zahlungen`, `mollie_abrechnung`, `sumup_transaktionen`, `digistore24_bericht`, `copecart_bericht` (je Plattform genau ein Profil, Tabelle in 4.9) | [T 3.2, Z B7] |
+| `pruefstufe` | **Version 6.** `ungeprueft` (das Profil folgt der Anbieter-Dokumentation, keine echte Datei ist geprüft) oder `geprueft`. Die Tabelle steht im Worker (4.9, Daten); die Anfrage wiederholt sie, eine Abweichung ist `FORM`. Stripe und PayPal: kein Feld nötig (Version 5); `geprueft` ist erlaubt, `ungeprueft` nicht | [Paket 5 Bericht] |
+| `kopf_quelle` | **Version 6.** Herkunft der Spaltenköpfe des Profils: `offiziell` (Namen stehen in der Anbieter-Dokumentation), `teils_offiziell`, `dritt` (Drittquelle, nicht selbst gelesen), `vermutet` (keine Quelle). Pflicht bei den fünf neuen Profilen, bei Stripe und PayPal verboten | [Paket 5 Bericht] |
 | `profil_version` | ganze Zahl ab 1; jede Änderung an `kopf`, `arten` oder `status_*` eines Profils erhöht sie; eine Änderung der Positivliste der Zusatzspalten **nicht** (dafür `zusatz_version`) | [Z Ä3, B7] |
 | `zusatz_version` | ganze Zahl ab 1; Version der Positivliste der Zusatzspalten (Abschnitt 4.2); jede Änderung der Liste erhöht sie. Sie geht **nicht** in `profil_version`, `regel_id`, `import_id` oder `paket_id` ein, damit gemerkte Regeln gültig bleiben | [AX 5.1] |
 | `konto_ref` | Kennung des Plattformkontos, `^[a-z0-9_-]{1,32}$`. Stufe 3 kennt ein Konto je Plattform; Standardwert `standard`. Das Modell trägt schon mehrere | [T 3.5/3.6, E-T10 in Z 1.1 Schluss] [Annahme: Standardwert] |
@@ -379,6 +381,132 @@ Diese Punkte sind **Bedingungen**, keine Empfehlungen; vorher darf der jeweilige
 4. **Versionen einfrieren.** `profil_version` und `zusatz_version` bleiben bis zum ersten Deploy bei 1 (es gibt noch keine gemerkten Regeln, Pakete oder Protokolle); mit dem ersten Deploy gelten sie als eingefroren. Jede spätere Änderung an `kopf`, `arten` oder `status` eines Profils erhöht `profil_version`, jede Änderung der Positivliste `zusatz_version` (BE Antwort 4). `negativliste_version` steht auf 5.
 5. **Mehrteilige Dateien (2b):** Die Lücken-Kennung geht beim Entdoppeln mit (BE-N2, Abschnitt 2a); Dubletten über Teilgrenzen mit verschiedenem Saldo werden getestet (BE-N1).
 
+### 4.9 Die fünf ungeprüften Profile, Prüfstufe und Opt-in (Version 6, Paket 5b)
+
+Quelle: Bericht Paket 5 (`W:docs/stufe3-profile-5-bericht.md`, Stand 30.11.2026); Profile und Parser liegen in der App (`A:plattformbericht-profile-5.js`, `A:plattformbericht-positivliste-5-daten.js`). Dieser Abschnitt macht die **Tabelle der Profile und ihre Positivlisten** zum Vertragsbestandteil. Die Positivliste 4.2 (Version 5) bleibt **unverändert** (`zusatz_version: 1`, nur Stripe und PayPal); die Einträge der fünf Profile stehen ausschließlich im Datenblock dieses Abschnitts und gelten nur für die fünf Profile und nur mit der Freigabe. Beide Repos halten den Block als Daten (Worker: `regel/plattformbericht-profile-v6-daten.js`; App: `plattformbericht-profile-5.js` und `plattformbericht-positivliste-5-daten.js`); je ein Test vergleicht ihn mit dem Block (Tiefenvergleich), ein dritter die beiden Vertragskopien bytegleich.
+
+```json
+{
+  "profile_v6_version": 1,
+  "pruefstufen": [
+    "ungeprueft",
+    "geprueft"
+  ],
+  "kopf_quellen": [
+    "offiziell",
+    "teils_offiziell",
+    "dritt",
+    "vermutet"
+  ],
+  "ungeprueft_hinweis_fassungen": [
+    "bericht-ungeprueft-v1"
+  ],
+  "profile": {
+    "shopify": {
+      "profil_id": "shopify_zahlungen",
+      "anzeige": "Shopify",
+      "profil_version": 1,
+      "pruefstufe": "ungeprueft",
+      "kopf_quelle": "offiziell",
+      "positivliste": {
+        "nur_variante": "en",
+        "spalten": {
+          "card brand": "wert",
+          "payout status": "wert",
+          "payout date": "datum",
+          "available on": "datum",
+          "checkout": "id",
+          "vat": "betrag",
+          "gst": "betrag",
+          "effective fee": "betrag"
+        },
+        "pruefen_wenn_ungleich_null": [
+          "vat",
+          "gst"
+        ]
+      }
+    },
+    "mollie": {
+      "profil_id": "mollie_abrechnung",
+      "anzeige": "Mollie",
+      "profil_version": 1,
+      "pruefstufe": "ungeprueft",
+      "kopf_quelle": "offiziell",
+      "positivliste": {
+        "nur_variante": "en",
+        "spalten": {
+          "payment method": "wert"
+        },
+        "pruefen_wenn_ungleich_null": []
+      }
+    },
+    "sumup": {
+      "profil_id": "sumup_transaktionen",
+      "anzeige": "SumUp",
+      "profil_version": 1,
+      "pruefstufe": "ungeprueft",
+      "kopf_quelle": "dritt",
+      "positivliste": {
+        "nur_variante": "en",
+        "spalten": {
+          "payment type": "wert",
+          "entry mode": "wert",
+          "payout date": "datum",
+          "tip amount": "betrag",
+          "vat amount": "betrag"
+        },
+        "pruefen_wenn_ungleich_null": [
+          "tip amount",
+          "vat amount"
+        ]
+      }
+    },
+    "digistore24": {
+      "profil_id": "digistore24_bericht",
+      "anzeige": "Digistore24",
+      "profil_version": 1,
+      "pruefstufe": "ungeprueft",
+      "kopf_quelle": "vermutet",
+      "positivliste": {
+        "nur_variante": "en",
+        "spalten": {},
+        "pruefen_wenn_ungleich_null": []
+      }
+    },
+    "copecart": {
+      "profil_id": "copecart_bericht",
+      "anzeige": "CopeCart",
+      "profil_version": 1,
+      "pruefstufe": "ungeprueft",
+      "kopf_quelle": "teils_offiziell",
+      "positivliste": {
+        "nur_variante": "en",
+        "spalten": {
+          "order count": "wert"
+        },
+        "pruefen_wenn_ungleich_null": []
+      }
+    }
+  }
+}
+```
+
+`anzeige` ist der Anzeigename der Plattform in Belegen und Buchungstexten (nie Käuferdaten). `profil_version` ist 1 und, wie in 4.8 Nr. 4, bis zum ersten Deploy nicht eingefroren. `kopf_quelle` stammt aus dem Bericht Paket 5: Shopify und Mollie `offiziell` (Spaltennamen aus einer Doku-Tabelle; bei Mollie sagt die Doku selbst, die Tabelle könne vom Export abweichen), SumUp `dritt` (Köpfe nur aus der Zusammenfassung einer Suchmaschine zu Drittseiten), Digistore24 `vermutet` (allgemeine Namen, das Profil ist ein Rahmen), CopeCart `teils_offiziell` (Köpfe der Tabellenansicht, nicht der CSV; Währungsspalte vermutet). `pruefen_wenn_ungleich_null` hat dieselbe Bedeutung wie in 4.2 (`ZUSATZBETRAG`, Abschnitt 3); Shopify `vat` und `gst` sowie SumUp `tip amount` und `vat amount` sind Steuer- und Trinkgeldspalten.
+
+**Freigabe (Schalter).** Die Formprüfung kennt `shopify`, `mollie`, `sumup`, `digistore24` und `copecart` (Plattform und Profil) **nur**, wenn der Worker-Schalter `bericht_import_ungeprueft` für das Konto an ist (zusätzlich zu `bericht_import`; Standard und fehlender Name = aus; hängt am Kern, `features_konten` wirkt wie bei den anderen Schaltern). Ist er aus, gilt die Form von Version 5 unverändert: `FORM` mit `feld: 'plattform'` (auch für `einstellungen`), nichts gelesen, nichts geschrieben. Die Positivliste der Zusatzspalten der fünf Profile (Datenblock) wird ebenfalls nur mit der Freigabe angewandt; ohne sie ist jeder Schlüssel in `zusatz` ein `SCHLUESSEL_UNBEKANNT`.
+
+**Prüfstufe und Kopfherkunft in der Anfrage.** `vorschau` und `buchen` tragen `pruefstufe` und `kopf_quelle` (Abschnitt 1). Der Worker hält die Werte in seiner Tabelle (Datenblock) und vergleicht: Abweichung, fehlendes Feld und eine `profil_version` ungleich der Tabelle sind `FORM` (`feld` nennt das Feld). Der Client darf die Prüfstufe also nie herabsetzen. Stripe und PayPal: kein Pflichtfeld (Version 5 bleibt gültig); `pruefstufe: 'ungeprueft'` und jede `kopf_quelle` sind dort `FORM`. **Bekannte Unschärfe:** Die App kennzeichnet die Profile Stripe und PayPal weiter als `ungeprueft: true` (B7: keine echte Datei, Freigabe erst nach dem Browser-Gate B20), ohne `pruefstufe`; der Worker behandelt sie wie bisher als `geprueft` im Sinn dieses Vertrags (die Schalter `bericht_import` und `bericht_import_paypal` sind ihre Freigabe). Ob sie in Version 7 zur Stufe `ungeprueft` wechseln, ist offen (Frage O28).
+
+**Opt-in des Nutzers (Einwilligungsmuster wie `ku_13b_hinweis_bestaetigt`, Abschnitt 6.3).** Der Nutzer bestätigt vor dem ersten Import mit einem ungeprüften Profil den Hinweis (Text und Pflichtinhalt: Datei `A:docs/stufe3-profil-v6-ui-anforderungen.md`): `einstellungen` mit `plattform`, `ungeprueft_hinweis_bestaetigt: true` und `ungeprueft_hinweis_version` aus der festen Liste (`ungeprueft_hinweis_fassungen`). Der Worker speichert Zeitpunkt (eigene Uhr) und Fassung je Plattform (6.1) und schreibt einen Audit-Eintrag (Plattform, Feldname). **Jede** Aktion außer `einstellungen` für eine der fünf Plattformen (`vorschau`, `buchen`, `nachtrag`, `auszahlung_bank`, `monat_vollstaendig`, `zurueckziehen`) prüft die gespeicherte Bestätigung **nach** der Formprüfung und **vor** jeder weiteren Arbeit; fehlt sie oder ist die Fassung nicht in der Liste: 403 `UNGEPRUEFT_NICHT_BESTAETIGT` mit `plattform` und der deutschen `meldung`, nichts gelesen außer dem Statusdokument, nichts geschrieben. Es gibt keinen Widerruf in dieser Version (Fassung steigt, wenn der Text sich ändert; ältere Fassungen bleiben in der Liste gültig, solange sie dort stehen).
+
+**Kennzeichnung "zu prüfen".** Jeder Beleg (`dokumente`), den ein Import mit einem ungeprüften Profil erzeugt (`buchen`, `nachtrag`), trägt in der Map `bericht` zusätzlich `pruefstufe: 'ungeprueft'` und `zu_pruefen: true` (damit in der Signatur `bericht_sig`, Abschnitt 8); das Protokoll trägt `pruefstufe`, `kopf_quelle`, `ungeprueft_hinweis_version` und `vertrag_version: 6` (10.1); `vorschau` und `buchen` melden in der Antwort `pruefstufe`, `kopf_quelle`, `ungeprueft_hinweis` und den Hinweis `PROFIL_UNGEPRUEFT` in `hinweise[]`. Zeilen, Belege und Protokolle von Stripe und PayPal tragen nichts davon (byte-gleich Version 5). Die Kennzeichnung ändert keine Steuerwirkung; sie macht die Buchung auffindbar (Oberfläche: Paket 4, `A:docs/stufe3-profil-v6-ui-anforderungen.md`). Die bestehenden Bestätigungen je Tag (`einnahme_fehlt`, `erstattung_tag`, Gebühren-Steuerart) bleiben Pflicht; sie ersetzen das Opt-in nicht.
+
+**Steuerspalten.** `ZUSATZ_PRUEFEN_WENN_UNGLEICH_NULL` (Plan, Abschnitt 3) enthält je Profil genau die Liste `pruefen_wenn_ungleich_null` des Datenblocks (Shopify `vat`, `gst`; SumUp `tip amount`, `vat amount`; die anderen leer); ein Test hält beide Tabellen gleich. Ein Wert ungleich 0, negativ, winzig oder kein lesbarer Betragstext stellt die **ganze Zeile** unter "Prüfen" (`ZUSATZBETRAG`): kein Beleg, kein Gebührenbeleg, Hinweis `GEBUEHR_BEI_PRUEFEN`. Die App sperrt solche Zeilen schon im Parser (`ZUSATZBETRAG_UNGEPRUEFT` für die deutsche PayPal-Variante, 4.2; für die fünf Profile lässt sie den Wert in `zusatz` und der Plan entscheidet). Leere Zellen fallen weg (Wert 0 angenommen, wie bei PayPal). Eine **fehlende Spalte** (der Bericht der Region hat keine VAT-Spalte) ist keine Prüfung: Ob ein Shopify-Konto Steuer in einer anderen Form führt, zeigt erst eine echte Datei (Bericht Paket 5, Abschnitt 3.1).
+
+**Anbieterland.** Das Sitzland der Anbieter ist für die fünf Profile **nicht belegt** und steht nicht in `ANBIETER_LAND`. Ist die Gebühren-Steuerart `RC_13B_EU` bestätigt, wird die Gebühr **nicht** gebucht (`gebuehren_offen[].code = ANBIETER_LAND_FEHLT`, Abschnitt 7.1, vor `RC_EINGANG_AUS`); die anderen Steuerarten sind unverändert möglich. Die Zeilen selbst (Einnahmen, Erstattungen) laufen wie bei Stripe und PayPal.
+
+**Nicht Teil dieser Version:** Deutsche Köpfe der fünf Profile, die Verbindung zu Gutschriften der Wiederverkäufer (Digistore24, CopeCart), ein Widerruf des Opt-ins, die Anzeige in der Oberfläche (Paket 4).
+
 ---
 
 ## 5. Regelschlüssel (Prüfen-Regeln, gemerkt je Zeilenart)
@@ -411,6 +539,7 @@ Gespeichert in `users/{uid}/plattformbericht_status/{plattform}` unter `regeln.<
 | `original_archiv_gewaehlt_am`, `original_archiv_hinweis_version` | Zeitpunkt (vom Worker) und Version des angezeigten Hinweistextes | [Z B1] |
 | `erinnerung_*` | **entfällt je Plattform** (Version 4): Einwilligung, Schalter und Merker der Erinnerungsmail gelten kontoweit und stehen im Kontodokument (Abschnitt 6.1a) | [AY B-M2, Entscheidung Jona] |
 | `ku_13b_hinweis_bestaetigt_am`, `ku_13b_hinweis_version` | Banner zu § 13b-Pflichten bestätigt (Pflichtinhalt: Abschnitt 8, "Kleinunternehmer und § 13b"; ändert sich der Text, steigt `ku_13b_hinweis_version`). Gilt je Plattform | [Z Ä9, B1] [Annahme: je Plattform statt je Konto] |
+| `ungeprueft_hinweis_bestaetigt_am`, `ungeprueft_hinweis_version` | **Version 6.** Opt-in für ein ungeprüftes Profil (Abschnitt 4.9): Zeitpunkt (vom Worker) und Fassung des angezeigten Hinweises aus der festen Liste (`bericht-ungeprueft-v1`). Gilt je Plattform; nur bei den fünf Plattformen aus 4.9 | [Paket 5b] |
 | `regeln` | Map `regel_id` → Regel (Abschnitt 5), höchstens 300 | [Z B1, AS L10] |
 | `konto_ref_liste` | Liste der `konto_ref`, höchstens 5, in Stufe 3 genau ein Eintrag | [T 3.6 e, E-T10] |
 | `monate` | Map `JJJJ-MM` → `{ vollstaendig, markiert_am, import_ids[] }` (Aktion `monat_vollstaendig`) | [T 3.6 e] |
@@ -459,6 +588,7 @@ Positivliste der Felder (alle optional außer `aktion`, `anfrage_id`; mindestens
 | `erinnerung_hinweis_version` | Kennung aus der festen Liste (Abschnitt 6.1a), höchstens 40 Zeichen |
 | `erinnerung_hinweis_gesehen` | `true` (Kontofeld): Hinweisfenster gezeigt und beantwortet oder geschlossen; setzt `erinnerung_hinweis_gesehen_am`, **nie** eine Einwilligung |
 | `ku_13b_hinweis_bestaetigt` | `true`, dazu `ku_13b_hinweis_version` (Text, höchstens 40 Zeichen) |
+| `ungeprueft_hinweis_bestaetigt` | **Version 6.** Nur `true` (kein Widerruf), dazu `ungeprueft_hinweis_version` aus der festen Liste (4.9); nur für die fünf Plattformen aus 4.9 und nur mit dem Schalter `bericht_import_ungeprueft`; für Stripe oder PayPal `FORM` (`feld: 'ungeprueft_hinweis_bestaetigt'`). Setzt `ungeprueft_hinweis_bestaetigt_am` mit der Uhr des Workers; Audit nennt nur Plattform und Feldname |
 | `regeln_setzen` | Liste (höchstens 50) von `{ regel_id, ziel, art_roh, vorzeichen, profil_id, profil_version }`; der Worker rechnet `regel_id` nach |
 | `regeln_loeschen` | Liste (höchstens 50) von `regel_id` |
 | `konto_ref_liste` | Liste (höchstens 5) von `konto_ref` |
@@ -499,6 +629,7 @@ Positivliste der Felder (alle optional außer `aktion`, `anfrage_id`; mindestens
 | `AKTION_UNBEKANNT` | 400 | `aktion` fehlt oder unbekannt | [W-API 6, `W:regel/kasse.js:158`] |
 | `BODY_ZU_GROSS`, `BODY_UNGUELTIG`, `ANFRAGE_ID_UNGUELTIG` | 400 | Grundprüfung | [`W:regel/gemeinsam.js:32-40`] |
 | `NICHT_ANGEMELDET` | 401 | kein gültiges Token | [`W:regel/gemeinsam.js:34`] |
+| `UNGEPRUEFT_NICHT_BESTAETIGT` | 403 | **Version 6.** Aktion (außer `einstellungen`) für eine der fünf Plattformen aus 4.9, aber die Bestätigung nach 4.9 fehlt oder gilt nicht (kein Zeitpunkt, Fassung nicht in der Liste, andere Plattform). Zusatzfelder `plattform` und `meldung` (deutsch). Nichts gelesen, nichts geschrieben | [Paket 5b] |
 | `PAYPAL_NUR_LESEN` | 403 | `vorschau` oder `buchen` für PayPal, aber `bericht_import_paypal` für dieses Konto aus (die App zeigt dann nur die Browser-Vorschau) | [Z B1, B9, Ä10, AS M3] |
 | `ARCHIV_FEHLT` | 409 | Wahl `kontolux` ohne `archiv_sha256` und `archiv_pfad`, gar keine Wahl, `original.modus` weicht vom gespeicherten `original_archiv` ab, oder das Archivobjekt fehlt bzw. hat andere Größe (Zusatzfeld `grund`: `modus_abweichend`, `nicht_gefunden`, `groesse_abweichend`) | [Z B1, B9, AS L3, L4] |
 | `FESTGESCHRIEBEN` | 409 | Der Zeitraum dieses Tages ist festgeschrieben; Zusatzfelder `zeitraum`, `weg` (`entsperren`, der Standardweg) und `wege` (`['entsperren','ausnehmen']`, Abschnitt 7.3); nichts geschrieben; die Zeilen stehen als `ZEITRAUM_FESTGESCHRIEBEN` unter "Prüfen" | [Z B1, T 3.13 Punkt 6, AS M12] |
@@ -507,7 +638,9 @@ Positivliste der Felder (alle optional außer `aktion`, `anfrage_id`; mindestens
 | `SUMME_ABWEICHUNG` | 409 | Die Nachrechnung des Workers weicht von `summen_app` oder den bestätigten Summen ab; nichts geschrieben | [T 3.19 Nr. 5, Z B1] |
 | `KU_13B_HINWEIS_FEHLT` | – | **kein HTTP-Fehler**: erscheint als `gebuehren_offen[].code` in der Antwort (Gebühren eines Kleinunternehmers nach § 13b ohne Bestätigung des Banners) | [Z Ä9, B6] |
 | `KU_13B_GOLDENTEST_OFFEN` | – | **kein HTTP-Fehler**: `gebuehren_offen[].code` (und `grund_offen`), wenn bei einem Kleinunternehmer-Konto `ku_13b_goldentest_gruen` nicht `true` ist (Zusatzfeld `grund`: `goldentest_rot`, `zeitraum_offen`; Abschnitt 7.3) | [B6 Nr. 8 und 9, AU Q18] |
+| `ANBIETER_LAND_FEHLT` | – | **kein HTTP-Fehler**: `gebuehren_offen[].code`, wenn die Steuerart `RC_13B_EU` bestätigt ist, für das Profil aber kein Sitzland des Anbieters in den Daten steht (Version 6: alle fünf Profile aus 4.9); die Gebühr wird nicht gebucht (Abschnitt 8) | [Paket 5b] |
 | `RC_EINGANG_AUS` | – | **kein HTTP-Fehler**: `gebuehren_offen[].code` (und `grund_offen`), wenn die Steuerart `RC_13B_EU` bestätigt ist, aber die Kern-Option `rc_eingang` des Kontos aus ist (der Kern schlösse den Beleg aus, Abschnitt 8) | [AU Q18 B-1] |
+| `PROFIL_UNGEPRUEFT` | – | **kein HTTP-Fehler**: `hinweise[].code` in `vorschau` und `buchen` bei einem ungeprüften Profil (Zusatzfelder `pruefstufe`, `kopf_quelle`) | [Paket 5b] |
 | `GEBUEHR_BEI_PRUEFEN` | – | **kein HTTP-Fehler und kein Zeilencode**: erscheint als `hinweise[].code` in `vorschau` und `buchen` (Gebührenteil von Zeilen unter "Prüfen", Abschnitt 3) | [AW M-B6-5, B6] |
 | `EMAIL_NICHT_BESTAETIGT` | 403 | `einstellungen` mit `erinnerung_mail: true`, aber keine bestätigte E-Mail-Adresse im Token (Abschnitt 6.3) | [AY B-M1] |
 | `IMPORT_UNBEKANNT` | 404 | `import_id` hat kein Protokoll (`nachtrag`, `zurueckziehen`) | [Annahme] |
@@ -529,6 +662,7 @@ Positivliste der Felder (alle optional außer `aktion`, `anfrage_id`; mindestens
 | `anfrage_id` | siehe 7.1 | ja |
 | `plattform`, `konto_ref` | Abschnitt 1 (`konto_ref` Standard `standard`) | `plattform` ja |
 | `profil_id`, `profil_version` | Abschnitt 1 | ja |
+| `pruefstufe`, `kopf_quelle` | Abschnitt 1 und 4.9 (Version 6); Pflicht bei den fünf neuen Profilen, bei Stripe und PayPal höchstens `pruefstufe: 'geprueft'` | bedingt |
 | `datei_sha256` | SHA-256 (hex, 64 Zeichen) der **unveränderten** Datei | ja |
 | `datei_groesse` | ganze Zahl, Bytes | ja |
 | `tag` | Berliner Tag aller Zeilen | ja |
@@ -843,7 +977,7 @@ Zweck: Fehlerhaften Import zurücknehmen, **je Tag ein Aufruf**. [T 3.13, Z B9]
 | `quelle` | `plattformbericht_<plattform>` (Plattformquelle ohne Kernänderung), `manuell: false`, `bezahlt: true`, `bezahlt_am: tag` | [T 3.7, T 1.2 B7] |
 | `name`, `absender` | **Anzeigename der Plattform** (`Stripe` bzw. `PayPal`), nie Käuferdaten; sonst gäbe `kiBelegAbsender` Bericht-Belege roh an die KI weiter (AD N9, AN N-6) | [AS M5] |
 | `bericht_art` | `gebuehr` \| `einnahme` \| `korrektur` (`kursdifferenz` reserviert, in Version 3 nie geschrieben) | [T 3.7] [Annahme: Reservierung, Abschnitt 12 Nr. 5] |
-| `bericht` | `{ import_id, paket_ids[], zeilen_anzahl, sha256 }`; bei Korrekturbelegen zusätzlich `z`. `sha256` ist die SHA-256 über die Zeilenschlüssel des Belegs | [T 3.7] [Annahme: `z` am Korrekturbeleg] |
+| `bericht` | `{ import_id, paket_ids[], zeilen_anzahl, sha256 }`; bei Korrekturbelegen zusätzlich `z`; **Version 6:** bei einem ungeprüften Profil (4.9) zusätzlich `pruefstufe: 'ungeprueft'` und `zu_pruefen: true` (nie bei Stripe und PayPal). `sha256` ist die SHA-256 über die Zeilenschlüssel des Belegs | [T 3.7] [Annahme: `z` am Korrekturbeleg] |
 | `bericht_sig` | HMAC wie Abschnitt 10.2 über `uid`, `beleg_id` und das kanonische JSON von `bericht` | [T 3.7] |
 | `gesperrt`, `gesperrt_durch` | `true`, `['plattformbericht']` | [T 3.7, T 1.2 B14] |
 | `buchungstext` | ohne Personendaten, zum Beispiel "Stripe Gebühren 14.10.2026, 37 Zahlungen" | [T 3.7, J2 5(d)] |
@@ -867,7 +1001,7 @@ Zweck: Fehlerhaften Import zurücknehmen, **je Tag ein Aufruf**. [T 3.13, Z B9]
 **Negative § 13b-Position (Q28 = nein).** Der Kern nimmt keine negative § 13b-Position an (`PF_BETRAG`, `negative_zahlung`, `rc_korrektur`; der Goldentest B3-10 hält das als Wächter fest). Jede in den Kern geschriebene Rückgabe machte Kz 83 und die EÜR des ganzen Zeitraums zum Zwischenwert, auch für die richtigen Gebührenbelege. Deshalb schreibt der Worker **keinen** Rückgabebeleg und keinen Korrekturbeleg zu einer Gebühr in den Kern; der Rückfall `GEBUEHR_RUECKGABE` (ganze Zeile "Prüfen", Abschnitt 3) gilt **verbindlich**. Wird später eine § 17-Berichtigung im Kern gebaut (AU 7.3 Q28-3), ist B3-10 auf die Soll-Werte der Prüfung umzustellen und der Vertrag erhält Version 4.
 
 **Kern-Eingabe der Gebühr (Q18, Voraussetzung B-1).** Der Gebührenbeleg geht über denselben Weg wie ein Webhook-Beleg in den Kern: `weg: 'kern-b'`, `richtung: 'eingang'`, `steuerwahl` laut Tabelle, `betrag: { cent, art }` mit `art: 'netto'` **nur bei `RC_13B_EU`**, sonst `art: 'brutto'` (siehe unten), `rechnungsdatum` = `leistungsdatum` = Tag der Gebühr, eine Zahlung am selben Tag, `kategorie` des Workers (Nebenkosten des Geldverkehrs). Für `RC_13B_EU` gehören zwingend dazu:
-- `gegenpartei.land` = **Sitzland des Anbieters aus dem Plattformprofil**. Der Worker führt die Zuordnung `profil_id` → `anbieter_land` als Daten: `stripe_payout_itemized` → `IE`, `paypal_aktivitaet` → `LU` (AU Q18 Abschnitt 4, Proben P1 und P13; Frage O15). Ohne Land schließt der Kern den Beleg aus (`rc_land_fehlt`). Das Feld `land` des Steuerschlüssels bleibt `-` (es ist nur Teil der Beleg-ID).
+- `gegenpartei.land` = **Sitzland des Anbieters aus dem Plattformprofil**. Der Worker führt die Zuordnung `profil_id` → `anbieter_land` als Daten: `stripe_payout_itemized` → `IE`, `paypal_aktivitaet` → `LU` (**Version 6:** für die fünf Profile aus 4.9 gibt es keinen Eintrag; `RC_13B_EU` ergibt dort `gebuehren_offen` mit `ANBIETER_LAND_FEHLT`) (AU Q18 Abschnitt 4, Proben P1 und P13; Frage O15). Ohne Land schließt der Kern den Beleg aus (`rc_land_fehlt`). Das Feld `land` des Steuerschlüssels bleibt `-` (es ist nur Teil der Beleg-ID).
 - die Kern-Optionen des Kontos mit **`rc_eingang`**, gebildet wie in der App (`optionenAusFeatures`, `A:regel/ausland-ui-logik.js:76` laut AU) und an den Kern übergeben. Ist die Option aus, wird `RC_13B_EU` **nicht gebucht** (`gebuehren_offen`, Code `RC_EINGANG_AUS`), weil der Kern den Beleg sonst ohne Summenwirkung schriebe.
 
 **Netto oder brutto (Version 4, AW H-B6-1, B6 Korrektur).** Die Berichtsgebühr ist der abgezogene Betrag, also **brutto**. "Netto = Gebühr" gilt nur für `RC_13B_EU` (die Gebühr ist dort die Bemessungsgrundlage ohne ausgewiesene Steuer). Für `DE_UST_AUSGEWIESEN` geht der Betrag als `art: 'brutto'` in den Kern, der 19 % herausrechnet (Beispiel 11,90 € brutto: netto 10,00 €, Vorsteuer 1,90 €, nicht 19 % von 11,90 €); für `STEUERFREI_LAUT_ANBIETER` und `UNKLAR` ist netto gleich brutto, ebenfalls `art: 'brutto'`. Das Plan-Feld heißt `kern.netto_cent` (nur `RC_13B_EU`) oder `kern.brutto_cent` (alle anderen). **DATEV (B11):** Bei `DE_UST_AUSGEWIESEN` brutto mit BU 9; die Belegnummer ist `rechnungsnr` (eindeutig, oben). Der Goldentest deckt alle vier Steuerarten bis zur Kern-Ausgabe ab (B9, B3).
@@ -941,7 +1075,7 @@ Alle Sammlungen unter `users/{uid}/`. Der Eigentümer liest, nur der Worker schr
 `import_id` = erste 32 Zeichen (hex klein) von `sha256(uid|datei_sha256|profil_id|profil_version)`. [T 3.6 (a)] [Annahme: Version im Hash, damit dieselbe Datei mit neuem Profil ein eigenes Protokoll bekommt]
 `import_id` und `paket_id` enthalten kein `konto_ref`: Stufe 3 kennt genau ein Konto je Plattform; vor einem zweiten Konto je Plattform ist der Vertrag zu ändern (sonst kollidiert dieselbe Datei am selben Tag; AW N-B6-5). [Annahme]
 
-Felder (T 3.6 (a), Z B1): `plattform`, `konto_ref`, `profil_id`, `profil_version`, `vertrag_version` (= 4), `datei_sha256`, `dateigroesse`, `zeilen_anzahl` (je Klasse), `zeitraum { von, bis }`, `summen` (je Klasse und Währung), `abweichungen` (Codes), `bestaetigungen` (Gebühren-Steuerart, Einnahme fehlt, Rückbuchung bestritten, Regeln mit Zeitpunkt), `regeln_angewandt[]` (`{ regel_id, ziel, anzahl, summe_netto_cent }`), `zeitzone_datei`, `original_archiv` (`kontolux` \| `selbst`), `original_sha256`, `archiv_sha256`, `archiv_pfad` (`users/{uid}/plattformberichte/{import_id}.zip`), `original_archiv_bestaetigt_am` (bei `selbst`), `status` (`teilweise` \| `gebucht` \| `zurueckgezogen`), `tage_erwartet[]`, `tage_gebucht[]`, `tage_ausgenommen[]`, `tage_zurueckgezogen[]`, `nachtraege[]` (`{ z, am, bestritten }`), `paket_ids[]`, `beleg_ids[]`, `spalten` (`{ gesamt, rollen, zusatz, ignoriert, zusatz_verworfen, kopf_sha256 }`, Abschnitt 4.5; ersetzt `extra_nachgefiltert`), `zusatz_version`, `werte_nachgefiltert` (Zahl, Abschnitt 4.4), `app_version`, `kern_version`, `erstellt_am`, `aktualisiert_am`.
+Felder (T 3.6 (a), Z B1): `plattform`, `konto_ref`, `profil_id`, `profil_version`, `vertrag_version` (= 5 für Stripe und PayPal, unverändert; = 6 für die fünf Profile aus 4.9), `pruefstufe`, `kopf_quelle` und `ungeprueft_hinweis_version` (Version 6, **nur** bei den fünf Profilen aus 4.9; bei Stripe und PayPal fehlen die drei Felder), `datei_sha256`, `dateigroesse`, `zeilen_anzahl` (je Klasse), `zeitraum { von, bis }`, `summen` (je Klasse und Währung), `abweichungen` (Codes), `bestaetigungen` (Gebühren-Steuerart, Einnahme fehlt, Rückbuchung bestritten, Regeln mit Zeitpunkt), `regeln_angewandt[]` (`{ regel_id, ziel, anzahl, summe_netto_cent }`), `zeitzone_datei`, `original_archiv` (`kontolux` \| `selbst`), `original_sha256`, `archiv_sha256`, `archiv_pfad` (`users/{uid}/plattformberichte/{import_id}.zip`), `original_archiv_bestaetigt_am` (bei `selbst`), `status` (`teilweise` \| `gebucht` \| `zurueckgezogen`), `tage_erwartet[]`, `tage_gebucht[]`, `tage_ausgenommen[]`, `tage_zurueckgezogen[]`, `nachtraege[]` (`{ z, am, bestritten }`), `paket_ids[]`, `beleg_ids[]`, `spalten` (`{ gesamt, rollen, zusatz, ignoriert, zusatz_verworfen, kopf_sha256 }`, Abschnitt 4.5; ersetzt `extra_nachgefiltert`), `zusatz_version`, `werte_nachgefiltert` (Zahl, Abschnitt 4.4), `app_version`, `kern_version`, `erstellt_am`, `aktualisiert_am`.
 
 Das Protokoll wird mit dem ersten Tages-Commit angelegt (`exists=false`) und mit jedem weiteren per `updateTime` fortgeschrieben; der Status `vorschau` aus T entfällt, weil `vorschau` nichts schreibt (Abschnitt 12 Nr. 6). `status` wird `gebucht`, wenn `tage_erwartet ⊆ tage_gebucht ∪ tage_ausgenommen` und keine Rückbuchung `offen` (`s: 'o'`) ist, sonst `teilweise`. Zeilen mit Status `p`, `f` oder `w` im Index ("Prüfen") verhindern `gebucht` nicht, stehen aber in der Vorschau und im Prüfer-CSV. Daneben je Import ein `audit_log`-Eintrag mit `fingerabdruck` für den vorhandenen Dublettenweg und ein Eintrag in der Audit-Kette (`W:regel/audit.js`), ohne Beträge. [T 3.6 (a), Z Gemeinsame Regeln Nr. 5]
 
@@ -1087,7 +1221,7 @@ Dieser Abschnitt führt **43** Abweichungen (Nr. 1 bis 43), durchgehend nummerie
 
 ## 13. Fragen (Stand Version 5)
 
-Stand nach B5, B6, der Opus-Prüfung Q18/Q28, dem Gutachten AX, der Gegenlesung AW und AY. **Offene Fragen: `O1` bis `O17` wie in Version 3, neu in Version 4 `O18` bis `O25`, neu in Version 5 `O26` und `O27`** (Spalte "früher" nennt die alte Nummer; Verweise im Vertrag verwenden die neuen Nummern). Beantwortete Fragen stehen darunter mit ihrer alten Nummer `Q…`, weil Berichte und Abschnitte sich darauf beziehen. Status: **offen, kein Blocker** (vorsichtige Variante gilt bis zur Antwort). **In Version 3 gibt es keinen Blocker mehr** (Q18 ist beantwortet). Bei Unklarheit gilt die vorsichtige Variante (Z Gemeinsame Regeln Nr. 9).
+Stand nach B5, B6, der Opus-Prüfung Q18/Q28, dem Gutachten AX, der Gegenlesung AW und AY. **Offene Fragen: `O1` bis `O17` wie in Version 3, neu in Version 4 `O18` bis `O25`, neu in Version 5 `O26` und `O27`, neu in Version 6 `O28` und `O29`** (Spalte "früher" nennt die alte Nummer; Verweise im Vertrag verwenden die neuen Nummern). Beantwortete Fragen stehen darunter mit ihrer alten Nummer `Q…`, weil Berichte und Abschnitte sich darauf beziehen. Status: **offen, kein Blocker** (vorsichtige Variante gilt bis zur Antwort). **In Version 3 gibt es keinen Blocker mehr** (Q18 ist beantwortet). Bei Unklarheit gilt die vorsichtige Variante (Z Gemeinsame Regeln Nr. 9).
 
 ### 13.1 Offene Fragen
 
@@ -1120,6 +1254,8 @@ Stand nach B5, B6, der Opus-Prüfung Q18/Q28, dem Gutachten AX, der Gegenlesung 
 | O25 | neu (AY B-M1, AN M-2) | Endgültige Liste der Fassungskennungen der Einwilligung zur Erinnerungsmail und ihr Wortlaut | offen, kein Blocker (Anwalt, B12/B14) | Liste aus 6.1a (`bericht-erinnerung-popup-v1`, `bericht-erinnerung-schalter-v1`); B9 und B13 akzeptieren nur diese |
 | O26 | neu (BE-M3) | Vom Verkäufer oder Partner belegbare Kennungen (PayPal `Item ID`, `Payment Tracking ID`, `Original Invoice ID`, Stripe `order_id`) für die Prüferexport-Zuordnung gebraucht? Wenn ja: Aufnahme mit echter Datei und AVV-Text | offen, Entscheidung Jona (vor B7 und B18) | Nicht gelesen (Abschnitt 4.8) |
 | O27 | neu (BE-M4) | Köpfe der deutschen PayPal-Prüfspalten (Umsatzsteuer, Trinkgeld, Kampagnen-, Raten-, Kreditgebühr) laut echter Datei | offen, kein Blocker (B7/B20) | Vorläufige weite Liste (Abschnitt 4.2), Variante gesperrt (Abschnitt 4.8) |
+| O28 | neu (Paket 5b) | Stripe und PayPal tragen in der App die Marke `ungeprueft: true` (B7), im Worker gelten sie als `geprueft`: Soll das Opt-in aus 4.9 auch für sie gelten, bis das Browser-Gate B20 mit echter Datei bestanden ist? | offen, Entscheidung Jona vor dem ersten Deploy |
+| O29 | neu (Paket 5b) | Ungeprüftes Profil mit `kopf_quelle` `dritt` oder `vermutet` (SumUp, Digistore24): Buchen mit Opt-in erlauben, oder nur Vorschau, bis eine echte Datei die Köpfe belegt? | offen, Entscheidung Jona vor dem Einschalten von `bericht_import_ungeprueft` |
 
 ### 13.2 Beantwortete Fragen (alte Nummern)
 
@@ -1359,3 +1495,29 @@ Quellen: **BE** = `D:BE-gegenlesung-app-b5v4-ba.md` (Opus, 28.11.2026); **B5** =
 - **B7 (Profile):** Bedingungen in 4.8 (deutsche Variante nicht freischalten, `profil_version` einfrieren, Prüfungen mit echten Dateien); Kopf-Doppelungen von Rollen schon im Parser abgelehnt.
 - **B12 (App-Einbindung):** keine Dateiänderung durch Version 5; die Dateien des Parsers bleiben in der Cache-Liste von `sw.js` und im Lader.
 - **B14/B18 (Oberfläche, Texte):** Anzeige für `ZUSATZBETRAG_UNGEPRUEFT` (Tag blockiert: "Eine Zeile enthält einen Steuer-, Trinkgeld- oder Gebührenbetrag, den Kontolux in dieser Berichtsvariante noch nicht buchen kann"); Hilfe-Tabelle und Zusage 4.7 ohne die vom Verkäufer belegbaren Kennungen; Wortlaut für `KOPF_DOPPELT` im Hinweis der App.
+
+
+## 19. Änderungen Version 5 → Version 6 (Quelle → Änderung / bewusst nicht)
+
+Quellen: **P5** = `W:docs/stufe3-profile-5-bericht.md` (Paket 5, Abschnitte 4, 5, 9 Nr. 6); **AX** und **BI** wie oben; Auftrag Paket 5b (30.11.2026). Rückwärtskompatibel: Jede gültige Anfrage von Version 5 für Stripe und PayPal ist unverändert gültig und liefert dieselbe Antwort; Zeilen, Pakete, Belege und Protokolle dieser beiden Plattformen bleiben byte-gleich (Ausnahme: `PLAN_VERTRAG_VERSION` im Plan-Modul steht auf 6, schreibt aber nichts).
+
+| Quelle | Änderung bzw. bewusst nicht (mit Grund) | Stelle |
+|---|---|---|
+| P5 Abschnitt 5 (Plattformen und Profil-IDs der fünf) | **umgesetzt:** `plattform` und `profil_id` der fünf Profile; Muster der Plattformkennung `^[a-z][a-z0-9]{2,19}$` (wegen `digistore24`); nur mit der Freigabe | 1, 4.9 |
+| P5 Abschnitt 4 Nr. 2 (Worker kennt die Prüfstufe nicht) | **umgesetzt:** `pruefstufe` und `kopf_quelle` in der Anfrage, Tabelle im Worker, Abweichung ist `FORM`; Stripe und PayPal ohne Pflicht | 1, 4.9, 7.2 |
+| P5 Abschnitt 5 (Positivlisten der fünf als Vorschlag) | **umgesetzt:** Datenblock 4.9 als Vertragsbestandteil; die Positivliste 4.2 (`zusatz_version: 1`) bleibt unverändert, `zusatz_version` bleibt 1 | 4.9 |
+| P5 Abschnitt 4 Nr. 4 (Entscheidung zur Stufe: nur Vorschau oder Buchen mit Warnung) | **entschieden im Rahmen des Auftrags Paket 5b:** Buchen ist mit ausdrücklichem Opt-in erlaubt; jede Buchung ist als zu prüfen gekennzeichnet; ohne Opt-in `UNGEPRUEFT_NICHT_BESTAETIGT`. **Offen für Jona:** ob "nur Vorschau" für `kopf_quelle` `vermutet` oder `dritt` zusätzlich nötig ist (Frage O29) | 4.9, 7.1 |
+| Auftrag 5b (eigener Schalter, Standard aus) | **umgesetzt:** `bericht_import_ungeprueft`; fehlt er, bleiben die fünf bei `FORM`/`plattform` (Sperrverhalten von Paket 5 unverändert) | 4.9, 7.1 |
+| P5 Abschnitt 9 Nr. 6 (Steuerspalten ohne Eintrag im Plan) | **umgesetzt:** `ZUSATZ_PRUEFEN_WENN_UNGLEICH_NULL` für alle fünf aus den Daten; Gleichheitstest | 4.9, 3 |
+| P5 Abschnitt 5 (Sitzländer nicht recherchiert) | **bewusst nicht erfunden:** kein Eintrag in `ANBIETER_LAND`; `RC_13B_EU` ergibt `ANBIETER_LAND_FEHLT` (keine Buchung). Sitzländer erst mit Beleg | 4.9, 7.1, 8 |
+| Neu | `einstellungen`: `ungeprueft_hinweis_bestaetigt`, `ungeprueft_hinweis_version`; Status: `ungeprueft_hinweis_bestaetigt_am`, `ungeprueft_hinweis_version` | 6.1, 6.3 |
+| Neu | Fehlercode `UNGEPRUEFT_NICHT_BESTAETIGT` (403), Gebührengrund `ANBIETER_LAND_FEHLT`, Hinweis `PROFIL_UNGEPRUEFT`; `bericht.pruefstufe`, `bericht.zu_pruefen`; Protokoll `pruefstufe`, `kopf_quelle`, `ungeprueft_hinweis_version`, `vertrag_version` 6 (nur bei den fünf) | 7.1, 8, 10.1 |
+| Neu (Frage O28) | Stripe und PayPal: App-Marke `ungeprueft: true` ohne `pruefstufe`, Worker behandelt sie als `geprueft` (Freigabe über ihre Schalter). Vereinheitlichung (Opt-in auch für sie?) ist eine Entscheidung vor dem ersten Deploy, **nicht** Teil von Version 6 | 4.9 |
+| Nicht geändert | `negativliste_version: 5`, `zusatz_version: 1`, Abschnitte 2 (Felder der Zeile), 2a, 5, 9, 10.2 bis 10.4, 11; keine Kernänderung | – |
+| Form | `vertrag_version: 6`; Prüfsumme neu; beide Repos tragen dieselbe Datei | 0 |
+
+### Folgen für die Bausteine (Nachzug nach Version 6)
+
+- **Worker:** `regel/plattformbericht-profile-v6-daten.js` (Daten 4.9), Formprüfung mit Freigabe (`anfrageFormPruefen(body, { ungeprueft })`), Prüfung der Bestätigung im Endpunkt, Kennzeichnung in `belegFertig`, Protokoll, Plan (Namen, Profil-Tabelle, Prüfspalten, `ANBIETER_LAND_FEHLT`, Hinweis), Schalter `bericht_import_ungeprueft` in `FEATURES_BERICHT`.
+- **App:** `plattformbericht-v6.js` (Tabelle, `anfrageKopf`, `kennzeichnung`); der Parser trägt Prüfstufe und Kopfherkunft auch in abgelehnten Ergebnissen eines neuen Profils; Oberfläche und Texte: Paket 4 (`A:docs/stufe3-profil-v6-ui-anforderungen.md`). `sw.js` und Lader: die neue Datei `plattformbericht-v6.js` gehört bei der Einbindung (B12) in die Cache-Liste.
+- **Vor dem Einschalten (Bedingungen, kein Deploy in diesem Paket):** echte Dateien je Plattform (Bericht Paket 5, Abschnitt 3), Sitzland der Anbieter mit Beleg, Entscheidung O28 und O29, AVV-Anhang und Datenschutzerklärung nennen die fünf Anbieter (Texte gehören zu B18).
