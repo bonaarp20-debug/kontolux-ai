@@ -43,3 +43,43 @@ Stand 30.11.2026. Zweig `mischsatz-a` (Worker-Worktree `/Users/jona/Desktop/inte
 - PayPal, Stripe, SumUp, Digistore24, CopeCart, Ablefy: Mischsätze nicht erkennbar (keine Satzdaten oder Wiederverkäufer, siehe BM Abschnitt 2); unverändert. PayPal-Satz aus Beträgen (E3) offen.
 - Fremdwährung plus Mischsatz bleibt im bisherigen Fremdwährungsweg (Satz offen, ohne Mischsatz-Hinweis).
 - Es gibt keinen Weg in der App, einen offenen 'gemischt'-Webhook-Beleg nach Sätzen aufzuteilen (BM: nicht geprüft); der Hinweis verweist auf das Ergänzen im Beleg.
+
+
+---
+
+# Fixrunde nach der Opus-Gegenlesung (30.11.2026)
+
+Zweige `mischsatz-a` in Worker und App (App-Worktree `/Users/jona/Desktop/integr-wt2/Kontolux`, Commit 3c4ca94; Worker-Commits nach ccaeb6b). Nichts deployt oder gepusht. Wo der obige Bericht der Fixrunde widerspricht, gilt die Fixrunde (Hinweistext, Schalter, Tests der ersten Runde).
+
+## M2 Schalter `mischsatz`
+- Neuer Schalter `mischsatz` in `config/features` (`FEATURE_MISCHSATZ` in `regel/gemeinsam.js`, Leser `mischsatzAn` in `regel/erstattung-korrektur.js`, Muster `featureAnFuerKonto`): fehlt, nicht lesbar oder ungleich 'an' = AUS (fail-closed), ohne AGB-Bindung, nur im Worker gelesen. Er wird nur gelesen, wenn eine Mischung/Abweichung erkannt wurde (keine zusätzliche Unteranfrage für normale Bestellungen). Nicht in die bestehenden Listen `FEATURES_*` aufgenommen (die Zähltests bleiben unberührt); die App liest den Namen nicht.
+- AUS: Shopify und Mollie (mit Feature `plattform` an und aus) verhalten sich wie vorher (Satz der Einstellung, Kategorie, Netto aus Brutto und Satz, kein Hinweis). Getestet: fehlendes `config/features`, nur `plattform` an, kaputter Wert; Mollie 2 mal 2 Fälle. AN: Verhalten wie in der ersten Runde.
+- Ehrlich dazu: PayPal-Fix und Fixture sind nicht hinter dem Schalter. Für echte Orders (ohne `tax_rate`) war das Ergebnis vorher schon identisch (`gruppiere` verwarf Zeilen ohne Satz); nur das erfundene Fixture lieferte früher `saetze [2000]`.
+- Zwei bestehende Tests der ersten Runde, die ich damals auf das neue Verhalten umgestellt hatte (`integr-s2a-restfehler` (f), `plattform-steuerfall` #1003), sind jetzt wieder im Originalzustand grün (Rückfall ohne Schalter byte-gleich); nur die PayPal-Erwartungen (`saetze []`) bleiben geändert.
+
+## M1 App: Beleg bearbeiten (`index.html`)
+- `openWebhookBelegEditModal`: bei `mwst_satz 'gemischt'` eigene Auswahl "Mehrere Steuersätze, noch nicht aufgeteilt" (vorgewählt, 19 % springt nicht an), kein Netto-Vorschlag, Hinweiszeile. Speichern über die neue reine Funktion `kxWebhookEditFelder`: bleibt der Satz 'gemischt', wird `mwst_satz` nicht geschrieben; `betrag_netto` nur, wenn der Nutzer den Wert selbst geändert hat. Buchungstext, Kategorie, Datei bleiben änderbar. Belege ohne 'gemischt': Speichern wie vorher (getestet).
+- Hinweistext Worker und App jetzt: "Mehrere Steuersätze in dieser Bestellung: Kontolux nimmt keinen Satz an. Der Beleg bleibt offen, bis die Aufteilung nach Sätzen möglich ist; die Beträge je Satz findest du in deiner Plattform." (Worker `MISCHSATZ_HINWEIS`); App-Text in der Sammelklärung entsprechend.
+
+## S1, S2, S3, S4, S5
+- **S1:** `freier_wert:gemischt` in `NIE_KLAERBARE_DETAILS` (`regel/klaerung.js`, Worker; Test: `klaerungEinheit` liefert `nicht_aufloesbar`, Gegenprobe offener Einzelsatz bleibt klärbar). App `regel/sammelklaerung.js`: `EINZELN_GRUND['freier_wert:gemischt']`, der Beleg steht unter "einzeln zu klären" mit Text, nie in einer Sammelgruppe (Test).
+- **S2:** Erstattungen einer Quelle, die gemischte Einnahmen hat, bekommen keinen "zuletzt benutzten Satz": Worker `datevSatzJeQuelle` (`regel/datev-lesen.js`), App `berechneUstSchaetzwert` (`index.html`). Umsetzung bewusst nach Daten statt nach Schalter: 'gemischt'-Einnahmen mit Webhook-Quelle gibt es nur, wo der Schalter an war; ein Abschalten später ließe sonst alte gemischte Belege wieder Sätze raten, und die App hat keinen Zugriff auf den Schalter. Grobheit, die du kennen solltest: Es gibt keine Verknüpfung Erstattung -> Original ohne Feature `plattform`; deshalb gilt die Regel für ALLE Erstattungen der Quelle, auch zu Bestellungen mit einheitlichem Satz (sie landen dann als "ohne Satz" mit Warnung bzw. zählen in der App-Schätzung nicht). Das ist die vorsichtige Richtung (kein geratener Satz), kostet aber Komfort bei Shops mit vielen Mischbestellungen. Tests: Einheit (Worker), DATEV Ende zu Ende (`test/mischsatz-a-datev.test.mjs`, auch im Zeitraum-Lauf), App `test-mischsatz-a-app.mjs`.
+- **S3:** Shopify, Schalter an: meldet die Bestellung genau einen Satz und die Einstellung ist 19 oder 7 und weicht ab (z. B. Einstellung 7, Bestellung nur 19 %), bleibt der Beleg offen (`mwst_satz 'keine'`, keine Kategorie, Hinweis `SATZ_ABWEICHT_HINWEIS`, beginnt mit "Steuersatz offen:", DATEV und Kern behandeln ihn wie "Satz offen", Sammelklärung mit einem Satz möglich, das richtige Plattform-Netto bleibt). Passende Einstellung, Kleinunternehmer, offene Einstellung: unverändert. Nur Shopify (Mollie nicht verlangt).
+- **S4:** Doku gelesen (https://shopify.dev/docs/api/admin-rest/latest/resources/order, 30.11.2026): `line_items[].taxable` = "Whether the item was taxable."; ob `tax_lines` bei `taxable false` leer ist, sagt die Doku nicht (nur die ersten 100.000 von ~439.000 Zeichen der Seite gelesen). Umgesetzt (Schalter an): steuerpflichtige Steuerzeile (Satz und Betrag über 0) plus Position mit AUSDRÜCKLICHEM `taxable: false` und Preis über 0 = Mischung (19 % plus steuerfrei) -> 'gemischt'. Fehlendes `taxable`, Nullpreis, Bestellung ganz ohne Steuer (z. B. steuerbefreiter Kunde): keine Mischung. Lücke/Zweifel: Verhalten echter Shopify-Nutzlasten mit `taxable false` nicht gesehen; Shopify-Admin-GraphQL könnte andere Felder liefern.
+- **Regeln festgehalten:** Mollie: jede Zeile trägt ihren Satz ausdrücklich, deshalb zählt 0 % als Satz (19 % plus 0 % ist Mischung; Zeilen mit Betrag 0 und Zeilen ohne lesbaren Satz zählen nicht). Shopify: Steuerzeilen mit Betrag 0 sind kein Satz, 0 % zählt dort nur über das ausdrückliche `taxable false` (S4). Code-Kommentare an `shopifySaetze`, `shopifySteuerfreiNeben`, `mollieMischsatz`.
+- **S5:** Neu getestet: Mollie mit Feature `plattform` an und aus (Schalter an/aus, Rückfälle), Mollie Fremdwährung (USD, Fremdwährungsweg, kein Hinweis), die bisher tote `delete belegData.betrag_netto`-Zeile (jetzt lebendig über S4, Test würde ohne sie rot: Netto 150 statt `total_price - total_tax`; Mutation geprüft).
+- **Nit:** DATEV-Warntext "deinem Steuerberater" (`worker.js` Warnung zu Einnahmen mit mehreren Steuersätzen) bleibt unverändert (Goldtests).
+
+## Zahlen (Endstand)
+- Worker `npm test`, zweimal gelaufen: Hauptlauf 1991 Tests, 1991 pass, 0 fail; Zeitraumlauf 150/150; `scripts/test-skripte.mjs` 18 ok, 0 fehlgeschlagen, 0 übersprungen. `deploy-check`: OK (Lauf vor den reinen App-Kommentar-Änderungen, Worker-Code seitdem unverändert).
+- Neue Tests: `test/mischsatz-a.test.mjs` 41, `test/mischsatz-a-datev.test.mjs` 1 (vorher 1974 Tests im Hauptlauf; nach der ersten Runde: 25 neue).
+- App: `scripts/test-mischsatz-a-app.mjs` 7/7; `test-regel-sammelklaerung` 12/12, `test-kasse-dashboard-kern` 19/19, `test-2b2-app-rueckfall` 8/8 (Wächter an die neuen Stellen angepasst: Marke "Mischsatz A", `EINZELN_GRUND` plus ein Schlüssel), `test-2b2-app-a1-loader` 5/5, `test-kasse-sperren` 40/40, `test-2b2-app-aq-korrektur` 25/25, `test-2b2-app-a5-zuordnen` 25/25. Nicht alle App-Skripte gelaufen.
+- Rot vorher/neu: keine rot am Ende. Zwischenstände: `test-2b2-app-rueckfall` war nach der App-Änderung kurz rot (Wächter, siehe oben), jetzt grün.
+- Mutationen (alle erkannt): Schalterabfrage Shopify (4 rot), Schalterabfrage Mollie (2), S3-Zweig (1), S4-Erkennung (1), `delete betrag_netto` (1), DATEV-Satz-je-Quelle (2), NIE_KLAERBARE (1); App: `delete felder.mwst_satz` (2), S2-Löschung (1), Sammelklärungstext (1), 19-%-Vorauswahl (1).
+
+## Nicht geprüft / offen
+- Alles im Browser (Fenster "Beleg bearbeiten" mit 'gemischt', Sammelklärung, Belegzeile): nur per Code und vm-Funktionstests, kein Browser-Gate.
+- Echte Shopify-/Mollie-Nutzlasten; `taxable`-Verhalten (S4).
+- Die App-Wächter-Skripte, die ich nicht gestartet habe, und die App-Firestore-Regeln: Speichern lässt bei 'gemischt' `mwst_satz` jetzt weg, also keine neue Regelwirkung erwartet (nicht gegen Regeln getestet).
+- S2 wirkt pauschal je Quelle (siehe oben).
+- Produktion: Schalterstand nicht geprüft; ohne ihn ist nichts von der Mischsatz-Wirkung aktiv.
