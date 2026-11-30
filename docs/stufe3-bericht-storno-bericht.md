@@ -41,8 +41,8 @@ Ein zurückgezogener Plattform-Bericht-Import ändert die Gesamtauswertung jetzt
 
 | Lauf | vorher (a030a19) | jetzt |
 |---|---|---|
-| `npm test` (node --test) | 1949 / 1949 | **1960 / 1960**, zweiter kompletter Lauf **1960 / 1960** |
-| Zeitraum-Lauf (`DATEV_LESEMODUS=zeitraum`) | 149 / 149 | **153 / 153** (beide Läufe) |
+| `npm test` (node --test) | 1949 / 1949 | **1988 / 1988**, zweiter kompletter Lauf **1988 / 1988** (Stand nach der Fixrunde; vor ihr 1960) |
+| Zeitraum-Lauf (`DATEV_LESEMODUS=zeitraum`) | 149 / 149 | **158 / 158** (beide Läufe; vor der Fixrunde 153) |
 | `scripts/test-skripte.mjs` | 18 ok | **18 ok, 0 fehlgeschlagen** (beide Läufe) |
 | `scripts/deploy-check.mjs` | OK | **OK** ("Paritätswächter und npm test grün") |
 | neue Testdateien mit `TZ=UTC`, `America/Los_Angeles`, `Pacific/Kiritimati` | | je 29 / 29 |
@@ -61,7 +61,7 @@ Neu (Tests zuerst, eigene rote Commits): `integr-s3-bericht-storno.test.mjs` (14
 
 - **Mit dem Schalter `bericht_import` aus (Standard): keine.** Es gibt keine `beleg_pbs_`-Belege, der Kern rechnet byte-gleich zu -28 (Rückfalltests, Golden), der DATEV-Filter greift nicht.
 - **Mit Schalter an:** Ein Nutzer kann einen Tag eines Imports zurückziehen. Kennzahlen, EÜR, Dashboard und DATEV-Stapel verhalten sich danach, als wäre der Tag nie importiert worden (Belege und Gegenbelege bleiben sichtbar, nichts wird gelöscht, `tage_zurueckgezogen`, Audit `bericht_zurueckziehen`). Der Rückzug wirkt im Zeitraum des Originals. Ist die Voranmeldung dafür schon abgegeben, bleibt die Berichtigung Sache des Nutzers (berichtigte Voranmeldung); einen Hinweistext dazu gibt es noch nicht (B14/B18). Festgeschriebene Tage sind geschützt.
-- **Reihenfolge beim Deploy (wenn es soweit ist):** Der Kern -29 muss in App **und** Worker laufen, bevor jemand `zurueckziehen` benutzt. Ein Client mit Kern -28 (alter Stand der PWA) rechnet das Paar weiter wie bisher (Original bleibt, Storno vorläufig). Empfehlung: Worker, dann App (Standard des Sync-Skripts), danach erst den Schalter an; Service-Worker-Stempel nach dem App-Deploy.
+- **Reihenfolge beim Deploy (einheitlich mit dem Konzept):** Worker, dann App, dann der Schalter `bericht_import`. Bis der Schalter an ist, kann niemand `zurueckziehen` benutzen; der Kern -29 muss danach in App **und** Worker laufen (ein Client mit Kern -28 rechnet ein Paar weiter wie bisher). Service-Worker-Stempel nach dem App-Deploy.
 - Die 409-Antwort trägt jetzt `grund` und `meldung`; der Datenvertrag v5 kennt beides nicht (Vertrag v6, BI N3 `grund`-Pflichtfeld des Stornos bleibt offen).
 
 ## 6. Was NICHT geprüft ist
@@ -89,3 +89,30 @@ Neu (Tests zuerst, eigene rote Commits): `integr-s3-bericht-storno.test.mjs` (14
 3. Deploy: Worker, dann App; danach Notaus-Probe und erst dann Schalter. Service-Worker-Stempel.
 4. App: Anzeige der 409-Meldung und ein Hinweis zur berichtigten Voranmeldung (B14/B18), Vertrag v6.
 5. Die übrigen Pflichten aus BI Abschnitt 6 (Secret, AGB-Mindestfassung, M3, M4) bleiben unverändert.
+
+
+## 9. Fixrunde nach der Opus-Gegenlesung (30.11.2026)
+
+Kern -29 unverändert (kein Kern -30). Commits je Repo: Tests zuerst (rot), dann Code. Vollständige Beschreibung im Konzept (Abschnitt 6) und im Vertragsvorschlag (`docs/stufe3-bericht-storno-vertragsvorschlag.md`, nur Vorschlag, v5 unverändert).
+
+| Punkt | Umsetzung | Beleg |
+|---|---|---|
+| M1a Szenario A (App-Korrektur vor dem Rückzug) | Gegenprobe rechnet den Gesamtbestand mit (Abfrage über `steuer.bezug.storniert_beleg_id` und `korrigiert_beleg_id`, alle Dokumente); Treffer einer lebenden Korrektur: 409 `korrektur_vorhanden`, nichts geschrieben | 8 Tests (4 Steuerfälle, beide Bezugsarten), anderer Tag, gelöschte Korrektur läuft |
+| M1b Szenario B (Korrektur nach dem Rückzug) | App: `korrekturMoeglich` lehnt `beleg_pb_`/`beleg_pbs_` ab, `weicheLoeschung` und `stornoDurchfuehren` brechen am Anfang ab (Text `BERICHT_FEST_TEXT`). **Serverseitig keine Sperre** (offen für v6, siehe Vertragsvorschlag Abschnitt 4) | `scripts/test-bericht-storno-altpfad.mjs` |
+| M1c DATEV | Paarbildung über Berichtbelege plus alle Korrekturbelege, `deleted`/`storniert` wie im Kern normalisiert; **im Zeitraum-Lesemodus holte das Nachladen der Originale ein herausgenommenes Paar zurück** (Fund beim Lauf mit `DATEV_LESEMODUS=zeitraum`), jetzt nach dem Nachladen erneut gefiltert | 9 DATEV-Tests, beide Lesemodi |
+| M2 Altpfade der App | `baueEinzelpositionenFuerMonat` und `berechneUstSchaetzwert` nehmen ein Paar heraus (Storno-Gegenbeleg `beleg_pbs_` mit `storniert_beleg_id` auf `beleg_pb_`, nicht gelöscht). Abweichung zum Kern: Die Altpfade laufen synchron ohne Kern und prüfen die Spiegelung nicht (das tut die Gegenprobe des Workers); eine später aufgelöste Paarung (Szenario B) erkennen sie nicht, daher die App-Sperre | 6 Fälle (4 Steuerfälle, Einnahme-Sammelbeleg DE und UNKLAR): Monatsabschluss, Kern-Kachel und Schätzung gleich dem Konto ohne Import |
+| M3 Hinweis | 200-Antwort mit `hinweis: voranmeldung_berichtigen` und `zeitraeume` für vergangene, nicht festgeschriebene Umsatzsteuer-Zeiträume (nie `euer-`); Textvorschlag im Vertragsvorschlag | 2 Tests |
+| S1 (BI N4) | `tagesbewegungSchreiben` kappt negative Bewegungen bei 0 (Einnahmen und Ausgaben), die `tb_`-Belege tragen den echten Betrag | Einheits- und Integrationstest |
+| S2 (BI N3) | optionales Feld `grund` (5 bis 300 Zeichen nach Trim, keine Steuerzeichen), steht als `storno_grund` am Gegenbeleg; Pflicht erst mit v6 (additiv, kein Vertragsbruch) | Test |
+| S3 Festschreibung | Korrekturbeleg aus `nachtrag` als Original (`ust-2026-Q4`, `euer-2026-10`) und Webhook-Original W in anderem Quartal geprüft: **keine Lücke**, der Rückzug eines Korrekturbelegs wirkt im Zeitraum seines Wirkdatums, W gehört nicht zum Paar (nur dessen Zeitraum gesperrt blockiert nicht) | 3 Tests |
+| S4 Tests | Kern: 800 Zufallsmengen mit `beleg_pbs_` (fremde und hängende Korrekturen auf Original und Storno, gelöschte Korrektur, Fehl- und Doppelstornos, Korrekturbelege aus `nachtrag`) gegen ein unabhängiges Orakel (Paar-IDs und Rest gleich Kern -28 auf der verkürzten Liste; 500+ Paare, 500+ stehende Fälle); Worker: Festschreibungs-Snapshot und Zahlenliste mit Paar (`snapshotFuer`, 4 Steuerfälle), Gegenprobe gegen den Gesamtbestand, DATEV mit SKR04, Kleinunternehmer (steuerfrei, UNKLAR) und einem Beleg mit 7 %-Satz im Konto, zwei Importe im Stapel | siehe oben |
+| Nits | Deploy-Reihenfolge einheitlich (oben); `steuerfaelle` im 409 nur nicht auflösbare Fälle (mit `belege`); Tag-Definition, Fremdwährung (nie zurückziehbar) und OSS-Schwelle (`auswertung.js`: liest rohe Belege, Vorbehalt nur falls ein Berichtbeleg `steuer.oss` trüge) im Vertragsvorschlag | Tests bzw. Doku |
+
+**S5 Emulator (jetzt gelaufen):** `firebase emulators:exec` ist hier startbar (Firestore und, mit `--config firebase.storage-test.json`, Storage). Ergebnis im Zweig: `test-plattformbericht-rules.mjs` **23/23** (inkl. neuer Prüfung `beleg_pbs_` Client 403, Worker 200; mit der alten Regel rot: 19/23), `grules-ausdrucksbudget.mjs` grün (1/1, Budget gemessen, kein Mehrverbrauch), `test-firestore-ausdruckslimit`, `-datumskorrektur`, `-kern-vertrag`, `-rules`, `-worker-v2`, `test-tr-integration-rules-angriff`, `test-tr3-sys-rules-app`, `test-storage-rules`, `test-tr3-sys-storage-app`, `test-kasse-storage` alle Exit 0. **Rot, aber auf 0ffe5a5 identisch rot:** `grules-aequivalenz.mjs` (Stufe 1 und 2 "8 !== 0", `oss_meldung/verlauf`; 2 bestanden, 3 rot, auf der Basis gleiche drei), `test-firestore-stufe2.mjs` (3 rot im Zweig, 4 rot auf der Basis, alle `kxArchivRechnungsnrSicher is not defined` im geschnittenen Code).
+
+Mutationsproben der Fixrunde (Kopien): Worker 13 Mutanten (Referenzabfrage ohne Gesamtbestand, nur eine Bezugsart, Referenzen ignoriert, Hinweis immer, Zeitraum nie vergangen, Grund nicht gespeichert, `steuerfaelle` alle, Grund-Länge min/max, Steuerzeichen, Kappung aus, DATEV ohne Normalisierung, DATEV nur Berichtbelege): **alle getötet**. App 8 Mutanten (Altpfade ohne Paar, Guards aus, Paar ohne Original, `deleted` ignoriert, `korrekturMoeglich` ohne Berichtsprüfung, `beleg_pbs_` nicht erkannt): **alle getötet**.
+
+**Noch offen / Vorbehalte nach der Fixrunde**
+- Szenario B (Korrektur **nach** dem Rückzug aus einem anderen Client oder App-Altstand) ist serverseitig nicht gesperrt: Firestore-Regel oder Worker-Prüfung beim Anlegen von Korrekturbelegen mit Bezug auf `beleg_pb_`/`beleg_pbs_` fehlt (Vorschlag für v6). Kern und DATEV lassen ein so aufgelöstes Paar stehen (Wächter), auch in einem festgeschriebenen Zeitraum.
+- Die Altpfade der App (Monatsabschluss, Dashboard-Schätzung) erkennen ein Paar an `beleg_pbs_` mit `storniert_beleg_id`, ohne den Kern; sie weichen vom Kern ab, wenn der Kern ein Paar nicht bildet (nur Szenario B).
+- DATEV mit Mischsatz-Belegen im selben Stapel und mehreren Plattformen (zwei Plattform-Importe) ist **nicht** getestet (zwei Importe derselben Plattform und ein 7 %-Beleg schon); App-Oberfläche und Browser nicht geprüft.
