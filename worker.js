@@ -38,7 +38,7 @@ import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibun
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
 import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse)
 import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattungKorrektur, istWebhookErstattungKorrektur, fremdwaehrungSperreAn, fremdwaehrungSperren, mischsatzAn } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
-import { mischsatzBEntscheiden, mischsatzBEingabe, mischsatzBAnwenden, mischsatzBBereit, mischsatzBSchalterAn, mischsatzBKuAnwenden, kuSteuerAusgewiesen, freigabeGueltig as mischsatzBFreigabeGueltig } from './regel/mischsatz-b.js'; // Mischsatz B: Shopify-Mischbestellung aufgeteilt buchen (Schalter mischsatz_b, Freigabe der Integration)
+import { mischsatzBEntscheiden, mischsatzBEingabe, mischsatzBAnwenden, mischsatzBBereit, mischsatzBSchalterAn, mischsatzBKuAnwenden, kuSteuerAusgewiesen, MISCHSATZ_B_HINWEIS, freigabeGueltig as mischsatzBFreigabeGueltig } from './regel/mischsatz-b.js'; // Mischsatz B: Shopify-Mischbestellung aufgeteilt buchen (Schalter mischsatz_b, Freigabe der Integration)
 import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
 import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
@@ -8093,6 +8093,14 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
   const plattformDaten = belegData.plattform_daten || null;
   const v2 = await schreibwegV2(env, belegData.quelle || 'webhook', userId, adminToken, { ...belegData, herkunft: 'plattform' }, metadata.fields, { nieAblehnen: true, plattformDaten });
   if (v2 && v2.felder) Object.assign(metadata.fields, v2.felder);
+  // Mischsatz B (Fixrunde S1): Die B-Altfelder (Hinweis "übernommen", Plattform-Netto, datum) gelten nur, wenn der Kern wirklich den Steuerteil mit Positionen je Satz geschrieben hat. Sonst (Ausnahme, Lesefehler,
+  // kern_max, Blocker) zurück auf die Felder von Variante A: A-Hinweis, Netto = Brutto, kein datum, kein Steuerteil (er würde zu den Altfeldern nicht mehr passen).
+  if (belegData.mischsatzB && !(v2 && v2.steuer && v2.steuer.steuerfall === 'A_INLAND_19' && Array.isArray(v2.steuer.positionen) && v2.steuer.positionen.length >= 2)) {
+    metadata.fields.buchungstext = { stringValue: String(belegData.buchungstext || '').split(' · ').map((t) => (t === MISCHSATZ_B_HINWEIS ? MISCHSATZ_HINWEIS : t)).join(' · ') };
+    metadata.fields.betrag_netto = { doubleValue: nettoAusBrutto(belegData.betrag, 'gemischt') };
+    for (const k of ['datum', 'steuer', 'schema_version', 'nach_festschreibung']) delete metadata.fields[k];
+    console.warn('mischsatz_b_zurueck ' + JSON.stringify({ grund: v2 && v2.steuer ? 'steuerfall' : 'kein_steuerteil' }));
+  }
   // BP-21a-W: Steuerdaten der Plattform (nur bei Feature 'plattform' an gesetzt; nach dem Kern, damit legacy_hash unverändert bleibt)
   if (plattformDaten) {
     Object.assign(metadata.fields, plattformDatenFeld(plattformDaten));

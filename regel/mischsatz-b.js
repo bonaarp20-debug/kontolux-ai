@@ -21,9 +21,9 @@ export const FEATURE_MISCHSATZ_B = 'mischsatz_b';
 export const MISCHSATZ_B_FREIGABE_VERSION = '2026-11-30-1';
 
 // Texte (Stand 30.11.2026; die Rechtslage zu § 14c UStG und zur Versandaufteilung ändert sich, darum das Datum). Kurz, ohne Steuerberater-Wörter ("selbst machen").
-export const MISCHSATZ_B_HINWEIS = 'Sätze laut Shopify übernommen: 7 % und 19 % (Stand 30.11.2026). Stimmt ein Satz in deinem Shop nicht, bitte dort ändern und den Beleg anpassen.';
+export const MISCHSATZ_B_HINWEIS = 'Sätze laut Shopify übernommen: 7 % und 19 % (Stand 30.11.2026). Stimmt ein Satz nicht, ändere ihn in Shopify für künftige Bestellungen; für diese Bestellung gilt die von Shopify ausgewiesene Steuer. Bei Erstattungen zu dieser Bestellung bleibt die Umsatzsteuer vorerst voll stehen, bis die anteilige Erstattung möglich ist.';
 export const KU_STEUER_HINWEIS = 'Shopify hat deinem Kunden Umsatzsteuer berechnet, obwohl du Kleinunternehmer bist. Bitte die Steuer in Shopify ausschalten (Stand 30.11.2026).';
-export const KU_FIRMA_HINWEIS = 'Der Kunde ist ein Unternehmen: der Beleg bleibt offen, bis du ihn geklärt hast (Stand 30.11.2026).';
+export const KU_FIRMA_HINWEIS = 'Der Kunde ist ein Unternehmen: der Beleg bleibt offen und zählt vorerst nicht in Gewinn und Umsatz. Eine Klärung in Kontolux ist noch nicht möglich (Stand 30.11.2026).';
 
 const SATZ_REGEL = 1900;
 const SATZ_ERMAESSIGT = 700;
@@ -66,7 +66,7 @@ function entscheiden(payload, daten, bezahltAm) {
   const namen = arr(payload.payment_gateway_names).map((x) => String(x || '').trim().toLowerCase().replace(/\s+/g, '_')).filter(Boolean);
   if (!namen.length || !namen.every((n) => ZAHLARTEN_VORAB.includes(n))) return nein('zahlart');
   const posten = arr(payload.line_items).filter(istObjekt);
-  if (posten.some((li) => istObjekt(li.selling_plan_allocation)) || /subscription/i.test(String(payload.source_name || ''))) return nein('abo');
+  if (posten.some((li) => li.selling_plan_id != null || istObjekt(li.selling_plan_allocation)) || /subscription/i.test(String(payload.source_name || ''))) return nein('abo');
   const kunde = istObjekt(payload.customer) ? payload.customer : {};
   if (kunde.tax_exempt === true || payload.tax_exempt === true || arr(kunde.tax_exemptions).length > 0) return nein('befreit');
   if (posten.some((li) => arr(li.components).length > 0 || li.group_id != null || istObjekt(li.group) || li.bundle === true)) return nein('paket');
@@ -82,7 +82,7 @@ function entscheiden(payload, daten, bezahltAm) {
   }
   if ([...skuSaetze.values()].some((m) => m.size > 1)) return nein('sku');
 
-  // Bestelltag: Rechnungs- und Leistungsdatum (BN3 E2). Muss der Zahltag des Belegs sein; die Satzliste muss dazu passen und vom Kern rechenbar sein (19/7).
+  // Bestelltag: Rechnungs- und Leistungsdatum (BN3 E2). Muss der Zahltag des Belegs sein (heute stammt beides aus processed_at, die Probe fängt eine spätere Änderung an einer der beiden Stellen ab); die Satzliste muss dazu passen und vom Kern rechenbar sein (19/7).
   const tag = istObjekt(daten.leistung) && daten.leistung.herkunft === 'bestelldatum' ? daten.leistung.datum : null;
   if (typeof tag !== 'string' || !TAG.test(tag) || (typeof bezahltAm === 'string' && bezahltAm !== tag)) return nein('tag');
   const liste = saetzeAm(tag);
@@ -102,18 +102,19 @@ function entscheiden(payload, daten, bezahltAm) {
   if (echte.some((p) => p.satz_bp !== SATZ_REGEL && p.satz_bp !== SATZ_ERMAESSIGT)) return nein('saetze'); // auch die addierten Sätze zweier Steuerzeilen einer Zeile (7 + 19 = 26 %)
   if (new Set(echte.map((p) => p.satz_bp)).size < 2) return nein('keine_mischung');
 
-  // Versand (BN3 E4): bezahlter Versand nur mit 19 % bei 7-%-Ware: Shopify wendet bei Steuer-Überschreibungen den Normalsatz auf den Versand an; nicht still übernehmen
-  const siebenWare = posten.some((li) => saetzeDerZeile(li).includes(SATZ_ERMAESSIGT));
+  // Versand (BN3 E4, Fixrunde M1): in einer Mischbestellung bleibt JEDER bezahlte Versand, der nur EINEN Satz trägt, offen. Der Versand teilt sich nach UStAE 14.5 Abs. 21 auf die Sätze der Ware auf;
+  // ein einzelner Satz (19 % bei Steuer-Überschreibungen, aber auch nur 7 %) ließe den Anteil des anderen Satzes verschwinden (zu wenig Umsatzsteuer). Eine echte Aufteilung auf mehrere
+  // Steuerzeilen (7 und 19) ist nicht gebaut (die gespeicherte Position addiert die Sätze einer Zeile, oben 'saetze'); ohne bezahlten Versand oder bei kostenlosem Versand greift B.
   for (const v of arr(payload.shipping_lines).filter(istObjekt)) {
     if (!positiv(v.price)) continue;
-    const s = saetzeDerZeile(v);
-    if (siebenWare && s.length === 1 && s[0] === SATZ_REGEL) return nein('versand_satz');
+    if (saetzeDerZeile(v).length === 1) return nein('versand_satz');
   }
 
-  // Rundung: Shopify rundet je Zeile, der Kern aus der Gruppe. Höchstens ceil(n/2) Cent Unterschied bei n Zeilen (jede Zeile höchstens 0,5 Cent), sonst stimmen Satz und Steuer nicht zusammen.
-  const zeilen = posten.length + arr(payload.shipping_lines).length;
-  const toleranz = Math.max(1, Math.ceil(zeilen / 2));
+  // Rundung je Satzgruppe: Shopify rundet je Zeile, der Kern aus der Gruppe. Höchstens ceil(n/2) Cent Unterschied bei n Zeilen DIESER Gruppe (jede Zeile höchstens 0,5 Cent), sonst stimmen Satz und Steuer nicht zusammen.
+  const alleZeilen = [...posten, ...arr(payload.shipping_lines).filter(istObjekt)];
   for (const p of echte) {
+    const n = alleZeilen.filter((z) => saetzeDerZeile(z).includes(p.satz_bp)).length;
+    const toleranz = Math.max(1, Math.ceil(n / 2));
     const kern = Steuerkern.ustAusBrutto(p.brutto_cent, p.satz_bp);
     if (!Number.isSafeInteger(kern) || Math.abs(p.ust_cent - kern) > toleranz) return nein('rundung');
   }

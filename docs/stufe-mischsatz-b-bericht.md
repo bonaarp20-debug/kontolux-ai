@@ -26,7 +26,7 @@ Altfelder: `betrag 34,50`, `mwst_satz 'gemischt'`, `betrag_netto 30,00`, `datum`
 
 ## Kundenwirkung (Texte)
 
-- Hinweis im Buchungstext bei B: "Sätze laut Shopify übernommen: 7 % und 19 % (Stand 30.11.2026). Stimmt ein Satz in deinem Shop nicht, bitte dort ändern und den Beleg anpassen."
+- Hinweis im Buchungstext bei B (Stand nach der Fixrunde, siehe unten): "Sätze laut Shopify übernommen: 7 % und 19 % (Stand 30.11.2026). Stimmt ein Satz nicht, ändere ihn in Shopify für künftige Bestellungen; für diese Bestellung gilt die von Shopify ausgewiesene Steuer. Bei Erstattungen zu dieser Bestellung bleibt die Umsatzsteuer vorerst voll stehen, bis die anteilige Erstattung möglich ist."
 - E7 (Kleinunternehmer, Shopify weist Steuer aus, Schalter an): "Shopify hat deinem Kunden Umsatzsteuer berechnet, obwohl du Kleinunternehmer bist. Bitte die Steuer in Shopify ausschalten (Stand 30.11.2026)." Bei erkennbarem Firmenkunden (Firmenname, USt-IdNr., Steuerbefreiung am Kunden) zusätzlich "Der Kunde ist ein Unternehmen: der Beleg bleibt offen, bis du ihn geklärt hast (Stand 30.11.2026)." und der Beleg ist offen (`ust_unklar`, keine Kategorie, Kern UNBEKANNT).
 - Wortregeln (keine verbotenen Wörter, mit Datum) sind getestet. Texte nicht von Jona oder einem Anwalt gelesen: Opus-Gegenlesung nötig (Arbeitsregel Kundenwirkung).
 - Händler sehen: bei B einen Beleg statt eines offenen Belegs; bei den vielen Fällen, die A bleiben (Versand, Rechnung, 0 %), weiter den offenen Beleg mit dem A-Text.
@@ -73,3 +73,52 @@ Altfelder: `betrag 34,50`, `mwst_satz 'gemischt'`, `betrag_netto 30,00`, `datum`
 1. Echte Shopify-Testbestellung (Buch, T-Shirt, Versand, Rabatt) ansehen, Nutzlast mit den angenommenen Feldern abgleichen; erst dann entscheiden, ob Versand mit zwei Steuerzeilen und die Paket-/Abo-Merkmale gebaut werden.
 2. Paket 4: Freigabe-Oberfläche (inklusive Übernahme der Felder im Settings-Handler), Texte.
 3. P3 mit Kern -29 als eigener Auftrag, danach S2 begrenzen.
+
+
+---
+
+# Fixrunde nach der Opus-Gegenlesung (30.11.2026)
+
+Wo dieser Abschnitt dem Text oben widerspricht, gilt dieser Abschnitt. Tests zuerst (rot-Commit `8bca6b7` Worker, App-Gegenstück), dann Code. Nichts deployt oder gepusht.
+
+## Behoben
+
+- **M1 Versand:** In einer Mischbestellung bleibt JEDER bezahlte Versand, der nur einen einzigen Satz trägt, bei A (auch nur 7 %: sonst fehlte der 19-%-Anteil des Versands, zu wenig Umsatzsteuer). Kostenloser Versand (Betrag 0) und Bestellungen ohne Versand bleiben B. Eine echte Aufteilung auf mehrere Steuerzeilen ist weiter nicht gebaut (zwei Steuerzeilen fallen auf A, Grund `saetze`). Der alte Test (7-%-Versand wird B) ist umgedreht, dazu die Probe des Gegenlesers (Versand 15,00 netto / 1,05 Steuer).
+- **M2 Hinweistext und Sperre in der App:** Neuer Text (siehe Kundenwirkung): Änderung in Shopify wirkt nur für künftige Bestellungen, für diese gilt die ausgewiesene Steuer, Erstattungen bleiben vorerst voll stehen. App (`index.html`): neue Funktion `kxMischsatzBSperre` (gemischt UND mindestens zwei Sätze in den Positionen); im Fenster "Beleg bearbeiten" sind Satzwahl und Nettobetrag dann gesperrt, mit Grund; `kxWebhookEditFelder` schreibt bei solchen Belegen nie Satz oder Netto (Buchungstext und Datei bleiben änderbar). Belege in Variante A bleiben wie in A bearbeitbar. Verhaltenstests im App-Skript, Mutation (Netto-Sperre entfernt) wird erkannt. Hinweis: `kxBelegSperre` (Erstattungs-/Fremdwährungssperre) habe ich nicht verändert, die B-Sperre steht daneben und hängt nur an den Daten, nicht an einem Schalter.
+- **S1 Rückfall auf A-Felder:** `writeBelegAsAdmin` setzt die B-Altfelder (Hinweis "übernommen", Plattform-Netto, `datum`) auf die A-Felder zurück (A-Hinweis, Netto = Brutto, kein `datum`, kein Steuerteil), wenn der Kern nicht wirklich einen Steuerteil `A_INLAND_19` mit mindestens zwei Positionen geschrieben hat (Ausnahme, Lesefehler, kern_max, Blocker). Test mit eingespieltem Lesefehler bei den Festschreibungen. Log `mischsatz_b_zurueck` (nur Grund, keine Beträge).
+- **S2 Abo:** zusätzlich `line_items[].selling_plan_id != null` (REST-Feld, laut Hinweis des Gegenlesers seit API 2026-10, von mir nicht selbst in der Shopify-Doku nachgelesen); `selling_plan_allocation` bleibt als zusätzliches Merkmal. Test.
+- **S3 Rundung je Satzgruppe:** Toleranz `ceil(n/2)` mit n = Zeilen DIESES Satzes (nicht der Bestellung). Test: 7-%-Zeile 10,70 mit Shopify-Steuer 0,66 statt 0,70 plus sieben 19-%-Zeilen: A (`rundung`); mit 0,70: B.
+- **S5:** Der Rückfalltest prüft nicht mehr die feste Version `2026.11.28-28`, sondern Manifest-Version gleich `KERN_VERSION` und alle Kern-Dateien gleich dem Manifest ("Kern durch B unverändert"). Bleibt nach dem Merge mit Kern -29 grün.
+- **Nits:** Die Probe `bezahltAm !== tag` ist heute immer erfüllt (beide Werte stammen aus `processed_at`); ich habe sie bewusst behalten und im Code begründet (fängt eine spätere Änderung an einer der beiden Stellen ab), Test bleibt. Diagnose-Log `steuerkern_warnung` dokumentiert (unten).
+
+## S6: Firmenkunde bei E7 ist eine Sackgasse (geprüft)
+
+Der offene E7-Beleg (Kleinunternehmer, erkennbarer Firmenkunde, `ust_unklar`) ist im Worker mit der Sammelklärung NICHT auflösbar: Mit Kleinunternehmer-Profil liefert `klaerungEinheit` für `inland_19`, `inland_7` und `ohne_ust_ausgewiesen` jeweils `nicht_aufloesbar` (Ausgang kennt nur 19 und 7 %, außerdem fehlt dem Webhook-Beleg das Datum, Kern-Grund `datum_fehlt`/`leistung`). Das ist als Test festgehalten (`E7/S6 mit Kleinunternehmer-Profil`). Ob die App-Sammelklärung diesen Beleg anzeigt und anbietet, habe ich nicht im Browser gesehen. Der Hinweistext verspricht deshalb nichts mehr: "Der Kunde ist ein Unternehmen: der Beleg bleibt offen und zählt vorerst nicht in Gewinn und Umsatz. Eine Klärung in Kontolux ist noch nicht möglich (Stand 30.11.2026)." **Offene Sackgasse für die Entscheidung:** entweder einen Klärungsweg für Kleinunternehmer (Wahl "ohne Umsatzsteuer" plus Datum) bauen, oder E7-Firmenkunde nicht offen lassen, sondern als Kleinunternehmer-Einnahme buchen mit rotem Hinweis (§ 14c Abs. 2: Steuer schuldet er bis zur Berichtigung). Das ist eine Entscheidung gegen BN3 und liegt bei Jona. E7-Tests laufen jetzt auch mit Kleinunternehmer-Profil (Privatkunde: Kleinunternehmer-Einnahme mit Hinweis; Firma: offen).
+
+## S4 Entscheidungspunkt für Paket 4 (kein Worker-Fix)
+
+`handleWebhookSettings` ersetzt das ganze Dokument `webhook_secrets/<plattform>` (PATCH ohne Maske). Jedes volle Speichern der Integration verliert `mischsatz_b_bestaetigt_am` und `mischsatz_b_hinweis_version`. Entscheidung für Paket 4: (a) die beiden Felder beim Speichern übernehmen wie `sync_cursor`, oder (b) bewusst zurücksetzen und die Freigabe nach jeder Änderung der Integration neu abfragen, mit Hinweis im Dialog. Bis dahin Rückfall auf A (sicher). Variante (b) ist die vorsichtigere (nach einer Änderung der Steuereinstellung in Shopify ist die Freigabe ohnehin zu erneuern); (a) ist bequemer.
+
+## Diagnose-Log `steuerkern_warnung`
+
+Für B-Belege zeigt das Log `steuerkern_warnung` (nur Zählung) weiter `PF_LEISTUNG`, `PF_RECHNUNGSDATUM`, `W_LEISTUNGSDATUM_FEHLT`: `steuerkernWarnung` baut die Kern-Eingabe ohne die B-Positionen und ohne Datum. Das ist erwartet, ohne Wirkung auf den Beleg und kein Fehler; wer die Zähler liest, sollte B-Belege so deuten. Das Log `steuerkern_v2` des Schreibwegs zeigt dagegen nur `WK_LEGACY_SATZ_ABWEICHUNG` (Kern '19' gegen Altfeld 'gemischt', wie beim Kassenbuch).
+
+## Browser-Gate vor dem Einschalten (Schritte des Opus-Berichts)
+
+Voraussetzungen: Testkonto mit Schalter `mischsatz`, `mischsatz_b` an, Feature `plattform` an, Kern-Modus `an`, bestätigtes Steuerprofil (Regelbesteuerung), Freigabe der Integration gesetzt (bis Paket 4 von Hand im Dokument), Shop mit Steuer-Überschreibung für das Buch (7 %). Gateway: Bestellungen mit `shopify_payments` (im Testmodus mit `WEBHOOK_TESTMODUS=1` des Workers, sonst werden Shopify-Testbestellungen nie gebucht); das Gateway `bogus` führt immer zu A, weil es nicht in der Liste der Zahlarten steht.
+1. **Testbestellung a:** Buch (7 %) plus T-Shirt (19 %) plus BEZAHLTER Versand. Erwartung: bleibt A (offen, A-Hinweis, kein Steuerteil mit Positionen, `datum` fehlt).
+2. **Testbestellung b:** dieselbe Mischung mit KOSTENLOSEM Versand. Erwartung: wird B (Hinweis "Sätze laut Shopify", Altfeld gemischt, Netto aus Shopify, `datum` = Bestelltag, Steuerteil mit zwei Positionen, Voranmeldung Kz 81 und 86, DATEV zwei Zeilen).
+3. Nutzlast jeder Bestellung ansehen und gegen die angenommenen Felder abgleichen: `payment_gateway_names` (gefüllt?), `taxes_included` (Boolean?), `line_items[].tax_lines` (`rate`, `price`), `line_items[].discount_allocations`, `line_items[].sku`, `shipping_lines[].price` und `shipping_lines[].tax_lines` (eine Zeile oder zwei, welcher Satz), `selling_plan_id` bei einem Abo-Artikel, `customer.tax_exempt/tax_exemptions`, `source_name`, `total_price`, `total_tax`, `currency`/`presentment_currency`, `processed_at`.
+4. Danach im Browser: Belegzeile (Sätze mit Steuer je Satz), Fenster "Beleg bearbeiten" am B-Beleg (Satzwahl und Netto gesperrt, Grund sichtbar), am A-Beleg (bearbeitbar wie in A), Handy-Breite, USt-Schätzung, DATEV-Export.
+
+## Zahlen der Fixrunde
+
+- **Vorher** (Stand nach dem ersten Bericht): Hauptlauf 2065/2065, Zeitraumlauf 153/153, Testskripte 18 ok; App-Skripte grün. Rot vorher: keine.
+- **Rot-Commit** der Fixrunde: 5 Worker-Tests rot (Hinweistext, M1, S1, S2, S3) und die neuen App-Tests (Marker fehlte), alle übrigen grün.
+- **Nachher:** `deploy-check` OK (enthält einen vollen `npm test` samt Paritätswächter); zweiter, getrennter `npm test`: Hauptlauf **2069 Tests, 2069 pass, 0 fail, 0 skipped** (neu gegenüber vorher +4: S1, S2, S3, E7/S6; der M1-Test ist umgedreht), Zeitraumlauf **153/153**, Testskripte **18 ok, 0 fehlgeschlagen, 0 übersprungen**. Rot neu: keine. Zwischenzeitlich rot: das A-App-Skript `test-mischsatz-a-app` (es schneidet `kxWebhookEditFelder` aus und kannte `kxMischsatzBSperre` nicht), angepasst, jetzt 9/9.
+- **App:** `test-mischsatz-b-app` 8/8 (neu +4), `test-mischsatz-a-app` 9/9, `test-2b2-app-rueckfall` 8/8, `test-regel-sammelklaerung` 12/12, `test-kasse-sperren` 40/40, `test-kasse-dashboard-kern` 19/19, `test-2b2-app-a1-loader` 5/5, `test-2b2-app-aq-korrektur` 25/25, `test-2b2-app-a5-zuordnen` 25/25, Kern-Paritätswächter OK. Nicht alle App-Skripte gelaufen.
+- **Mutationen der Fixrunde** (alle erkannt): Versandregel nur für 19 % (1 rot), Rundung je Bestellung (1), S1 ohne Rückfall (1), S2 ohne `selling_plan_id` (1), alter Hinweistext (1), App ohne Netto-Sperre (2).
+
+## Weiter NICHT geprüft
+
+Alles aus dem Abschnitt "NICHT geprüft" oben gilt weiter (keine echte Nutzlast, kein Browser, Produktion). Zusätzlich: `selling_plan_id` und der Zeitpunkt "seit API 2026-10" stammen vom Gegenleser; die Anzeige des offenen E7-Firmenbelegs in der App-Sammelklärung ist nicht gesehen; der Hinweistext zu Erstattungen ("bleibt vorerst voll stehen") beschreibt den getesteten Worker-Zustand, nicht eine Anzeige in der App.
