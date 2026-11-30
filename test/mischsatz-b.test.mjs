@@ -8,6 +8,7 @@ import * as MB from '../regel/mischsatz-b.js';
 import { plattformAuswerten } from '../regel/plattform.js';
 import { steuerGueltig } from '../regel/drift.js';
 import { korrekturBauen } from '../regel/erstattung-korrektur.js';
+import { datevMischsatzGruppen } from '../regel/datev-mischsatz.js';
 import {
   einrichten, sendeShopify, bestellungB, versandZeile, zeile, ersterBeleg, dekodiert, belege, S, config, featureSetzen, docs, USER, Steuerkern, PROFIL, FREIGABE_VERSION, kodiereFelder, shopifySigniert, post,
 } from './mischsatz-b-helfer.mjs';
@@ -159,6 +160,17 @@ test('Entscheidung wirft nie (kaputte Nutzlasten) und liefert dann offen', () =>
   }
 });
 
+test('Entscheidung: negativer Positionsbetrag (Rabatt über dem Preis) und Zahltag ungleich Bestelltag: offen', () => {
+  const p = bestellungB();
+  const d = daten(p);
+  const neg = { ...d, plattform_steuer: { ...d.plattform_steuer, positionen: [{ satz_bp: 1900, brutto_cent: 3550, netto_cent: 2983, ust_cent: 567 }, { satz_bp: 700, brutto_cent: -100, netto_cent: -93, ust_cent: -7 }] } };
+  assert.deepEqual(MB.mischsatzBEntscheiden({ payload: p, daten: neg }), { b: false, grund: 'negativ' });
+  assert.deepEqual(MB.mischsatzBEntscheiden({ payload: p, daten: d, bezahltAm: '2026-10-27' }), { b: false, grund: 'tag' });
+  assert.equal(MB.mischsatzBEntscheiden({ payload: p, daten: d, bezahltAm: '2026-10-26' }).b, true);
+  const ohneTag = { ...d, leistung: { datum: '2026-10-26', herkunft: 'zahlungsdatum' } };
+  assert.deepEqual(MB.mischsatzBEntscheiden({ payload: p, daten: ohneTag }), { b: false, grund: 'tag' });
+});
+
 // ── Kern-Eingabe ──────────────────────────────────────────────────────────────────────────────────────────────
 test('Kern-Eingabe: ohne Entscheidung unverändert (gleiches Objekt); mit Entscheidung Positionen, Steuerwahl, Rechnungs- und Leistungsdatum', () => {
   const basis = { weg: 'shopify_webhook', richtung: 'ausgang', steuerwahl: 'weiss_nicht', betrag: { cent: 3450, art: 'brutto' }, herkunft: 'plattform', erfasst_am: '2026-11-30' };
@@ -212,6 +224,10 @@ test('Ende zu Ende: ein Beleg, Altfeld gemischt mit Plattform-Netto und Bestellt
   // EÜR: Netto und Steuer getrennt wie bei jedem Beleg mit Steuer
   const euer = Steuerkern.belegWirkungen({ schema_version: 2, steuer: s }, PROFIL).filter((w) => w.welt === 'euer' && w.status === 'berechnet');
   assert.deepEqual(euer.map((w) => [w.kz, w.betrag_cent]).sort(), [[112, 3000], [140, 450]]);
+  // DATEV: der Steuerteil ist für den Export eindeutig aufteilbar (zwei Gruppen, Summe = Belegbrutto)
+  const ms = datevMischsatzGruppen(s, 3450);
+  assert.ok(ms && !ms.offen, JSON.stringify(ms));
+  assert.equal(ms.gruppen.length, 2);
 });
 
 test('Ende zu Ende: das gespeicherte steuer ist gültig (Drift-Wächter), auch wenn der Bestelltag nicht der Tag des Schreibens ist (processed_at 26.10., geschrieben heute)', async () => {
@@ -367,4 +383,18 @@ test('P3: Original in Variante B, Teilerstattung über die Webhook-Strecke: Bele
   assert.equal(e.mwst_satz, 'keine');
   assert.equal(e.kategorie, undefined);
   assert.ok(e.steuer === undefined || e.steuer.beleg_art !== 'gutschrift_erteilt', 'kein Korrekturbeleg ohne sicheres Original');
+});
+
+test('Ende zu Ende: Rundungsunterschied von 2 Cent (drei Zeilen, Steuer 0,32 + 0,32 + 0,33 gegen 0,95 aus der Gruppe): Beleg bleibt gültig, Shopify-Steuer gilt, Hinweis des Kerns W_UST_ABWEICHUNG, kein Blocker', async () => {
+  const p = bestellungB({
+    id: 99030, total_price: '16.67', total_tax: '1.67',
+    line_items: [zeile(1, 'B', 'Buch', '10.70', '0.70', 0.07), zeile(2, 'A', 'A', '1.99', '0.32', 0.19), zeile(3, 'B2', 'B', '1.99', '0.32', 0.19), zeile(4, 'C', 'C', '1.99', '0.33', 0.19)],
+  });
+  const d = dekodiert(await lauf({}, p));
+  assert.equal(d.steuer.steuerfall, 'A_INLAND_19');
+  assert.equal(d.steuer.entwurf_blocker, undefined);
+  assert.deepEqual(d.steuer.positionen.map((x) => [x.satz_bp, x.ust_cent]), [[1900, 97], [700, 70]], 'die Steuer von Shopify gilt (ausgewiesene Steuer)');
+  assert.equal(d.steuer.summe.brutto_cent, 1667);
+  assert.deepEqual(d.steuer.status_hinweise, ['W_UST_ABWEICHUNG']);
+  assert.equal(steuerGueltig({ ...d }, 'beleg_x', PROFIL).gueltig, true);
 });

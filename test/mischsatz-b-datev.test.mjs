@@ -70,27 +70,31 @@ function belegB(payload = bestellungB(), nr = '#4001') {
   return { ...legacy, quelle: 'shopify_webhook', absender: 'k@example.com', rechnungsnr: nr, name: `Shopify: Bestellung ${nr}`, buchungstext: `Shopify-Bestellung ${nr} · ${MISCHSATZ_B_HINWEIS}`, schema_version: 2, steuer };
 }
 
-test('Variante B im DATEV-Export (SKR03): zwei Zeilen mit gleicher Belegnummer, 8400 (19 %) und 8300 (7 %), Summe = Belegbrutto, keine Warnung zu mehreren Steuersätzen', async () => {
+test('Variante B im DATEV-Export (SKR03): zwei Zeilen mit gleicher Belegnummer (DATEV bereinigt #4001 zu 4001, die Originalnummer steht in Beleginfo 1), 8400 (19 %) und 8300 (7 %), Summe = Belegbrutto, keine Warnung zu mehreren Steuersätzen', async () => {
   const x = await exportiere({ b1: belegB() });
   assert.equal(x.status, 200);
-  const z = kurz(x, '#4001');
+  const z = kurz(x, '4001');
   assert.equal(z.length, 2, JSON.stringify(z));
   assert.deepEqual(z.map((r) => r[3]).sort(), ['8300', '8400']);
-  assert.equal(summeCent(x, '#4001'), 3450);
+  assert.equal(summeCent(x, '4001'), 3450);
   assert.deepEqual(z.map((r) => [cent(r[0]), r[3]]).sort(), [[1070, '8300'], [2380, '8400']]);
   assert.ok(!/mehreren Steuersätzen/.test(x.warnung), x.warnung);
+  assert.ok(zeilenVon(x, '4001').every((r) => ohne(r[21]) === '#4001'), 'Originalnummer in Beleginfo');
 });
 
 test('Variante B im DATEV-Export (SKR04): Erlöskonten 4400 und 4300', async () => {
   const x = await exportiere({ b1: belegB() }, { skr: 'SKR04' });
-  assert.deepEqual(kurz(x, '#4001').map((r) => r[3]).sort(), ['4300', '4400']);
-  assert.equal(summeCent(x, '#4001'), 3450);
+  assert.deepEqual(kurz(x, '4001').map((r) => r[3]).sort(), ['4300', '4400']);
+  assert.equal(summeCent(x, '4001'), 3450);
 });
 
 test('Gegenprobe Variante A: derselbe Beleg ohne Aufteilung (gemischt, ohne steuer) bleibt aus dem Stapel, mit Warnung', async () => {
   const b = belegB();
   const a = { ...b }; delete a.steuer; delete a.schema_version; delete a.datum;
-  const x = await exportiere({ a1: a });
-  assert.equal(zeilenVon(x, '#4001').length, 0);
+  const normal = { typ: 'rechnung_ausgehend', betrag: 119, betrag_netto: 100, mwst_satz: '19', kategorie: 'Einnahmen 19%', bezahlt: true, bezahlt_am: '2026-10-05', datum: '2026-10-05', quelle: 'shopify_webhook', absender: 'k@example.com', rechnungsnr: 'X1', name: 'Shopify X1' };
+  const x = await exportiere({ a1: a, n1: normal }); // zweiter, normaler Beleg, damit der Stapel nicht leer ist
+  assert.equal(x.status, 200);
+  assert.equal(zeilenVon(x, 'X1').length, 1);
+  assert.equal(zeilenVon(x, '4001').length, 0);
   assert.match(x.warnung, /mehreren Steuersätzen/);
 });

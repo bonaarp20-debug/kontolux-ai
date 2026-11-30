@@ -38,6 +38,7 @@ import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibun
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
 import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse)
 import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattungKorrektur, istWebhookErstattungKorrektur, fremdwaehrungSperreAn, fremdwaehrungSperren, mischsatzAn } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
+import { mischsatzBEntscheiden, mischsatzBEingabe, mischsatzBAnwenden, mischsatzBBereit, mischsatzBSchalterAn, mischsatzBKuAnwenden, kuSteuerAusgewiesen, freigabeGueltig as mischsatzBFreigabeGueltig } from './regel/mischsatz-b.js'; // Mischsatz B: Shopify-Mischbestellung aufgeteilt buchen (Schalter mischsatz_b, Freigabe der Integration)
 import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
 import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
@@ -7957,7 +7958,8 @@ async function schreibwegV2(env, weg, userId, token, belegRoh, felder, { nieAble
     const e = await v2Vorbereiten({
       env, weg: wegKennung, uid: userId, token, felder, belegRoh, stichtag: berlinDatumAlsString(),
       // BP-21a-W: Plattformbeleg mit Feature 'plattform' an bringt gegenpartei (Länder, USt-IdNr., unternehmer) in die Kern-Eingabe
-      eingabeFn: plattformDaten ? (w, b, st) => plattformEingabe(steuerkernEingabeAusBeleg(w, b, st), plattformDaten) : steuerkernEingabeAusBeleg,
+      // Mischsatz B: belegRoh.mischsatzB (nur bei einer Variante-B-Bestellung gesetzt) bringt Positionen je Satz und Bestelltag in die Eingabe; sonst dasselbe Objekt wie bisher
+      eingabeFn: plattformDaten ? (w, b, st) => mischsatzBEingabe(plattformEingabe(steuerkernEingabeAusBeleg(w, b, st), plattformDaten), b && b.mischsatzB) : steuerkernEingabeAusBeleg,
       fetchFn: (...a) => fetch(...a), nieAblehnen, zeit: new Date().toISOString(),
     });
     // R-PLF-04: Auslandskunde -> UNBEKANNT mit Grund auslandskunde (nur Grund/Detail, nie Beträge), REST-Felder neu kodieren
@@ -8077,6 +8079,7 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
       ...(belegData.bezahlt ? { bezahlt_am: { stringValue: belegData.bezahlt_am || berlinDatumAlsString() } } : {}),
       ...(belegData.kategorie ? { kategorie: { stringValue: belegData.kategorie } } : {}),
       ...(belegData.sachkonto ? { sachkonto: { stringValue: belegData.sachkonto } } : {}),
+      ...(belegData.mischsatzB && /^\d{4}-\d{2}-\d{2}$/.test(belegData.mischsatzB.tag || '') ? { datum: { stringValue: belegData.mischsatzB.tag } } : {}), // Mischsatz B: Rechnungsdatum = Bestelltag (Drift-Wächter des Kerns)
       ...(belegData.buchungstext ? { buchungstext: { stringValue: belegData.buchungstext } } : {}),
       ...(belegData.storage_url ? { storage_url: { stringValue: belegData.storage_url } } : {}),
       ...(belegData.ust_unklar === true ? { ust_unklar: { booleanValue: true } } : {}), // Stufe 2b-I S0
@@ -11891,6 +11894,19 @@ async function handleShopifyWebhook(request, url, env, cors) {
       // Stufe 2a (f): Passt das Netto der Plattform nicht zum Satz des Belegs (gewählter Satz, Auslandskunde, Fremdwährung), wird es weggelassen: kein falscher Wert.
       // Dritte Korrekturrunde (U-N9): nur bei einem aus der Integration gewählten Satz (19, 7); stammt der Satz nicht aus der Integration (offen, Auslandskunde), bleibt das richtige Plattform-Netto erhalten.
       if (belegData.betrag_netto != null && (belegData.mwst_satz === '19' || belegData.mwst_satz === '7' || firestoreValue(configFields.mwst_setting) === 'keine') && Math.abs(belegData.betrag_netto - nettoAusBrutto(belegData.betrag, belegData.mwst_satz)) > 0.02) delete belegData.betrag_netto;
+      // Mischsatz B (Schalter mischsatz_b, Freigabe der Integration, Feature plattform, Kern-Modus an): Mischbestellung aufgeteilt buchen. Gelesen wird erst, wenn Variante A die Mischung erkannt hat
+      // und alle reinen Prüfungen bestanden sind; jede Abweichung lässt den Beleg in Variante A (offen). Fremdwährung ist hier nie gesetzt (mischsatzShopify nur für Euro).
+      if (mischsatzShopify && plattformAn && topic === 'orders/paid' && belegData.mwst_satz === 'gemischt' && !belegData.fremdInfo
+          && mischsatzBFreigabeGueltig(firestoreValue(configFields.mischsatz_b_bestaetigt_am), firestoreValue(configFields.mischsatz_b_hinweis_version))) {
+        const eb = mischsatzBEntscheiden({ payload, daten: belegData.plattform_daten, bezahltAm: belegData.bezahlt_am });
+        if (eb.b && await mischsatzBBereit({ env, token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) { mischsatzBAnwenden(belegData, eb, { aHinweis: MISCHSATZ_HINWEIS }); kategorie = null; }
+      }
+      // E7 (BN3): Kleinunternehmer, dem Shopify Steuer ausweist: Hinweis; bei erkennbarem Firmenkunden bleibt der Beleg offen. Nur mit Schalter mischsatz_b.
+      if (topic === 'orders/paid' && shopSetting === 'keine' && !fremdwaehrungCode(payload.currency) && belegData.mwst_satz === 'keine'
+          && !(belegData.plattform_daten && belegData.plattform_daten.fall === 'auslandskunde') && kuSteuerAusgewiesen(payload)
+          && await mischsatzBSchalterAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) {
+        if (mischsatzBKuAnwenden(belegData, payload).offen) kategorie = null;
+      }
       try {
         const profilDoc = await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken);
         const skr = firestoreValue(profilDoc?.fields?.datev_skr) || 'SKR03';
