@@ -5,7 +5,7 @@
 // Läuft gegen den In-Memory-Firestore (integr-s1-helfer.mjs), kein Netz, keine echten Daten.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { settings, docs, USER, S, w, config, featureSetzen, zuruecksetzen as zr } from './integr-s1-helfer.mjs';
+import { settings, docs, USER, S, w, config, featureSetzen, zuruecksetzen as zr, geheimnisLesen, URL_SECRET } from './integr-s1-helfer.mjs';
 import { einrichten, FREIGABE_VERSION, zuruecksetzen } from './mischsatz-b-helfer.mjs';
 import { MISCHSATZ_B_FREIGABE_VERSION } from '../regel/mischsatz-b.js';
 
@@ -147,13 +147,13 @@ test('Widerruf ohne Anmeldung: 401', async () => {
 // ── volles Speichern (S4) und Rückfall Satzwechsel ─────────────────────────────────────────────────────────────────────────────────────────
 test('S4: volles Speichern mit neuen Zugangsdaten setzt die Freigabe zurück und meldet es; Zugangsdaten und URL sind die neuen bzw. bleiben', async () => {
   einrichten({});
-  const urlVorher = shopify().url_secret_ct;
   const r = await settings({ action: 'save', plattform: 'shopify', webhookSecret: 'neuer_signaturschluessel_1', mwstSetting: '7' });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.mischsatzBFreigabeZurueckgesetzt, true);
   assert.equal(shopify().mischsatz_b_bestaetigt_am, undefined); assert.equal(shopify().mischsatz_b_hinweis_version, undefined);
   assert.equal(w(shopify(), 'mwst_setting'), '7');
-  assert.deepEqual(shopify().url_secret_ct, urlVorher, 'URL bleibt');
+  assert.equal(geheimnisLesen(shopify(), 'url_secret'), URL_SECRET, 'URL bleibt');
+  assert.equal(geheimnisLesen(shopify(), 'webhook_secret'), 'neuer_signaturschluessel_1', 'neue Zugangsdaten');
   const g = (await settings({ action: 'get', plattform: 'shopify' })).body.mischsatz;
   assert.equal(g.freigabe, 'keine'); assert.equal(g.satzModus, 'integration');
 });

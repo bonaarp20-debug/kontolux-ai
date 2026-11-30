@@ -38,7 +38,7 @@ import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibun
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
 import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse)
 import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattungKorrektur, istWebhookErstattungKorrektur, fremdwaehrungSperreAn, fremdwaehrungSperren, mischsatzAn } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
-import { mischsatzBEntscheiden, mischsatzBEingabe, mischsatzBAnwenden, mischsatzBBereit, mischsatzBSchalterAn, mischsatzBKuAnwenden, kuSteuerAusgewiesen, MISCHSATZ_B_HINWEIS, freigabeGueltig as mischsatzBFreigabeGueltig } from './regel/mischsatz-b.js'; // Mischsatz B: Shopify-Mischbestellung aufgeteilt buchen (Schalter mischsatz_b, Freigabe der Integration)
+import { mischsatzBEntscheiden, mischsatzBEingabe, mischsatzBAnwenden, mischsatzBBereit, mischsatzBSchalterAn, mischsatzBKuAnwenden, kuSteuerAusgewiesen, MISCHSATZ_B_HINWEIS, freigabeGueltig as mischsatzBFreigabeGueltig, mischsatzKartenBlock, MISCHSATZ_B_FREIGABE_VERSION } from './regel/mischsatz-b.js'; // Mischsatz B: Shopify-Mischbestellung aufgeteilt buchen (Schalter mischsatz_b, Freigabe der Integration)
 import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
 import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
@@ -8453,6 +8453,14 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         })(),
         belegzaehler: await (async () => {
           try { return await leseBelegZaehler(featuresSchicht({ token: adminToken, fetchFn: (...a) => fetch(...a), budget: 2 }), verifiedUid, berlinDatumAlsString().slice(0, 7)); } catch (e) { return null; }
+        })(),
+        // Paket 4b (Oberfläche der Integrationskarte): Block `mischsatz` NUR für Shopify und Mollie und NUR, wenn ein Schalter (mischsatz, mischsatz_b) an ist; sonst fehlt der Schlüssel
+        // und die Antwort ist wie vorher. Die App zeigt die Texte nur, wenn der Block da ist (fehlender Name = aus).
+        ...await (async () => {
+          const block = await mischsatzKartenBlock({ env, token: adminToken, fetchFn: (...a) => fetch(...a), uid: verifiedUid, plattform,
+            felder: { bestaetigtAm: firestoreValue(fields.mischsatz_b_bestaetigt_am), version: firestoreValue(fields.mischsatz_b_hinweis_version) },
+            plattformAn: () => plattformFeatureAktiv(adminToken, verifiedUid) });
+          return block ? { mischsatz: block } : {};
         })()
       }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
     }
@@ -8539,6 +8547,42 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         webhookUrl: `${requestOrigin}/webhook/${plattform}/${verifiedUid}/${neuesGeheimnis}`,
         enabled: firestoreValue(vorhanden.fields?.enabled) === true
       }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
+    }
+
+    // Paket 4b: einmalige Freigabe der Variante B (Mischsätze) je Integration, nur Shopify. Setzen: Schalter mischsatz_b an (fehlt = aus, 503), aktuelle Fassung des Hinweises (409
+    // FASSUNG_VERALTET), Integration eingerichtet und aktiv (404); Zeit und Fassung setzt der Worker (nie aus dem Body). Widerruf ist immer möglich (auch bei ausgeschaltetem Schalter,
+    // Notaus sperrt den Rückweg nie), idempotent. Es werden nur die beiden Freigabefelder geschrieben (Maske); Zugangsdaten, URL, Satz und Empfangsnachweis bleiben unberührt.
+    if (action === 'mischsatz_b_freigabe') {
+      if (plattform !== 'shopify' || typeof body.aktiv !== 'boolean') {
+        return new Response(JSON.stringify({ error: 'Die Anfrage war nicht gültig.', code: 'FORM' }), { status: 400, headers: { ...cors, 'Content-Type': 'application/json' } });
+      }
+      if (!checkRateLimit(`webhook-settings|freigabe|uid|${verifiedUid}`, 30, 10 * 60 * 1000)) {
+        return new Response(JSON.stringify({ error: 'Too Many Requests' }), { status: 429, headers: { ...cors, 'Content-Type': 'application/json' } });
+      }
+      const bestand = await firestoreGetDoc(docPath, adminToken);
+      if (body.aktiv === true) {
+        if (!(await mischsatzBSchalterAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: verifiedUid }))) return featureAusAntwort(cors);
+        if (body.version !== MISCHSATZ_B_FREIGABE_VERSION) {
+          return new Response(JSON.stringify({ error: 'Der Hinweistext hat sich geändert. Bitte lade die Seite neu und bestätige noch einmal.', code: 'FASSUNG_VERALTET' }), { status: 409, headers: { ...cors, 'Content-Type': 'application/json' } });
+        }
+        if (!bestand || firestoreValue(bestand.fields?.enabled) !== true) {
+          return new Response(JSON.stringify({ error: 'Diese Integration ist noch nicht eingerichtet.', code: 'NICHT_EINGERICHTET' }), { status: 404, headers: { ...cors, 'Content-Type': 'application/json' } });
+        }
+      } else if (!bestand) {
+        return new Response(JSON.stringify({ success: true, freigabe: 'keine' }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
+      }
+      const jetzt = new Date().toISOString();
+      const felderFreigabe = { updated_at: { timestampValue: jetzt }, ...(body.aktiv ? { mischsatz_b_bestaetigt_am: { stringValue: jetzt }, mischsatz_b_hinweis_version: { stringValue: MISCHSATZ_B_FREIGABE_VERSION } } : {}) };
+      const maskFreigabe = ['updated_at', 'mischsatz_b_bestaetigt_am', 'mischsatz_b_hinweis_version'].map(k => `updateMask.fieldPaths=${k}`).join('&'); // Maskenfeld ohne Wert löscht das Feld (Widerruf)
+      const frRes = await fetch(
+        `https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${docPath}?${maskFreigabe}&currentDocument.exists=true`,
+        { method: 'PATCH', headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: felderFreigabe }) }
+      );
+      if (!frRes.ok) {
+        const errText = await frRes.text();
+        throw new Error(`Firestore-Write fehlgeschlagen (${frRes.status}): ${errText.slice(0, 200)}`);
+      }
+      return new Response(JSON.stringify({ success: true, freigabe: body.aktiv ? 'gueltig' : 'keine' }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
     }
 
     if (action === 'save') {
@@ -8652,6 +8696,10 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         if (cursorAlt) feldWerte.sync_cursor = { stringValue: cursorAlt };
       }
 
+      // Paket 4b (S4, Variante b): Dieses volle Speichern ersetzt das ganze Dokument und setzt die Freigabe der Variante B (mischsatz_b_bestaetigt_am, mischsatz_b_hinweis_version) BEWUSST
+      // zurück: mit neuen Zugangsdaten (oder nach einer Änderung der Steuereinstellung in Shopify) ist die Freigabe neu zu erteilen. Die Felder werden darum nicht mitgeschrieben;
+      // die Antwort meldet das (mischsatzBFreigabeZurueckgesetzt), die App zeigt einen Hinweis. Der Pfad nur für den Satz (Maske, oben) lässt sie unberührt.
+      const freigabeWarVorhanden = plattform === 'shopify' && (!!firestoreValue(existing?.fields?.mischsatz_b_bestaetigt_am) || !!firestoreValue(existing?.fields?.mischsatz_b_hinweis_version));
       const writeRes = await fetch(
         `https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${docPath}`,
         {
@@ -8684,6 +8732,7 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         success: true,
         webhookUrl: `${requestOrigin}/webhook/${plattform}/${verifiedUid}/${urlSecret}`,
         mwstSetting: neuesMwstSetting,
+        ...(freigabeWarVorhanden ? { mischsatzBFreigabeZurueckgesetzt: true } : {}),
         ...(plattform === 'digistore24' ? { gutschriftMitUst: firestoreValue(feldWerte.gutschrift_mit_ust) } : {})
       }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
     }
