@@ -24,7 +24,7 @@ Darum, am Anfang von `alleWirkungen` (vor allen anderen Schritten):
 - Alle Steuerfälle sind damit gleich behandelt (gerechnet, ausgeschlossen oder UNBEKANNT), ohne Rollen nachzubauen.
 - **Strenge Voraussetzungen, sonst bleibt alles wie heute (fail-safe):**
   Storno: ID `beleg_pbs_…`, `beleg_art storno`, Grund `rueckabwicklung`, `herkunft.weg plattformbericht`, Bezug `storniert_beleg_id` mit Präfix `beleg_pb_`, nicht wirkungslos.
-  Original: gleiche ID gefunden, `herkunft.weg plattformbericht`, selbst kein Storno, nicht wirkungslos.
+  Original: gleiche ID gefunden, `herkunft.weg plattformbericht` oder `plattformbericht_<Plattform>` (Korrekturbelege aus nachtrag), selbst kein Storno, nicht wirkungslos.
   Spiegelung: gleicher Steuerfall und gleiche Richtung, gleich viele Positionen, je Position Netto, Steuer und Satz genau entgegengesetzt, Summe entgegengesetzt, Währung gleich.
   Wirkdatum des Stornos = Tag des Originals (`leistung.bis`, sonst `rechnungsdatum`).
   Höchstens ein Storno je Original, keine doppelte Beleg-ID.

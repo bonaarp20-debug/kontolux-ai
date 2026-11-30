@@ -76,12 +76,11 @@ export async function aktionNachtrag(c, w) {
   return { writes, warteMs: wartMs(k, zeit), erfolg: () => antwort({ ok: true, ergebnis: 'gebucht', beleg_id: id, z: a.z, protokoll: { status: p.status } }, 200, c.cors) };
 }
 
-// ── zurueckziehen (Vertrag 7.7, O9, BD-M1) ──────────────────────────────────────────────────────────────────────────────────────────────────
-// Storno-Gegenbeleg mit gespiegelten Positionen (Kern-Eingabe wie kassenStornoEingabe, ohne Kassenpräfix). Der Kern hebt nach Prüfung (Kern-Nachbau, Bericht B9) nur Belege auf, deren Steuerfall
-// er spiegelt: E_INLAND_VORSTEUER (DE_UST_AUSGEWIESEN) und UNBEKANNT (UNKLAR, Einnahme-Sammelbeleg: ohne Summenwirkung). RC_13B_EU (E_13B_EU_DL), STEUERFREI_LAUT_ANBIETER
-// (E_INLAND_OHNE_VORSTEUER) und Korrekturbelege schließt der Kern als Storno aus (HN_NOCH_NICHT_UNTERSTUETZT): ein solcher Gegenbeleg würde das Original nicht aufheben und ein
-// Zwischenwert in Kennzahlen und EÜR bliebe unsichtbar. Darum wird der ganze Tag nicht zurückgezogen (NICHT_ZURUECKZIEHBAR, grund kern_kann_nicht_spiegeln), bis der Kern es kann.
-export const STORNO_SPIEGELBAR = Object.freeze(['E_INLAND_VORSTEUER', 'UNBEKANNT']);
+// ── zurueckziehen (Vertrag 7.7, O9, BD-M1, Paket Bericht-Storno) ──────────────────────────────────────────────────────────────────────────
+// Storno-Gegenbeleg mit gespiegelten Positionen (Kern-Eingabe wie kassenStornoEingabe, ohne Kassenpräfix). Seit Kern 2026.11.28-29 behandelt der Kern ein Paar aus Berichtbeleg (beleg_pb_) und
+// Gegenbeleg (beleg_pbs_) als wirkungslos (steuerkern/wirkung.js berichtStornoNeutralisieren): das Paar hat in Kennzahlen, EÜR und "nicht berücksichtigt" keine Wirkung, in jedem Steuerfall.
+// Ob das für DIESES Paar wirklich gilt, entscheidet die Gegenprobe (gegenprobeRueckzug) zur Laufzeit: Sie rechnet Originale und Gegenbelege durch Steuerkern.alleWirkungen; bleibt irgendeine
+// Wirkung übrig, wird nichts geschrieben (409 NICHT_ZURUECKZIEHBAR, grund kern_kann_nicht_spiegeln). Es gibt keine Liste "spiegelbarer" Steuerfälle mehr, die man falsch annehmen könnte.
 function stornoSteuer(os, { originalId, tag, heute }) {
   const positionen = os.positionen.map((p, i) => ({
     bez: typeof p.bez === 'string' && p.bez ? p.bez : `Position ${i + 1}`, netto_cent: 0 - p.netto_cent, satz_bp: p.satz_bp === undefined ? null : p.satz_bp, ust_cent: 0 - p.ust_cent,
@@ -99,12 +98,18 @@ function stornoSteuer(os, { originalId, tag, heute }) {
   return s;
 }
 
-// SPERRE (Abschluss B9, Opus-Gegenlesung BI H1): Ein Gegenbeleg verändert die Gesamtauswertung nicht (Kern behandelt ihn nach R-KOR-13, der EÜR-Teil wird nie gespiegelt, UNBEKANNT bleibt als
-// Zwischenwert stehen). Bis der Kern-Zweig "Bericht-Storno" gebaut ist (eigenes Paket), lehnt die Aktion für ALLE Steuerfälle ab, bevor etwas gelesen oder geschrieben wird. Die innere Logik
-// bleibt erhalten und ist nur über die Test-Tür deps.berichtStornoVorhanden === true erreichbar (nur im Code gesetzt, nie aus der Anfrage; mit dem Kern-Zweig wird die Sperre entfernt).
-export const ZURUECKZIEHEN_MELDUNG = 'Ein Import lässt sich noch nicht zurückziehen: Der Rückzug würde die Umsatzsteuer- und EÜR-Werte nicht aufheben und wäre deshalb falsch. Er wird erst mit dem Bericht-Storno freigeschaltet. Es wurde nichts geändert.';
+// Meldung für den Nutzer, wenn die Gegenprobe den Rückzug ablehnt (nichts geschrieben); die App zeigt sie unverändert (Feld meldung, Vertrag v6)
+export const ZURUECKZIEHEN_NICHT_MOEGLICH_MELDUNG = 'Dieser Import lässt sich nicht automatisch zurückziehen: Die Umsatzsteuer- und EÜR-Werte würden dabei nicht sicher aufgehoben. Es wurde nichts geändert.';
+// Gegenprobe: Rechnet der Kern Originale und Gegenbelege zusammen auf null? Rein, ohne Lesen und Schreiben. originale/stornos: [{ id, daten }] (gespeicherte Belegdokumente, v2). Ergebnis
+// { ok, uebrig } mit der Zahl der Wirkungen, die nach dem Paar übrig bleiben. Fehler im Kern (Ausnahme) zählen als nicht bestanden.
+export function gegenprobeRueckzug({ originale, stornos, profil, kernOpt }) {
+  try {
+    const belege = [...originale, ...stornos].map((b) => ({ schema_version: 2, id: b.id, steuer: b.daten.steuer }));
+    const ws = Steuerkern.alleWirkungen(belege, profil, kernOpt);
+    return { ok: ws.length === 0, uebrig: ws.length };
+  } catch { return { ok: false, uebrig: -1 }; }
+}
 export async function aktionZurueckziehen(c, w) {
-  if (!c.deps || c.deps.berichtStornoVorhanden !== true) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'bericht_storno_fehlt', meldung: ZURUECKZIEHEN_MELDUNG });
   const { fs, uid, body: a, zeit, env } = c;
   const k = await w.kontextLesen(c, a.import_id);
   const alt = protokollRoh(k);
@@ -143,16 +148,14 @@ export async function aktionZurueckziehen(c, w) {
     if (!echt.echt || d.daten.bezahlt_am !== a.tag) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'beleg_unecht' });
     stornos.push({ id, daten: d.daten });
   }
-  const spiegelbar = (s) => istObjekt(s.daten.steuer) && Array.isArray(s.daten.steuer.positionen) && s.daten.bericht_art !== 'korrektur' && STORNO_SPIEGELBAR.includes(s.daten.steuer.steuerfall);
-  if (!stornos.every(spiegelbar)) {
-    return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'kern_kann_nicht_spiegeln', steuerfaelle: [...new Set(stornos.filter((s) => !spiegelbar(s)).map((s) => (s.daten.bericht_art === 'korrektur' ? 'KORREKTUR' : String(s.daten.steuer && s.daten.steuer.steuerfall))))].sort(), belege: stornos.filter((s) => !spiegelbar(s)).length });
-  }
+  // Vorabprüfung der Gestalt (Positionen vorhanden); ob der Kern das Paar aufhebt, entscheidet die Gegenprobe unten, nachdem die Gegenbelege gebildet sind
+  if (!stornos.every((s) => istObjekt(s.daten.steuer) && Array.isArray(s.daten.steuer.positionen))) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'kern_kann_nicht_spiegeln', meldung: ZURUECKZIEHEN_NICHT_MOEGLICH_MELDUNG, steuerfaelle: [], belege: stornos.length });
   const name = PLATTFORM_NAMEN[a.plattform]; const quelle = `plattformbericht_${a.plattform}`;
   const stornoIds = await Promise.all(stornos.map((s) => stornoBelegId({ uid, beleg_id: s.id })));
   const schonDa = stornoIds.length ? await fs.batchGet(stornoIds.map((sid) => PF.beleg(uid, sid))) : new Map();
   const vorhanden = stornoIds.find((sid) => schonDa.get(PF.beleg(uid, sid)));
   if (vorhanden) return fehl(c, 409, 'BELEG_VORHANDEN', { beleg_id: vorhanden });
-  const writes = []; const eintraege = [];
+  const writes = []; const eintraege = []; const gebildet = [];
   for (let i = 0; i < stornos.length; i++) {
     const o = stornos[i]; const sid = stornoIds[i];
     const steuer = stornoSteuer(o.daten.steuer, { originalId: o.id, tag: a.tag, heute: c.heute });
@@ -177,11 +180,16 @@ export async function aktionZurueckziehen(c, w) {
     try { gueltig = steuerGueltig(wieGespeichert(dok), sid, c.profil, k.kernOpt).gueltig === true; } catch { gueltig = false; }
     if (!gueltig) { console.error('plattformbericht_storno_drift'); return fehl(c, 500, 'PLAN_INKONSISTENT'); }
     // der Storno wirkt im Zeitraum des Originals (wirkdatum = Tag des Originalbelegs): festgeschriebene Zeiträume sperren ihn
-    const perioden = wirkPerioden({ id: sid, schema_version: 2, steuer }, c.profil, k.kernOpt).filter((p) => k.festPerioden.includes(p));
+    // Das Paar hebt die Wirkung des ORIGINALS auf (Kern 2026.11.28-29), und die kann in einem anderen Zeitraum liegen als der Tag (zum Beispiel die § 13b-Entstehung im Folgemonat): auch dessen Zeiträume zählen
+    const perioden = [...new Set([...wirkPerioden({ id: sid, schema_version: 2, steuer }, c.profil, k.kernOpt), ...wirkPerioden({ id: o.id, schema_version: 2, steuer: o.daten.steuer }, c.profil, k.kernOpt)])].filter((p) => k.festPerioden.includes(p));
     if (perioden.length) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'festgeschrieben', zeitraum: perioden.sort()[0], weg: 'entsperren' });
+    gebildet.push({ id: sid, daten: wieGespeichert(dok) });
     writes.push(schreibe.anlegen(PF.beleg(uid, sid), dok));
     eintraege.push({ beleg_id: sid, richtung: o.daten.bericht_art === 'einnahme' ? 'einnahme' : 'ausgabe', cent: 0 - Math.abs(o.daten.steuer.summe.brutto_cent), beschreibung: dok.buchungstext });
   }
+  // Gegenprobe: Der Kern muss Originale und Gegenbelege zusammen auf null rechnen, sonst bliebe die Gesamtauswertung falsch (BI H1). Nichts geschrieben, kein Commit.
+  const probe = gegenprobeRueckzug({ originale: stornos, stornos: gebildet, profil: c.profil, kernOpt: k.kernOpt });
+  if (!probe.ok) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'kern_kann_nicht_spiegeln', meldung: ZURUECKZIEHEN_NICHT_MOEGLICH_MELDUNG, steuerfaelle: [...new Set(stornos.map((s) => (s.daten.bericht_art === 'korrektur' ? 'KORREKTUR' : String(s.daten.steuer && s.daten.steuer.steuerfall))))].sort(), belege: stornos.length });
   // Index: Einträge der Pakete dieses Imports entfernen (gleich welchen Status), Pakete bleiben, Vermerk zurueckgezogen_pakete
   const meineIdx = new Set(meine.map((p) => p.i));
   const entfernen = Object.entries(k.ix.zeilen).filter(([, v]) => meineIdx.has(Number(String(v).split(':')[0]))).map(([z16]) => z16);

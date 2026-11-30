@@ -37,7 +37,7 @@ const nurOriginal = (steuerart) => { const fs = welt({ steuerart }); fs.setze(P.
 async function gebucht(art, tag = TAG) {
   const fs = nurOriginal(art);
   const unklar = art === 'UNKLAR';
-  const r = await post(fs, anfrage('buchen', [verkauf(unklar ? { gebuehr: -114 } : {})], { tag, tage_erwartet: [tag], zeitraum: { von: tag, bis: tag }, bestaetigungen: { ...best(art, unklar ? 114 : 1190), ...(unklar ? { einnahme_fehlt: true } : {}) } }));
+  const r = await post(fs, anfrage('buchen', [verkauf({ tag, zeit: `${tag}T09:12:44Z`, ...(unklar ? { gebuehr: -114 } : {}) })], { tag, tage_erwartet: [tag], zeitraum: { von: tag, bis: tag }, bestaetigungen: { ...best(art, unklar ? 114 : 1190), ...(unklar ? { einnahme_fehlt: true } : {}) } }));
   assert.equal(r.status, 200, JSON.stringify(r.j));
   assert.equal(r.j.ergebnis, 'gebucht', JSON.stringify(r.j));
   return fs;
@@ -115,19 +115,37 @@ test('zurueckziehen: festgeschriebener Zeitraum des Tages bleibt geschützt (409
   }
 });
 
-test('zurueckziehen: festgeschrieben ist auch der Zeitraum, in dem das ORIGINAL wirkt (§ 13b-Entstehung im Folgemonat), nicht nur der des Gegenbelegs', async () => {
-  const fs = await gebucht('RC_13B_EU', '2026-09-30');
-  const doks = [...fs.docs.keys()].filter((p) => p.includes('/dokumente/beleg_pb_'));
-  const orig = fs.lies(doks[0]);
-  const perOrig = Steuerkern.belegWirkungen({ schema_version: 2, id: doks[0].split('/').pop(), steuer: orig.steuer }, PROFIL_REGEL, OPT).filter((w) => w.welt === 'ust' && w.status === 'berechnet').map((w) => w.periode);
-  assert.ok(perOrig.length > 0);
-  const anders = perOrig.find((p) => p !== '2026-Q3');
-  if (anders === undefined) return; // Entstehung im selben Quartal: kein Unterschied zu messen (die Gegenprobe unten deckt das ab)
-  fs.setze(P.festschreibung(`ust-${anders}`), { status: 'festgeschrieben' });
+test('zurueckziehen: festgeschrieben ist auch der Zeitraum, in dem das ORIGINAL wirkt, nicht nur der des Gegenbelegs (Wirkdatum = Tag): Fest vor Gegenprobe, nichts geschrieben', async () => {
+  // Heute fallen beide Zeiträume zusammen (Entstehung = Leistungstag). Damit der Fall messbar ist, wird im Test die Leistung des Originals auf einen Tag im anderen Quartal gesetzt (Leistung, Rechnung und Zahlung; die Signatur deckt nur "bericht" ab).
+  const fs = await gebucht('RC_13B_EU');
+  const pfad = [...fs.docs.keys()].find((p) => p.includes('/dokumente/beleg_pb_'));
+  const d = fs.lies(pfad);
+  fs.setze(pfad, { ...d, steuer: { ...d.steuer, leistung: { von: '2027-01-05', bis: '2027-01-05' }, rechnungsdatum: '2027-01-05', rechnung_erhalt_am: '2027-01-05', zahlungen: d.steuer.zahlungen.map((z) => ({ ...z, datum: '2027-01-05' })) } });
+  const perOrig = Steuerkern.belegWirkungen({ schema_version: 2, id: pfad.split('/').pop(), steuer: fs.lies(pfad).steuer }, PROFIL_REGEL, OPT).filter((w) => w.welt === 'ust' && w.status === 'berechnet').map((w) => w.periode);
+  assert.deepEqual([...new Set(perOrig)], ['2027-Q1'], 'Probe: das Original wirkt jetzt im anderen Quartal');
+  fs.setze(P.festschreibung('ust-2027-Q1'), { status: 'festgeschrieben' });
   const vorher = abbild(fs);
-  const r = await post(fs, zieh({ tag: '2026-09-30' }));
-  assert.deepEqual([r.status, r.j.fehler[0].code, r.j.grund], [409, 'NICHT_ZURUECKZIEHBAR', 'festgeschrieben']);
+  const r = await post(fs, zieh());
+  assert.deepEqual([r.status, r.j.fehler[0].code, r.j.grund, r.j.zeitraum], [409, 'NICHT_ZURUECKZIEHBAR', 'festgeschrieben', 'ust-2027-Q1']);
   assert.equal(abbild(fs), vorher);
+});
+
+test('zurueckziehen: bleibt nach der Gegenprobe etwas stehen (Kern hebt das Paar nicht auf), gibt es 409 kern_kann_nicht_spiegeln mit deutscher Meldung, nichts geschrieben, kein Commit', async () => {
+  for (const art of ['DE_UST_AUSGEWIESEN', 'RC_13B_EU', 'STEUERFREI_LAUT_ANBIETER', 'UNKLAR']) {
+    const fs = await gebucht(art);
+    // Leistungstag des Originals nachträglich verschoben: der Gegenbeleg (Wirkdatum = Tag) passt nicht mehr, der Kern bildet kein Paar
+    const pfad = [...fs.docs.keys()].find((p) => p.includes('/dokumente/beleg_pb_'));
+    const d = fs.lies(pfad);
+    fs.setze(pfad, { ...d, steuer: { ...d.steuer, leistung: { von: '2026-10-15', bis: '2026-10-15' }, rechnungsdatum: '2026-10-15' } });
+    const vorher = abbild(fs);
+    fs.log.commits = 0;
+    const r = await post(fs, zieh());
+    assert.deepEqual([r.status, r.j.ok, r.j.fehler[0].code, r.j.grund], [409, false, 'NICHT_ZURUECKZIEHBAR', 'kern_kann_nicht_spiegeln'], art);
+    assert.match(r.j.meldung, /nicht automatisch zurückziehen/);
+    assert.match(r.j.meldung, /nichts geändert/);
+    assert.equal(abbild(fs), vorher, art);
+    assert.equal(fs.log.commits, 0, art);
+  }
 });
 
 test('Test-Tür entfernt: weder STORNO_SPIEGELBAR noch deps.berichtStornoVorhanden im Quelltext, die Sperre bericht_storno_fehlt gibt es nicht mehr; deps.berichtStornoVorhanden ändert nichts', async () => {

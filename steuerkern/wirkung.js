@@ -3036,6 +3036,8 @@ function korrekturKontext(akzeptiert, origVon, profil, opt) {
 // dem Präfix beleg_pbs_ ändert sich nichts (Rückfall scripts/test-steuerkern-bericht-storno.mjs). Der Kern prüft keine Signatur: beleg_pbs_ legt nur der Worker an (App-Regel).
 const BERICHT_BELEG_PRAEFIX = 'beleg_pb_';
 const BERICHT_STORNO_PRAEFIX = 'beleg_pbs_';
+// herkunft.weg der Berichtbelege: der Schreibweg des Workers setzt 'plattformbericht', die Korrekturbelege aus nachtrag 'plattformbericht_<Plattform>'
+const berichtWeg = (h) => istObjekt(h) && typeof h.weg === 'string' && (h.weg === 'plattformbericht' || h.weg.startsWith('plattformbericht_'));
 function berichtStornoSpiegelt(s, os) {
   if (s.steuerfall !== os.steuerfall || s.richtung !== os.richtung || s.waehrung !== os.waehrung) return false;
   if (!Array.isArray(s.zahlungen) || s.zahlungen.length !== 0) return false;
@@ -3067,11 +3069,11 @@ function berichtStornoNeutralisieren(belege) {
   for (const b of belege) {
     if (!mit(b) || !b.id.startsWith(BERICHT_STORNO_PRAEFIX) || zaehler.get(b.id) !== 1 || nachId.get(b.id) !== b) continue;
     const s = b.steuer;
-    if (s.beleg_art !== 'storno' || s.korrektur_grund !== 'rueckabwicklung' || !istObjekt(s.herkunft) || s.herkunft.weg !== 'plattformbericht') continue;
+    if (s.beleg_art !== 'storno' || s.korrektur_grund !== 'rueckabwicklung' || !berichtWeg(s.herkunft)) continue;
     const key = istObjekt(s.bezug) ? s.bezug.storniert_beleg_id : null;
     if (typeof key !== 'string' || !key.startsWith(BERICHT_BELEG_PRAEFIX) || zaehler.get(key) !== 1) continue;
     const o = nachId.get(key);
-    if (!o || o.id !== key || !istObjekt(o.steuer.herkunft) || o.steuer.herkunft.weg !== 'plattformbericht' || o.steuer.beleg_art === 'storno') continue;
+    if (!o || o.id !== key || !berichtWeg(o.steuer.herkunft) || o.steuer.beleg_art === 'storno') continue;
     const os = o.steuer;
     const tag = istObjekt(os.leistung) && istDatum(os.leistung.bis) ? os.leistung.bis : (istDatum(os.rechnungsdatum) ? os.rechnungsdatum : (istDatum(os.wirkdatum) ? os.wirkdatum : null));
     if (tag === null || s.wirkdatum !== tag || !berichtStornoSpiegelt(s, os)) continue;
