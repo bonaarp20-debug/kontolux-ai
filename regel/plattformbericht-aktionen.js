@@ -125,7 +125,7 @@ async function referenzierendeBelege(fs, uid, ids) {
   }
   return [...out.values()];
 }
-export const ZURUECKZIEHEN_KORREKTUR_MELDUNG = 'Zu diesem Import gibt es schon eine Korrektur oder einen Storno in deinen Belegen. Er lässt sich deshalb nicht automatisch zurückziehen. Es wurde nichts geändert.';
+export const ZURUECKZIEHEN_KORREKTUR_MELDUNG = 'Zu diesem Import gibt es schon eine Korrektur oder einen Storno in deinen Belegen, deshalb lässt er sich nicht zurückziehen. Die Korrektur zuerst löschen, danach geht der Rückzug. Liegt sie in einem festgeschriebenen Monat, den Monat zuerst entsperren; ist das nicht möglich, bleibt der Import dauerhaft nicht zurückziehbar. Es wurde nichts geändert.';
 export async function aktionZurueckziehen(c, w) {
   const { fs, uid, body: a, zeit, env } = c;
   const k = await w.kontextLesen(c, a.import_id);
@@ -210,7 +210,9 @@ export async function aktionZurueckziehen(c, w) {
   const referenzen = await referenzierendeBelege(fs, uid, stornos.map((s) => s.id));
   const probe = gegenprobeRueckzug({ originale: stornos, stornos: gebildet, profil: c.profil, kernOpt: k.kernOpt, weitere: referenzen });
   if (!probe.ok) {
-    if (referenzen.length) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'korrektur_vorhanden', meldung: ZURUECKZIEHEN_KORREKTUR_MELDUNG, belege: referenzen.length });
+    // Der Grund heißt korrektur_vorhanden nur, wenn es OHNE die Korrekturen der App gegangen wäre (sonst nennt die Meldung den falschen Weg)
+    const ohneKorrekturen = referenzen.length ? gegenprobeRueckzug({ originale: stornos, stornos: gebildet, profil: c.profil, kernOpt: k.kernOpt }) : null;
+    if (referenzen.length && ohneKorrekturen.ok) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'korrektur_vorhanden', meldung: ZURUECKZIEHEN_KORREKTUR_MELDUNG, belege: referenzen.length, korrekturen: referenzen.map((x) => x.id).sort() });
     const offen = stornos.filter((s, i) => probe.uebrigIds.includes(s.id) || probe.uebrigIds.includes(gebildet[i].id));
     return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'kern_kann_nicht_spiegeln', meldung: ZURUECKZIEHEN_NICHT_MOEGLICH_MELDUNG, steuerfaelle: [...new Set(offen.map((s) => (s.daten.bericht_art === 'korrektur' ? 'KORREKTUR' : String(s.daten.steuer && s.daten.steuer.steuerfall))))].sort(), belege: offen.length });
   }
