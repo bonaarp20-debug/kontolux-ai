@@ -83,3 +83,15 @@ Zweige `mischsatz-a` in Worker und App (App-Worktree `/Users/jona/Desktop/integr
 - Die App-Wächter-Skripte, die ich nicht gestartet habe, und die App-Firestore-Regeln: Speichern lässt bei 'gemischt' `mwst_satz` jetzt weg, also keine neue Regelwirkung erwartet (nicht gegen Regeln getestet).
 - S2 wirkt pauschal je Quelle (siehe oben).
 - Produktion: Schalterstand nicht geprüft; ohne ihn ist nichts von der Mischsatz-Wirkung aktiv.
+
+
+---
+
+# Mini-Runde nach der Opus-Zweitlesung (30.11.2026)
+
+- **App-Fenster "Beleg bearbeiten", Sequenz gemischt -> 19 % -> wieder gemischt:** Der Satzwechsel-Listener setzt das Netto-Feld bei 'gemischt' jetzt zurück auf den Wert beim Öffnen (leer bzw. gespeicherter Wert, neue Funktion `kxWebhookEditNettoBeiSatz`), danach schreibt Speichern weder Satz noch Netto. Verhaltenstest für die Sequenz (mit und ohne gespeichertes Netto) in `scripts/test-mischsatz-a-app.mjs`; Mutation (Zurücksetzen entfernt) wird erkannt. Hat der Nutzer das Netto vorher selbst eingetippt, bleibt sein Wert stehen und wird geschrieben (bewusste Eingabe).
+- **Kategorie neben 'gemischt':** Die Auswahl ist gesperrt, solange der Satz 'gemischt' ist (auch nach Wechsel dort hin), und beim Speichern wird nur die vorhandene Kategorie beibehalten, nie eine neue aus der Auswahl übernommen. Beim Wechsel auf einen Einzelsatz ist die Auswahl wieder frei.
+- **Sammelklärungstext:** "Mehrere Steuersätze in diesem Beleg: ..." (neutral, da auch Rechnung-v2-Altbelege mit 'gemischt' betroffen sein können).
+- **Korrektur zur ersten Runde (PayPal):** "identisch" gilt für die fachlichen Felder (`saetze []`, `steuer_cent`, keine Positionen). Technisch liefert `plattformSteuerAusEvent` für PayPal jetzt keine `positionen` mehr (fehlt), früher ein leeres Array `[]`; nach `plattformDatenBauen` ohne fachliche Wirkung (leere Listen entfallen dort), aber nicht byte-gleich auf Funktionsebene.
+- **ENTSCHEIDUNGSPUNKT für Jona (S2):** Die Regel "Erstattungen ohne geratenen Satz" wirkt pauschal über ALLE Jahre und ALLE Erstattungen einer Quelle (Shopify, Mollie ...), sobald diese Quelle irgendeine Einnahme mit 'gemischt' hat, im DATEV-Export (`datevSatzJeQuelle`) und in der App-USt-Schätzung. Das ist bewusst vorsichtig (nie raten), betrifft aber auch Erstattungen zu einheitlichen Bestellungen: im DATEV-Stapel "ohne Satz" mit Textmarke und Warnung, in der App-Schätzung zählen sie nicht. Alternative wäre eine Verknüpfung Erstattung -> Original (nur mit Feature `plattform` oder über die Bestellnummer im Text möglich) und die Regel nur für Erstattungen zu gemischten Originalen; das ist ein eigener Auftrag. Bitte entscheiden, ob die pauschale Regel zum Start reicht.
+- **Tests:** App `test-mischsatz-a-app` 9/9, `test-2b2-app-rueckfall` 8/8 (Marken im Wächter ergänzt), `test-regel-sammelklaerung` 12/12, `test-kasse-sperren` 40/40, `test-kasse-dashboard-kern` 19/19. Worker unverändert seit der Fixrunde (Zahlen dort gelten). Browser nicht geprüft.
