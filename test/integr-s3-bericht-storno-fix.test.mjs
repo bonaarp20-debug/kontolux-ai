@@ -48,6 +48,10 @@ for (const art of ['DE_UST_AUSGEWIESEN', 'RC_13B_EU', 'STEUERFREI_LAUT_ANBIETER'
       const r = await post(fs, zieh());
       assert.deepEqual([r.status, r.j.fehler[0].code, r.j.grund], [409, 'NICHT_ZURUECKZIEHBAR', 'korrektur_vorhanden']);
       assert.match(r.j.meldung, /nichts geändert/);
+      assert.match(r.j.meldung, /Korrektur zuerst löschen/);
+      assert.match(r.j.meldung, /festgeschriebenen Monat/);
+      assert.deepEqual(r.j.korrekturen, ['beleg_app_X1'], 'die IDs der Korrekturen');
+      assert.equal(r.j.belege, 1);
       assert.equal(abbild(fs), vorher);
       assert.equal(fs.log.commits, 0);
     });
@@ -205,3 +209,14 @@ for (const art of ['DE_UST_AUSGEWIESEN', 'RC_13B_EU', 'STEUERFREI_LAUT_ANBIETER'
     if (art !== 'STEUERFREI_LAUT_ANBIETER') assert.notEqual(JSON.stringify({ ...vor, gelesen: 0, gerechnet: 0 }), JSON.stringify({ ...snapshotFuer(zeilenAlle(ohne), PROFIL_REGEL, 'ust-2026-Q4', { optionen: OPT }), gelesen: 0, gerechnet: 0 }), 'Probe: der Import stand vorher im Snapshot');
   });
 }
+
+test('Grund bleibt kern_kann_nicht_spiegeln, wenn die Gegenprobe auch ohne die Korrektur der App scheitert (nicht fälschlich korrektur_vorhanden)', async () => {
+  const fs = await gebucht('DE_UST_AUSGEWIESEN');
+  const id = origId(fs);
+  const d = fs.lies(P.beleg(id));
+  fs.setze(P.beleg(id), { ...d, steuer: { ...d.steuer, leistung: { von: '2026-10-15', bis: '2026-10-15' }, rechnungsdatum: '2026-10-15' } });
+  fs.setze(P.beleg('beleg_app_X5'), appKorrektur({ id, ...fs.lies(P.beleg(id)) }, 'beleg_app_X5'));
+  const r = await post(fs, zieh());
+  assert.deepEqual([r.status, r.j.grund], [409, 'kern_kann_nicht_spiegeln']);
+  assert.equal(r.j.korrekturen, undefined);
+});
