@@ -115,6 +115,15 @@ test('zurueckziehen: festgeschriebener Zeitraum des Tages bleibt geschützt (409
   }
 });
 
+test('zurueckziehen: ein Festschreibungszeitraum, der den Tag enthält, aber nicht zu den Kern-Zeiträumen der Belege gehört (ust-Monat bei Quartalsprofil), sperrt ebenfalls', async () => {
+  const fs = await gebucht('DE_UST_AUSGEWIESEN');
+  fs.setze(P.festschreibung('ust-2026-10'), { status: 'festgeschrieben' });
+  const vorher = abbild(fs);
+  const r = await post(fs, zieh());
+  assert.deepEqual([r.status, r.j.fehler[0].code, r.j.grund, r.j.zeitraum], [409, 'NICHT_ZURUECKZIEHBAR', 'festgeschrieben', 'ust-2026-10']);
+  assert.equal(abbild(fs), vorher);
+});
+
 test('zurueckziehen: festgeschrieben ist auch der Zeitraum, in dem das ORIGINAL wirkt, nicht nur der des Gegenbelegs (Wirkdatum = Tag): Fest vor Gegenprobe, nichts geschrieben', async () => {
   // Heute fallen beide Zeiträume zusammen (Entstehung = Leistungstag). Damit der Fall messbar ist, wird im Test die Leistung des Originals auf einen Tag im anderen Quartal gesetzt (Leistung, Rechnung und Zahlung; die Signatur deckt nur "bericht" ab).
   const fs = await gebucht('RC_13B_EU');
@@ -127,6 +136,18 @@ test('zurueckziehen: festgeschrieben ist auch der Zeitraum, in dem das ORIGINAL 
   const vorher = abbild(fs);
   const r = await post(fs, zieh());
   assert.deepEqual([r.status, r.j.fehler[0].code, r.j.grund, r.j.zeitraum], [409, 'NICHT_ZURUECKZIEHBAR', 'festgeschrieben', 'ust-2027-Q1']);
+  assert.equal(abbild(fs), vorher);
+});
+
+test('zurueckziehen: ist der Gegenbeleg schon vorhanden (ID belegt, Protokoll ohne Rückzugsvermerk): 409 BELEG_VORHANDEN, nichts geschrieben', async () => {
+  const fs = await gebucht('DE_UST_AUSGEWIESEN');
+  const idO = [...fs.docs.keys()].find((p) => p.includes('/dokumente/beleg_pb_')).split('/').pop();
+  const { stornoBelegId } = await import('../regel/plattformbericht-plan.js');
+  const sid = await stornoBelegId({ uid: UID, beleg_id: idO });
+  fs.setze(P.beleg(sid), { schon: 'da' });
+  const vorher = abbild(fs);
+  const r = await post(fs, zieh());
+  assert.deepEqual([r.status, r.j.fehler[0].code, r.j.beleg_id], [409, 'BELEG_VORHANDEN', sid]);
   assert.equal(abbild(fs), vorher);
 });
 
@@ -177,5 +198,12 @@ test('Gegenprobe (reine Funktion): ein Paar, das der Kern nicht auf null rechnet
   // Kern ohne Paar-Zweig (Storno-ID ohne Präfix): nicht aufgehoben
   const fremd = { ...storno, id: 'beleg_stx_1' };
   assert.equal(gegenprobeRueckzug({ originale: [orig], stornos: [fremd], profil: PROFIL_REGEL, kernOpt: OPT }).ok, false);
-  assert.equal(JSON.stringify(orig).length > 0 && JSON.stringify(JETZT).length > 0, true);
+  // genau eine übrig bleibende Wirkung zählt als nicht aufgehoben (keine Toleranz): nur Original eines Falls mit einer einzigen Wirkung (STEUERFREI: EÜR 183), kein Gegenbeleg
+  const frei = await gebucht('STEUERFREI_LAUT_ANBIETER');
+  const idF = [...frei.docs.keys()].find((p) => p.includes('/dokumente/beleg_pb_')).split('/').pop();
+  const einzel = gegenprobeRueckzug({ originale: [{ id: idF, daten: frei.lies(P.beleg(idF)) }], stornos: [], profil: PROFIL_REGEL, kernOpt: OPT });
+  assert.deepEqual([einzel.ok, einzel.uebrig], [false, 1]);
+  // kaputte Eingabe (Ausnahme im Kern oder davor): nie ok
+  assert.equal(gegenprobeRueckzug({ originale: [{ id: 'x', daten: null }], stornos: [], profil: PROFIL_REGEL, kernOpt: OPT }).ok, false);
+  assert.equal(JETZT.length > 0, true);
 });
