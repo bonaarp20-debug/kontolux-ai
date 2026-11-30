@@ -39,7 +39,7 @@ function umgebung(belege, { features = { klaerungsdialog: 'an' }, kern = 'aus', 
     const r = await regelBelegKlaerungZuruecknehmen({ userId: UID, aktion: ZURUECK_AKTION, anfrage_id: `zu-${String(++n).padStart(6, '0')}`, beleg_id, bestaetigt: true, ...extra }, ENV, {}, deps);
     return { status: r.status, json: await r.json() };
   };
-  return { fs, rufe, zurueck };
+  return { fs, rufe, zurueck, deps };
 }
 const grund = (r) => r.json.grund;
 const wirkung = (steuer, kz) => K.belegWirkungen({ schema_version: 2, steuer }, PROFIL).filter((w) => w.welt === 'ust' && w.kz === kz && w.status === 'berechnet');
@@ -167,7 +167,7 @@ test('Datum: ungültig, in der Zukunft (Berlin), Leistung nach Rechnung in der Z
   assert.equal(grund(await rufe('b1', ANG({ rechnungsdatum: '2026-12-01' }))), 'datum_ungueltig');
   assert.equal(grund(await rufe('b1', ANG({ leistungsdatum: '2026-12-24' }))), 'datum_ungueltig');
   const ku = umgebung({ b1: BELEG_A() }, { profil: KU_PROFIL });
-  assert.equal(grund(await ku.rufe('b1', ANG())), 'status_nicht_regel');
+  assert.equal(grund(await ku.rufe('b1', ANG())), 'status_kleinunternehmer');
 });
 
 test('Festschreibung: Wirkmonat festgeschrieben (neu) oder alter Monatsabschluss = gesperrt, nichts geschrieben', async () => {
@@ -420,7 +420,7 @@ test('Signierte Plattformdaten: Abweichung je Satz zur Plattform steht in klaeru
   const r = await rufe('b1', ANG()); // 7 %: Nutzer 10,70 €, Plattform 10,00 €
   assert.equal(r.json.code, 'geklaert', JSON.stringify(r.json));
   const d = fs.lies(P('b1'));
-  assert.deepEqual(d.steuer.migration.klaerung.abweichungen, [{ satz_bp: 700, plattform_brutto_cent: 1000, nutzer_brutto_cent: 1070 }]);
+  assert.deepEqual(d.steuer.migration.klaerung.abweichungen, [{ satz_bp: 700, plattform_brutto_cent: 1000, nutzer_brutto_cent: 1070, plattform_ust_cent: 65, nutzer_ust_cent: 70, ust_niedriger: false }]);
   assert.equal(d.steuer.migration.klaerung.quelle_vorbelegung, 'plattform');
   assert.match(d.buchungstext, /abweichend von den Angaben der Plattform/);
   assert.ok(!d.buchungstext.includes('Beträge von dir eingegeben'));
@@ -477,13 +477,157 @@ test('K2: E7 Firmenkunde, Kleinunternehmer-Konto: mit Pflichtbestätigung als A_
 
 test('K2: nur für Kleinunternehmer am Leistungstag, nur mit ku_einnahme ohne Positionen, nur bei Beleg mit ust_unklar; ohne ku_einnahme bleibt ust_unklar abgelehnt', async () => {
   const reg = umgebung({ e7: E7() });
-  assert.equal(grund(await reg.rufe('e7', KU_ANG(), { ku_warnung_bestaetigt: true })), 'status_nicht_regel');
+  assert.equal(grund(await reg.rufe('e7', KU_ANG(), { ku_warnung_bestaetigt: true })), 'status_nicht_kleinunternehmer');
   const ku = umgebung({ e7: E7(), normal: BELEG_A() }, { profil: KU_PROFIL });
   assert.equal(grund(await ku.rufe('e7', ANG())), 'fremdwaehrung_oder_unklar', 'Positionen bei ust_unklar bleiben abgelehnt');
-  assert.equal(grund(await ku.rufe('normal', KU_ANG(), { ku_warnung_bestaetigt: true })), 'ku_nicht_noetig');
+  void 0;
   assert.equal((await ku.rufe('e7', ANG({ ku_einnahme: true }), { ku_warnung_bestaetigt: true })).status, 400);
   assert.equal((await ku.rufe('e7', KU_ANG({ ku_einnahme: false }), { ku_warnung_bestaetigt: true })).status, 400);
   assert.equal((await ku.rufe('e7', KU_ANG(), { ku_warnung_bestaetigt: 'ja' })).status, 400);
   const fw = umgebung({ f: E7({ buchungstext: 'Fremdwährung: USD, nicht in Euro umgerechnet' }) }, { profil: KU_PROFIL });
   assert.equal(grund(await fw.rufe('f', KU_ANG(), { ku_warnung_bestaetigt: true })), 'fremdwaehrung_oder_unklar');
+});
+
+// ---------------------------------------------------------------------------------------------
+// Fixrunde 3 (nach Opus-Gegenlesung)
+// ---------------------------------------------------------------------------------------------
+const PD_ALLES_19 = () => PD({ plattform_steuer: { quelle: 'shopify', positionen: [{ satz_bp: 1900, brutto_cent: 3450, netto_cent: 2899, ust_cent: 551 }] } });
+const NUR_7 = () => ANG({ positionen: [{ satz_bp: 700, brutto_cent: 3450 }] });
+
+test('M1: signierte Plattform meldet alles zu 19 %, der Nutzer schickt alles zu 7 % (zu niedrige Steuer): 409 abweichung_bestaetigung_fehlt mit beiden Werten, nichts geschrieben; mit abweichung_bestaetigt gebucht', async () => {
+  const { fs, rufe } = umgebung({ b1: await signiert(PD_ALLES_19()) });
+  const vorher = ohneAudit(fs, 'b1');
+  let r = await rufe('b1', NUR_7());
+  assert.equal(r.status, 409); assert.equal(grund(r), 'abweichung_bestaetigung_fehlt');
+  const a19 = r.json.abweichungen.find((x) => x.satz_bp === 1900);
+  assert.equal(a19.plattform_ust_cent, 551); assert.equal(a19.nutzer_ust_cent, 0);
+  const a7 = r.json.abweichungen.find((x) => x.satz_bp === 700);
+  assert.equal(a7.nutzer_ust_cent, 226);
+  assert.equal(ohneAudit(fs, 'b1'), vorher);
+  r = await rufe('b1', NUR_7(), { abweichung_bestaetigt: true });
+  assert.equal(r.json.code, 'geklaert', JSON.stringify(r.json));
+  assert.ok(r.json.abweichungen.length >= 1, 'Antwort liefert die Abweichungen mit');
+  const k = fs.lies(P('b1')).steuer.migration.klaerung;
+  assert.equal(k.abweichung_bestaetigt, true);
+  assert.equal(fs.lies(P('b1')).steuer.steuerfall, 'A_INLAND_7');
+});
+
+test('M1: Vorschau meldet die Abweichung und dass eine Bestätigung nötig ist; höhere Steuer als die Plattform braucht keine Bestätigung; Typ-Prüfung der Flags', async () => {
+  const { rufe } = umgebung({ b1: await signiert(PD_ALLES_19()) });
+  const v = await rufe('b1', NUR_7(), { modus: 'vorschau', bestaetigt: undefined });
+  assert.equal(v.json.code, 'vorschau');
+  assert.equal(v.json.vorschau.abweichung_bestaetigung_noetig, true);
+  assert.ok(v.json.vorschau.abweichungen_zur_plattform.length >= 1);
+  const ok = await rufe('b1', ANG({ positionen: [{ satz_bp: 1900, brutto_cent: 3450 }] }));
+  assert.equal(ok.json.code, 'geklaert', 'gleiche Steuer wie die Plattform: keine Rückfrage');
+  assert.equal((await rufe('b1', NUR_7(), { abweichung_bestaetigt: 'ja' })).status, 400);
+});
+
+test('M2: Kleinunternehmer E7 mit signierter USt-IdNr. (DE) und Land DE wird als Kleinunternehmer-Einnahme geklärt; ausländische USt-IdNr. und Regelbesteuerte bleiben gesperrt', async () => {
+  const pdDe = { version: 1, plattform: 'shopify', fall: 'inland', gegenpartei: { ust_id: 'DE123456789', land: 'DE', land_rechnung: 'DE' } };
+  const e = async (pd, id) => E7({ plattform_daten: pd, plattform_daten_sig: await plattformDatenSignieren(ENV, UID, id, pd) });
+  const a = umgebung({ e7: await e(pdDe, 'e7') }, { profil: KU_PROFIL });
+  const r = await a.rufe('e7', KU_ANG(), { ku_warnung_bestaetigt: true });
+  assert.equal(r.json.code, 'geklaert', JSON.stringify(r.json));
+  const pdFr = { ...pdDe, gegenpartei: { ust_id: 'FR123', land: 'FR', land_rechnung: 'FR' } };
+  const b = umgebung({ e7: await e(pdFr, 'e7') }, { profil: KU_PROFIL });
+  assert.equal(grund(await b.rufe('e7', KU_ANG(), { ku_warnung_bestaetigt: true })), 'firmenkunde_ust_id');
+  const c = umgebung({ b1: await signiert({ version: 1, plattform: 'shopify', fall: 'inland', gegenpartei: { ust_id: 'DE123456789', land_rechnung: 'DE' } }) });
+  assert.equal(grund(await c.rufe('b1', ANG())), 'firmenkunde_ust_id');
+});
+
+test('S1: Wiederholung nach Netzabbruch mit update_time des ersten Aufrufs: Klärung = bereits_geklaert, Rücknahme = nicht_geklaert (nicht beleg_geaendert)', async () => {
+  const { fs, rufe, zurueck } = umgebung({ b1: BELEG_A() });
+  const ut = fs.rohe ? null : null; void ut;
+  const alt = (await import('./regel-fake-firestore.mjs')).fakeFirestore; void alt;
+  const updateTime = (await rufeUpdateTime(fs, 'b1'));
+  const id = 'kl-netzabbruch-1';
+  assert.equal((await rufe('b1', ANG(), { anfrage_id: id, update_time: updateTime })).json.code, 'geklaert');
+  const r = await rufe('b1', ANG(), { anfrage_id: id, update_time: updateTime });
+  assert.equal(r.status, 200); assert.equal(r.json.code, 'bereits_geklaert');
+  const ut2 = await rufeUpdateTime(fs, 'b1');
+  const zid = 'zu-netzabbruch-1';
+  assert.equal((await zurueck('b1', { anfrage_id: zid, update_time: ut2 })).json.code, 'zurueckgenommen');
+  const r2 = await zurueck('b1', { anfrage_id: zid, update_time: ut2 });
+  assert.equal(r2.status, 409); assert.equal(grund(r2), 'nicht_geklaert');
+});
+async function rufeUpdateTime(fs, id) {
+  const r = await fs.fetchFn(`https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${P(id)}`, { headers: { Authorization: 'Bearer t' } });
+  return (await r.json()).updateTime;
+}
+
+test('S2: Rechnungsdatum in einem anderen Voranmeldungszeitraum als Zahltag/Bestelltag: Pflichtbestätigung datum_abweichung_bestaetigt, sonst 409; gleicher Zeitraum braucht keine', async () => {
+  const { fs, rufe } = umgebung({ b1: BELEG_A() });
+  const vorher = ohneAudit(fs, 'b1');
+  let r = await rufe('b1', ANG({ rechnungsdatum: '2026-01-05' }));
+  assert.equal(r.status, 409); assert.equal(grund(r), 'datum_abweichung_bestaetigung_fehlt');
+  assert.equal(r.json.referenz_datum, '2026-10-26');
+  assert.equal(ohneAudit(fs, 'b1'), vorher);
+  const v = await rufe('b1', ANG({ rechnungsdatum: '2026-01-05' }), { modus: 'vorschau', bestaetigt: undefined });
+  assert.equal(v.json.vorschau.datum_abweichung_bestaetigung_noetig, true);
+  r = await rufe('b1', ANG({ rechnungsdatum: '2026-01-05' }), { datum_abweichung_bestaetigt: true });
+  assert.equal(r.json.code, 'geklaert', JSON.stringify(r.json));
+  assert.equal(fs.lies(P('b1')).steuer.migration.klaerung.datum_abweichung_bestaetigt, true);
+  const ok = umgebung({ b2: BELEG_A() });
+  assert.equal((await ok.rufe('b2', ANG({ rechnungsdatum: '2026-10-02', leistungsdatum: '2026-10-26' }))).json.code, 'geklaert', 'gleiches Quartal');
+});
+
+test('S3: Signatur vorhanden, aber Schlüssel fehlt im Worker: 503 fail-closed, kein "nur Nutzerwerte", nichts geschrieben', async () => {
+  const pd = { version: 1, plattform: 'shopify', fall: 'inland' };
+  const sig = await plattformDatenSignieren(ENV, UID, 'b1', pd);
+  const { fs, deps } = umgebung({ b1: BELEG_A({ plattform_daten: pd, plattform_daten_sig: sig }) });
+  const vorher = ohneAudit(fs, 'b1');
+  const r = await regelBelegKlaeren({ userId: UID, aktion: BELEG_KLAEREN_AKTION, anfrage_id: 'kl-schluessel-001', beleg_id: 'b1', angaben: ANG(), bestaetigt: true, nur_nutzerwerte: true }, {}, {}, deps);
+  assert.equal(r.status, 503);
+  assert.equal((await r.json()).fehler[0].code, 'PLATTFORM_SCHLUESSEL_FEHLT');
+  assert.equal(ohneAudit(fs, 'b1'), vorher);
+});
+
+test('S4: ungeprüfte Plattformdaten mit Auslandshinweis: Klärung bleibt zulässig (Entscheidung Jona), aber Warnung hinweis_ausland_ungeprueft in Vorschau und Antwort und am Beleg', async () => {
+  const pd = { version: 1, plattform: 'shopify', fall: 'auslandskunde', gegenpartei: { land: 'FR' } };
+  const { fs, rufe } = umgebung({ b1: BELEG_A({ plattform_daten: pd }) });
+  const v = await rufe('b1', ANG(), { modus: 'vorschau', bestaetigt: undefined });
+  assert.equal(v.json.vorschau.hinweis_ausland_ungeprueft, true);
+  const r = await rufe('b1', ANG(), { nur_nutzerwerte: true });
+  assert.equal(r.json.code, 'geklaert');
+  assert.equal(r.json.hinweis_ausland_ungeprueft, true);
+  assert.equal(fs.lies(P('b1')).steuer.migration.klaerung.hinweis_ausland_ungeprueft, true);
+  const ohne = umgebung({ b2: BELEG_A({ plattform_daten: { version: 1, plattform: 'shopify', fall: 'inland' } }) });
+  assert.equal((await ohne.rufe('b2', ANG(), { nur_nutzerwerte: true })).json.hinweis_ausland_ungeprueft, undefined);
+});
+
+test('S5: ku_einnahme auch für Mischbestellung (gemischt) und Satz offen im Kleinunternehmer-Konto; Warntext nennt, dass Kontolux die Steuer nicht ausrechnet und nicht meldet (Kz 69)', async () => {
+  const { fs, rufe, zurueck } = umgebung({ b1: BELEG_A(), b2: BELEG_A({ mwst_satz: 'keine', buchungstext: 'Shopify · Steuersatz offen: bitte wählen.' }) }, { profil: KU_PROFIL });
+  const vorher = ohneAudit(fs, 'b1');
+  const r = await rufe('b1', KU_ANG(), { ku_warnung_bestaetigt: true });
+  assert.equal(r.json.code, 'geklaert', JSON.stringify(r.json));
+  assert.equal(fs.lies(P('b1')).steuer.steuerfall, 'A_KU');
+  assert.match(fs.lies(P('b1')).buchungstext, /nicht aus(?:rechnet| gerechnet)|nicht ausrechnet/);
+  assert.match(fs.lies(P('b1')).buchungstext, /Kz 69/);
+  assert.match(r.json.warnung_14c, /Kz 69/);
+  assert.equal((await zurueck('b1')).json.code, 'zurueckgenommen');
+  assert.equal(ohneAudit(fs, 'b1'), vorher);
+  assert.equal((await rufe('b2', KU_ANG(), { ku_warnung_bestaetigt: true })).json.code, 'geklaert');
+});
+
+test('S7: Rücknahme abgelehnt, wenn eine Erstattung auf den geklärten Beleg verweist (ursprung_id oder steuer.bezug): erstattung_verknuepft', async () => {
+  for (const erst of [{ erstattung: true, ursprung_id: 'b1', typ: 'rechnung_eingehend' }, { typ: 'rechnung_eingehend', schema_version: 2, steuer: { bezug: { korrigiert_beleg_id: 'b1' } } }]) {
+    const { fs, rufe, zurueck } = umgebung({ b1: BELEG_A() });
+    await rufe('b1', ANG());
+    fs.setze(P('e1'), erst);
+    const stand = ohneAudit(fs, 'b1');
+    const r = await zurueck('b1');
+    assert.equal(r.status, 409); assert.equal(grund(r), 'erstattung_verknuepft');
+    assert.equal(ohneAudit(fs, 'b1'), stand);
+  }
+});
+
+test('Nits: netto_passt_nicht abgelehnt; Vorschau meldet Festschreibung (GESPERRT); Idempotenz mit update_time', async () => {
+  const { rufe } = umgebung({ b1: BELEG_A() });
+  assert.equal(grund(await rufe('b1', ANG({ positionen: [{ satz_bp: 1900, brutto_cent: 2380, ust_cent: 380, netto_cent: 1999 }, { satz_bp: 700, brutto_cent: 1070 }] }))), 'netto_passt_nicht');
+  const f = umgebung({ b1: BELEG_A() }, { fest: ['ust-2026-Q4', 'euer-2026-10'] });
+  const v = await f.rufe('b1', ANG(), { modus: 'vorschau', bestaetigt: undefined });
+  assert.equal(v.status, 409); assert.equal(v.json.fehler[0].code, 'GESPERRT');
+  const a = umgebung({ b1: BELEG_A() }, { altfest: ['Oktober-2026'] });
+  assert.equal((await a.rufe('b1', ANG(), { modus: 'vorschau', bestaetigt: undefined })).json.fehler[0].code, 'GESPERRT');
 });
