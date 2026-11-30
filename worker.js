@@ -5288,6 +5288,15 @@ async function handleDatevExport(body, env, cors = {}) {
       ]);
     }
 
+    // Bericht-Storno (Kern 2026.11.28-29, Paket 3): Ein zurückgezogener Plattform-Bericht-Import besteht aus Berichtbeleg (beleg_pb_) und Storno-Gegenbeleg (beleg_pbs_). Der Kern rechnet das Paar
+    // auf null (Steuerkern.berichtStornoPaarIds, dieselbe Paarbildung); auch der Stapel nimmt beide heraus, sonst bliebe die Gebühr stehen und die Korrekturlogik unten meldete einen Storno ohne
+    // Rückzahlung. Ohne beleg_pbs_ (fast immer) bleibt die Liste unverändert. Das Paar liegt am selben Tag, also im selben Lesebereich.
+    if (dokDocs.some((d) => datevDokId(d).startsWith('beleg_pbs_'))) {
+      const paarKandidaten = dokDocs.filter((d) => /^beleg_pbs?_/.test(datevDokId(d))).map((d) => ({ schema_version: 2, id: datevDokId(d), steuer: datevDekodiereFelder({ steuer: (d.fields || {}).steuer }).steuer }));
+      const paarIds = new Set(Steuerkern.berichtStornoPaarIds(paarKandidaten));
+      if (paarIds.size) dokDocs = dokDocs.filter((d) => !paarIds.has(datevDokId(d)));
+    }
+
     // kunde_id (Beleg) -> Kundennummer (Kundenstamm), nur wenn eine Kundennummer gepflegt ist —
     // DATEV erwartet in "Diverse Adressnummer" eine reine Zahl, daher wie beim Bankkonto robust
     // die erste Zahl aus dem Feld extrahieren statt den Rohwert zu übernehmen.
