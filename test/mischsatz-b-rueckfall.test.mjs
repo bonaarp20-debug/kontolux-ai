@@ -61,11 +61,13 @@ test('Rückfall: B-Schalter und Freigabe an, aber Mischung nicht erkannt (Schalt
   assert.ok(!String(d.buchungstext).includes('Sätze laut'));
 });
 
-test('Rückfall: einheitlicher Satz (19 %) bei allen B-Schaltern an: wie bisher, keine Positionen, kein datum', async () => {
+test('Rückfall: einheitlicher Satz (19 %) bei allen B-Schaltern an: wie bisher, keine Positionen; seit P1 mit Bestelltag als datum und sauberem Kern', async () => {
   const einheitlich = bestellungB({ id: 99002, total_price: '119.00', total_tax: '19.00', line_items: [{ id: 5, sku: 'A', title: 'A', price: '119.00', quantity: 1, tax_lines: [{ price: '19.00', rate: 0.19 }] }], tax_lines: [{ price: '19.00', rate: 0.19 }] });
   const d = dekodiert(await lauf({}, einheitlich));
-  assert.deepEqual([d.mwst_satz, d.kategorie, d.betrag_netto, d.datum], ['19', 'Einnahmen 19%', 100, undefined]);
-  assert.equal(d.steuer.steuerfall === 'A_INLAND_19', false, 'Webhook ohne Leistungsdatum bleibt wie bisher UNBEKANNT');
+  // Klärungsweg P1 (K6): ein Normalverkauf trägt jetzt das Altfeld datum (Bestelltag 26.10.) und ist im Kern sauber (vorher UNBEKANNT / datum_fehlt)
+  assert.deepEqual([d.mwst_satz, d.kategorie, d.betrag_netto, d.datum], ['19', 'Einnahmen 19%', 100, '2026-10-26']);
+  assert.equal(d.steuer.steuerfall, 'A_INLAND_19');
+  assert.equal(d.steuer.positionen.length, 1, 'keine Positionen je Satz (kein Variante-B-Beleg)');
 });
 
 test('Rückfall: Kern-Eingabe aus einem Webhook-Beleg ist unverändert (keine Positionen, keine Daten, Steuerwahl weiss_nicht bei gemischt)', () => {

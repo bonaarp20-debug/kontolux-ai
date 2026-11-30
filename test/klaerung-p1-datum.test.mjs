@@ -97,6 +97,12 @@ test('webhookDatumFuerKern: Schutz gegen Zukunft, vor 2021 und ungültige Kalend
   assert.equal(f(E({ bezahlt_am: '2021-01-01' })), '2021-01-01', '1.1.2021 ist erlaubt');
 });
 
+test('webhookDatumFuerKern: Ausnahmen bleiben wie bisher (kein Datum): Mischbestellung Variante A (gemischt) und Belege mit Sperre ust_unklar', () => {
+  assert.equal(f(E({ mwst_satz: 'gemischt' })), null);
+  assert.equal(f(E({ ust_unklar: true })), null);
+  assert.equal(f(E({ ust_unklar: false, mwst_satz: '19' })), '2026-10-26');
+});
+
 test('webhookDatumFuerKern: nur Einnahmen (Erstattungen und Ausgaben bekommen hier kein Datum), kein Objekt -> null', () => {
   assert.equal(f(E({ typ: 'rechnung_eingehend' })), null);
   assert.equal(f(null), null);
@@ -208,4 +214,60 @@ test('Ohne brauchbares Datum geht nichts verloren: Zahltag vor 2021 -> kein Altf
   const d = dek(belege('stripe_webhook')[0]);
   assert.equal(d.datum, undefined);
   assert.equal(d.steuer.steuerfall, 'UNBEKANNT');
+});
+
+// ── Ausnahmen, SumUp, Shopify mit Plattform-Daten ───────────────────────────────────────────────────────────
+test('Ausnahme Variante A (Mischbestellung ohne B): kein datum, Kern wie bisher UNBEKANNT / datum_fehlt, Sammelklärung löst sie NICHT als einen Satz auf', async () => {
+  aufbau();
+  featureSetzen(['plattform', 'mischsatz'], 'an', 'an');
+  docs.set(`users/${USER}/agb_zustimmung/z1`, kodiereFelder({ version: '2026-11-15-1' }));
+  config('shopify', { webhook_secret: S(SH) }, '19');
+  const zeile = (id, p, st, rate) => ({ id, sku: 'S' + id, title: 'T' + id, price: p, quantity: 1, tax_lines: [{ title: 'MwSt', price: st, rate }] });
+  const o = shopifySigniert('orders/paid', { id: 7001, name: '#7', currency: 'EUR', email: 'k@example.com', processed_at: '2026-10-26T10:15:00+02:00', shipping_address: { country_code: 'DE' }, billing_address: { country_code: 'DE' }, total_price: '34.50', total_tax: '4.50', taxes_included: true, line_items: [zeile(1, '10.70', '0.70', 0.07), zeile(2, '23.80', '3.80', 0.19)], shipping_lines: [], tax_lines: [{ title: 'MwSt', price: '3.80', rate: 0.19 }, { title: 'MwSt', price: '0.70', rate: 0.07 }] }, SH);
+  await post('shopify', o.body, o.headers);
+  const d = dek(belege('shopify_webhook')[0]);
+  assert.equal(d.mwst_satz, 'gemischt');
+  assert.equal(d.datum, undefined);
+  assert.equal(d.steuer.unbekannt_grund, 'datum_fehlt');
+  for (const w of ['inland_19', 'inland_7']) assert.notEqual(klaerungEinheit(USER, 'x', { daten: d, updateTime: 't' }, { profil: PROFIL, steuerwahl: w, zeit: 'z', stichtag: '2026-11-30', anfrage_id: 'a' }).code, 'geklaert', w);
+});
+
+test('Shopify mit Feature plattform: Bestelltag aus plattform_daten.leistung (bestelldatum) = datum; Berliner Tag aus processed_at', async () => {
+  aufbau();
+  featureSetzen(['plattform'], 'an', 'an');
+  docs.set(`users/${USER}/agb_zustimmung/z1`, kodiereFelder({ version: '2026-11-15-1' }));
+  config('shopify', { webhook_secret: S(SH) }, '19');
+  const o = shopifySigniert('orders/paid', { id: 7002, name: '#8', total_price: '119.00', total_tax: '19.00', currency: 'EUR', email: 'k@example.com', processed_at: NACHT_UTC, shipping_address: { country_code: 'DE' }, billing_address: { country_code: 'DE' }, line_items: [{ title: 'Tasse', price: '119.00', quantity: 1, tax_lines: [{ price: '19.00', rate: 0.19 }] }], tax_lines: [{ price: '19.00', rate: 0.19 }] }, SH);
+  await post('shopify', o.body, o.headers);
+  const d = dek(belege('shopify_webhook')[0]);
+  assert.deepEqual([d.plattform_daten.leistung.datum, d.plattform_daten.leistung.herkunft], ['2026-10-01', 'bestelldatum']);
+  assert.equal(d.datum, '2026-10-01');
+  assert.equal(d.steuer.steuerfall, 'A_INLAND_19');
+  assert.equal(steuerGueltig({ ...d }, 'beleg_x', PROFIL).gueltig, true);
+});
+
+test('SumUp (Abruf, quelle sumup_webhook): Berliner Tag der Transaktion als datum, Kern sauber', async () => {
+  aufbau();
+  const { kvMap, worker, ctx } = await import('./integr-s1-helfer.mjs');
+  config('sumup', { api_key: S('sup_sk_gueltig123456'), merchant_code: S('MTEST123'), sync_seit: S('2026-01-01T00:00:00.000Z') }, '19');
+  kvMap.set('sumup_sync_uids', JSON.stringify([USER]));
+  api.sumupTransaktionen.push({ transaction_id: 'tx-1', transaction_code: 'C1', type: 'PAYMENT', status: 'SUCCESSFUL', amount: 119, timestamp: NACHT_UTC, payment_type: 'POS' });
+  await worker.scheduled({ cron: '15 */3 * * *' }, env, ctx);
+  const alle = belege('sumup_webhook');
+  assert.equal(alle.length, 1);
+  const d = dek(alle[0]);
+  assert.equal(d.datum, '2026-10-01');
+  assert.equal(d.steuer.steuerfall, 'A_INLAND_19');
+  assert.equal(d.steuer.entwurf_blocker, undefined);
+});
+
+test('Erstattung (Stripe refund.created, rechnung_eingehend): bleibt wie bisher, kein datum durch P1', async () => {
+  aufbau();
+  config('stripe', { stripe_signing_secret: S(SS) }, '19');
+  const body = JSON.stringify({ id: 'evt_re', type: 'refund.created', livemode: true, data: { object: { id: 're_p1', object: 'refund', amount: 5950, currency: 'eur', status: 'succeeded', payment_intent: 'pi_x', charge: 'ch_x', created: Math.floor(Date.parse('2026-10-20T10:00:00Z') / 1000) } } });
+  const r = await post('stripe', body, stripeSigniert(body, SS));
+  assert.equal(r.status, 200, r.text);
+  const e = belege('stripe_webhook').find((b) => b.typ.stringValue === 'rechnung_eingehend');
+  assert.ok(e);
+  assert.equal(dek(e).datum, undefined);
 });

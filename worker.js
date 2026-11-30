@@ -7799,6 +7799,8 @@ export function steuerkernEingabeAusBeleg(weg, b, stichtag) {
   };
   if (typ === 'mahnung_ausgehend') eingabe.beleg_art = 'sonstig';
   if (iso(b?.datum)) eingabe.rechnungsdatum = iso(b.datum);
+  // Klärungsweg P1 (K6): Webhook-Einnahme im Kern-Modus 'an' bringt ihr Rechnungs- und Leistungsdatum (Bestelltag, sonst Zahltag) mit; nur im Speicher (webhookDatumFuerKern), nie ein Dokumentfeld
+  if (iso(b?.webhookTag)) { eingabe.rechnungsdatum = iso(b.webhookTag); eingabe.leistungsdatum = iso(b.webhookTag); }
   if (b?.bezahlt && brutto !== null) eingabe.zahlung = { datum: iso(b.bezahlt_am) || stichtag, betrag_cent: brutto };
   return eingabe;
 }
@@ -8003,6 +8005,23 @@ function nettoAusBrutto(brutto, mwst_satz) {
   return brutto;
 }
 
+// Klärungsweg P1 (K6, BN3 E2): Rechnungs- und Leistungsdatum einer Webhook-Einnahme für den Kern (Berliner Kalendertag).
+// Reihenfolge: Bestelltag der Plattform (belegData.bestelltag, oder plattform_daten.leistung mit herkunft 'bestelldatum'), sonst der Zahltag (bezahlt_am; bei bezahlt ohne
+// Angabe der heutige Berliner Tag, wie writeBelegAsAdmin ihn schreibt). Ein Kandidat gilt nur als gültiger Kalendertag, nicht vor 2021-01-01 und nicht nach heute; sonst der nächste.
+// Kein brauchbares Datum: null (kein Altfeld datum, der Beleg bleibt wie bisher offen). Nur Einnahmen (rechnung_ausgehend): Erstattungen und Ausgaben behalten ihren Weg.
+// Ausgenommen (bleiben wie bisher, Kern UNBEKANNT / datum_fehlt, nicht klärbar): Mischbestellung Variante A (mwst_satz 'gemischt': mit Datum würde die Sammelklärung sie als EINEN Satz klären,
+// die Einzelheit freier_wert:gemischt entsteht nur über die Altfelder) und Belege mit Sperre ust_unklar (Fremdwährung, Kleinunternehmer mit Firmenkunde). Beide löst später die Klärung im Beleg (P2).
+// Heute liefert allein Shopify einen Bestelltag (processed_at, schon als Berliner Tag in bezahlt_am); alle anderen Handler übergeben nur den Zahltag.
+export function webhookDatumFuerKern(belegData, heute = berlinDatumAlsString()) {
+  if (!belegData || typeof belegData !== 'object' || belegData.typ !== 'rechnung_ausgehend') return null;
+  if (belegData.mwst_satz === 'gemischt' || belegData.ust_unklar === true) return null;
+  const ok = (v) => (typeof v === 'string' && istKalenderDatum(v) && v >= '2021-01-01' && v <= heute ? v : null);
+  const pl = belegData.plattform_daten && belegData.plattform_daten.leistung;
+  const plattformTag = pl && typeof pl === 'object' && pl.herkunft === 'bestelldatum' ? pl.datum : null;
+  const zahltag = belegData.bezahlt ? (belegData.bezahlt_am || heute) : null;
+  return ok(belegData.bestelltag) || ok(plattformTag) || ok(zahltag) || null;
+}
+
 // Stufe 2b-I S1: Form des Verweises 'plattform:<ID>' (wie refBereinigen in regel/plattform.js: höchstens 80 Zeichen nach dem Doppelpunkt)
 const PLATTFORM_REF_MUSTER = /^[a-z0-9]{3,20}:[A-Za-z0-9_.\-]{1,80}$/;
 export function plattformRefGueltig(ref) { return typeof ref === 'string' && PLATTFORM_REF_MUSTER.test(ref); }
@@ -8091,8 +8110,13 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
 
   // Modus 'an' (NP-05): steuer im selben PATCH; Webhook-Trichter lehnt nie ab (D7), Mängel werden UNBEKANNT
   const plattformDaten = belegData.plattform_daten || null;
-  const v2 = await schreibwegV2(env, belegData.quelle || 'webhook', userId, adminToken, { ...belegData, herkunft: 'plattform' }, metadata.fields, { nieAblehnen: true, plattformDaten });
+  // Klärungsweg P1 (K6): Altfeld datum (Rechnungs- und Leistungsdatum) = Bestelltag, sonst Zahltag, VOR dem Kern, damit der Fingerabdruck (legacy_hash) es enthält und der Drift-Wächter
+  // bei verspäteter Zustellung gültig bleibt. Variante B setzt datum selbst (Bestelltag aus mischsatzB). Gilt nur, wenn der Kern wirklich einen Steuerteil schreibt (unten sonst wieder entfernt).
+  const webhookTag = belegData.mischsatzB ? null : webhookDatumFuerKern(belegData);
+  if (webhookTag) metadata.fields.datum = { stringValue: webhookTag };
+  const v2 = await schreibwegV2(env, belegData.quelle || 'webhook', userId, adminToken, { ...belegData, herkunft: 'plattform', ...(webhookTag ? { webhookTag } : {}) }, metadata.fields, { nieAblehnen: true, plattformDaten });
   if (v2 && v2.felder) Object.assign(metadata.fields, v2.felder);
+  if (webhookTag && !(v2 && v2.steuer)) delete metadata.fields.datum; // Kern aus, kein bestätigtes Profil, kern_max aus, Ausnahme: Dokument wie vorher (byte-gleich)
   // Mischsatz B (Fixrunde S1): Die B-Altfelder (Hinweis "übernommen", Plattform-Netto, datum) gelten nur, wenn der Kern wirklich den Steuerteil mit Positionen je Satz geschrieben hat. Sonst (Ausnahme, Lesefehler,
   // kern_max, Blocker) zurück auf die Felder von Variante A: A-Hinweis, Netto = Brutto, kein datum, kein Steuerteil (er würde zu den Altfeldern nicht mehr passen).
   if (belegData.mischsatzB && !(v2 && v2.steuer && v2.steuer.steuerfall === 'A_INLAND_19' && Array.isArray(v2.steuer.positionen) && v2.steuer.positionen.length >= 2)) {

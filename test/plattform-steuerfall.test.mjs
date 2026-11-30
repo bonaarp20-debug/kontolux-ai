@@ -543,9 +543,11 @@ test("Kern-Modus 'an': Auslandskunde wird UNBEKANNT mit Grund auslandskunde, geg
     const B = belege(uid);
     const fr = B.find(({ d }) => d.rechnungsnr === '#1001');
     assert.equal(fr.d.schema_version, 2);
-    assert.equal(fr.d.steuer.steuerfall, 'UNBEKANNT');
+    // Klärungsweg P1: Webhook-Einnahmen tragen jetzt ihr Datum. Mit Feature plattform an bleibt der Auslandskunde offen (UNBEKANNT, auslandskunde, keine Kz-81-Wirkung).
+    // Ohne Feature plattform kennt der Worker das Kundenland nicht: es gilt wie im Altverhalten (Kern aus) der Satz der Integrationseinstellung (19 %), vorher stand dort nur der Datumsmangel.
+    assert.equal(fr.d.steuer.steuerfall, erwartet ? 'UNBEKANNT' : 'A_INLAND_19', 'plattform ' + plattform);
     const wirk = Steuerkern.belegWirkungen({ schema_version: 2, steuer: fr.d.steuer }, PROFIL).filter((w) => w.welt === 'ust' && (w.kz === '81' || w.kz === 81));
-    assert.equal(wirk.length, 0, 'keine Kz-81-Wirkung');
+    assert.equal(wirk.length, erwartet ? 0 : 1, erwartet ? 'keine Kz-81-Wirkung' : 'Satz der Einstellung wie im Altverhalten');
     if (erwartet) {
       assert.equal(fr.d.steuer.unbekannt_grund, 'auslandskunde');
       assert.equal(fr.d.steuer.gegenpartei.land, 'FR');
