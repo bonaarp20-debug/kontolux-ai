@@ -58,11 +58,23 @@ test('get Shopify nur mit Schalter A: Block ohne Freigabefelder, bSchalterAn fal
   const m = (await settings({ action: 'get', plattform: 'shopify' })).body.mischsatz;
   assert.deepEqual(m, { aSchalterAn: true, bSchalterAn: false });
 });
-test('get Shopify nur mit Schalter B (A aus): Block mit aSchalterAn false', async () => {
+test('get Shopify nur mit Schalter B (A aus): kein Block (gebucht wird B nur bei A an, M1 der Gegenlesung); auch satzModus plattform nie', async () => {
   einrichten({ schalterA: false });
-  const m = (await settings({ action: 'get', plattform: 'shopify' })).body.mischsatz;
-  assert.equal(m.aSchalterAn, false); assert.equal(m.bSchalterAn, true);
+  const r = await settings({ action: 'get', plattform: 'shopify' });
+  assert.equal('mischsatz' in r.body, false);
 });
+test('get Shopify mit Integrationssatz keine (Kleinunternehmer): kein Block, weder A noch B wirken dort (M1)', async () => {
+  einrichten({ setting: 'keine' });
+  assert.equal('mischsatz' in (await settings({ action: 'get', plattform: 'shopify' })).body, false);
+});
+test('get Shopify mit Integrationssatz 7 oder offen: Block wie bei 19', async () => {
+  for (const setting of ['7', 'offen']) {
+    einrichten({ setting });
+    const m = (await settings({ action: 'get', plattform: 'shopify' })).body.mischsatz;
+    assert.equal(m.satzModus, 'plattform', setting);
+  }
+});
+
 test('get Mollie: nur Schalter A zählt (kein B, keine Freigabefelder); Stripe und andere: nie ein Block', async () => {
   einrichten({});
   config('mollie', { api_key: S('live_mollie_key_123') }, '19');

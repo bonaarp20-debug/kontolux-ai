@@ -241,14 +241,16 @@ export async function mischsatzKartenBlock({ env, token, fetchFn, uid, plattform
     if (plattform !== 'shopify' && plattform !== 'mollie') return null;
     const s = await mischsatzSchalterStand({ token, fetchFn, uid });
     if (plattform === 'mollie') return s.a ? { aSchalterAn: true, bSchalterAn: false } : null;
-    if (!s.a && !s.b) return null;
-    if (!s.b) return { aSchalterAn: s.a, bSchalterAn: false };
     const f = istObjekt(felder) ? felder : {};
+    // Gebucht wird Variante A und B nur im Zweig 'Shopify, Euro, Integrationssatz ungleich keine' (worker.js handleShopifyWebhook), und B nur, wenn A an ist (Gegenlesung M1):
+    // sonst wirken beide nicht, die Karte zeigt nichts (nie "aufgeteilt nach Sätzen", wenn der eine Integrationssatz gilt).
+    if (f.mwstSetting === 'keine' || !s.a) return null;
+    if (!s.b) return { aSchalterAn: true, bSchalterAn: false };
     const freigabe = freigabeStand(f.bestaetigtAm, f.version);
     let satzModus = 'integration';
     if (freigabe === 'gueltig') {
       try { if (await mischsatzBBereit({ env, token, fetchFn, uid }) && await plattformAn()) satzModus = 'plattform'; } catch { satzModus = 'integration'; }
     }
-    return { aSchalterAn: s.a, bSchalterAn: true, freigabe, freigabeVersion: MISCHSATZ_B_FREIGABE_VERSION, satzModus };
+    return { aSchalterAn: true, bSchalterAn: true, freigabe, freigabeVersion: MISCHSATZ_B_FREIGABE_VERSION, satzModus };
   } catch { return null; }
 }

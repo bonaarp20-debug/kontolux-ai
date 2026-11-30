@@ -8458,7 +8458,7 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         // und die Antwort ist wie vorher. Die App zeigt die Texte nur, wenn der Block da ist (fehlender Name = aus).
         ...await (async () => {
           const block = await mischsatzKartenBlock({ env, token: adminToken, fetchFn: (...a) => fetch(...a), uid: verifiedUid, plattform,
-            felder: { bestaetigtAm: firestoreValue(fields.mischsatz_b_bestaetigt_am), version: firestoreValue(fields.mischsatz_b_hinweis_version) },
+            felder: { mwstSetting: firestoreValue(fields.mwst_setting), bestaetigtAm: firestoreValue(fields.mischsatz_b_bestaetigt_am), version: firestoreValue(fields.mischsatz_b_hinweis_version) },
             plattformAn: () => plattformFeatureAktiv(adminToken, verifiedUid) });
           return block ? { mischsatz: block } : {};
         })()
