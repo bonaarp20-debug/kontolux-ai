@@ -28,7 +28,7 @@ import { erzeugeSchicht, kodiereFelder, dekodiereFelder, schreibe } from './fire
 import { legacyHash, steuerGueltig } from './drift.js';
 import {
   istObjekt, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, listeAlle, kernOptionenFuerKontoLaden,
-  FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG_SPERRE, FEATURE_FREMDWAEHRUNG, FEATURES_AGB_ERSTATTUNG,
+  FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG_SPERRE, FEATURE_MISCHSATZ, FEATURE_FREMDWAEHRUNG, FEATURES_AGB_ERSTATTUNG,
 } from './gemeinsam.js';
 import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
 
@@ -64,6 +64,7 @@ export async function featureAnFuerKonto({ token, fetchFn, uid, name, mitAgb = f
   } catch { return false; }
 }
 export const erstattungKorrekturAn = (a) => featureAnFuerKonto({ ...a, name: FEATURE_ERSTATTUNG_KORREKTUR, mitAgb: FEATURES_AGB_ERSTATTUNG.includes(FEATURE_ERSTATTUNG_KORREKTUR) });
+export const mischsatzAn = (a) => featureAnFuerKonto({ ...a, name: FEATURE_MISCHSATZ, mitAgb: false }); // Mischsatz A: fail-closed, ohne AGB-Bindung
 export const fremdwaehrungSperreAn = (a) => featureAnFuerKonto({ ...a, name: FEATURE_FREMDWAEHRUNG_SPERRE, mitAgb: false });
 
 // ---------------------------------------------------------------------------------------------

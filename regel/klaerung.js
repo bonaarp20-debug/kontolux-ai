@@ -38,7 +38,8 @@ export const KLAERUNG_WAHLEN = Object.freeze({
 });
 // Gründe, die eine Steuerwahl auflöst (gleich regel/sammelklaerung.js KLAERBAR in der App); Details, die sie nie auflöst
 export const KLAERBARE_GRUENDE = Object.freeze(['satz_fehlt', 'mwst_keine_mehrdeutig', 'reverse_charge_herkunft', 'steuerfall_nicht_gewaehlt']);
-const NIE_KLAERBARE_DETAILS = Object.freeze(['mahnung', 'fa_kategorie_mit_satz']);
+// Mischsatz A: 'freier_wert:gemischt' = Plattform-Bestellung mit mehreren Steuersätzen (Altfeld 'gemischt'): eine einzelne Steuerwahl würde sie auf einen Satz festlegen
+const NIE_KLAERBARE_DETAILS = Object.freeze(['mahnung', 'fa_kategorie_mit_satz', 'freier_wert:gemischt']);
 const KLAERBARE_ARTEN = Object.freeze(['rechnung', 'quittung']);
 const FORMAL = /^PF_(SCHEMA|STEUER|CENT|SUMME|BETRAG_ZU_GROSS|DATUM_FORMAT|SATZ|POSITIONEN|BELEG_ART|RICHTUNG|STEUERFALL)/;
 const nichtLeer = (s) => typeof s === 'string' && s.trim().length > 0;

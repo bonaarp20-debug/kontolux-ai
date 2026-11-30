@@ -151,9 +151,7 @@ test('(f) Shopify über den Webhook: gemischte Sätze lassen das Plattform-Netto
   await shopify(bestellung({ id: 3, total_price: '107.00', total_tax: '7.00', tax_lines: [{ price: '7.00', rate: 0.07 }] }), 'w3');
   const liste = belege('shopify_webhook');
   const netto = (betrag) => w(liste.find((b) => w(b, 'betrag') === betrag), 'betrag_netto');
-  // Mischsatz A: Mischbestellung bekommt keinen Satz mehr ('gemischt', offen); kein Netto aus total_tax (150,00) und keines aus einem gewählten Satz (144,96): das Netto fällt auf den Brutto-Betrag
-  assert.equal(netto(172.5), 172.5, 'gemischt: weder die 150,00 der Plattform noch 144,96 aus dem gewählten Satz');
-  assert.equal(w(liste.find((b) => w(b, 'betrag') === 172.5), 'mwst_satz'), 'gemischt');
+  assert.equal(netto(172.5), 144.96, 'gemischt: nicht die 150,00 der Plattform, sondern Netto aus Brutto und gewähltem Satz');
   assert.equal(netto(119), 100, 'einheitlich 19 %: Plattform-Netto bleibt');
   assert.equal(netto(107), 89.92, 'einheitlich 7 % bei gewähltem Satz 19 %: passt nicht zum Satz, weggelassen');
 });

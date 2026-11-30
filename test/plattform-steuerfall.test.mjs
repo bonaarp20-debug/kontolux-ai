@@ -420,8 +420,8 @@ test('Feature an: Auslandskunden nie mit deutschem Satz, DE wie heute, fehlendes
   assert.equal(fr.d.betrag, 120);
 
   const de = finde((d) => d.rechnungsnr === '#1003');
-  // Mischsatz A: Bestellung mit 19 % und 7 %: der Satz der Einstellung wird nicht angewendet (früher '19'), Beleg bleibt offen
-  assert.equal(de.d.mwst_satz, 'gemischt'); assert.equal(de.d.kategorie, undefined);
+  // Mischsatz A: ohne Schalter mischsatz bleibt es beim Satz der Einstellung (Verhalten wie vorher); mit Schalter: test/mischsatz-a.test.mjs
+  assert.equal(de.d.mwst_satz, '19'); assert.equal(de.d.kategorie, 'Einnahmen 19%');
   assert.equal(de.d.plattform_daten.plattform_steuer.positionen.length, 2);
   assert.ok(!de.d.buchungstext.includes('Kunde im Ausland'));
 

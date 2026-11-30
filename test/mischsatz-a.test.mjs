@@ -29,6 +29,7 @@ const MISCH = (extra = {}) => bestellung({
   ...extra,
 });
 const EINHEITLICH = (extra = {}) => bestellung({ id: 88002, total_price: '119.00', total_tax: '19.00', tax_lines: [{ price: '19.00', rate: 0.19 }], line_items: [{ title: 'A', price: '119.00', quantity: 1, tax_lines: [{ price: '19.00', rate: 0.19 }] }], ...extra });
+const schalterAn = () => featureSetzen(['mischsatz'], 'an', 'aus'); // Schalter mischsatz (config/features); ohne ihn gilt das Verhalten von vorher
 const ersterBeleg = () => belege('shopify_webhook')[0];
 
 test('Hilfsfunktionen sind exportiert (shopifyMischsatz, mollieMischsatz, MISCHSATZ_HINWEIS)', () => {
@@ -65,7 +66,7 @@ test('Erkennung Mollie: verschiedene vatRate in lines (Zeilen ohne Betrag zähle
 
 for (const setting of ['19', '7', 'offen', undefined]) {
   test(`Shopify Mischbestellung, Einstellung ${setting}: Satz wird NICHT angewendet, 'gemischt', keine Kategorie, kein Sachkonto, Hinweis`, async () => {
-    zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, setting);
+    zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, setting); schalterAn();
     const r = await shopify(MISCH(), 'm1');
     assert.equal(r.status, 200, r.text);
     const b = ersterBeleg();
@@ -81,7 +82,7 @@ for (const setting of ['19', '7', 'offen', undefined]) {
 }
 
 test('Shopify Kleinunternehmer (Einstellung keine): unverändert, auch bei Mischbestellung', async () => {
-  zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, 'keine');
+  zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, 'keine'); schalterAn();
   await shopify(MISCH(), 'k1');
   const b = ersterBeleg();
   assert.equal(w(b, 'mwst_satz'), 'keine');
@@ -89,21 +90,98 @@ test('Shopify Kleinunternehmer (Einstellung keine): unverändert, auch bei Misch
   assert.ok(!w(b, 'buchungstext').includes(WK.MISCHSATZ_HINWEIS));
 });
 
-test('Rückfall: einheitlicher Satz (19, 7 und ohne tax_lines) bleibt wie bisher', async () => {
+for (const schalter of [false, true]) {
+  test(`Rückfall (Schalter ${schalter ? 'an' : 'aus'}): einheitlicher Satz passend zur Einstellung und Bestellung ohne tax_lines bleiben wie bisher`, async () => {
+    zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, '19'); if (schalter) schalterAn();
+    await shopify(EINHEITLICH(), 'e1');
+    await shopify(bestellung({ id: 88004, total_price: '50.00' }), 'e3');
+    const liste = belege('shopify_webhook');
+    const nach = (betrag) => liste.find((b) => w(b, 'betrag') === betrag);
+    assert.deepEqual([w(nach(119), 'mwst_satz'), w(nach(119), 'kategorie'), w(nach(119), 'betrag_netto')], ['19', 'Einnahmen 19%', 100]);
+    assert.deepEqual([w(nach(50), 'mwst_satz'), w(nach(50), 'kategorie')], ['19', 'Einnahmen 19%']);
+    for (const b of liste) assert.ok(!w(b, 'buchungstext').includes(WK.MISCHSATZ_HINWEIS) && !w(b, 'buchungstext').includes(WK.SATZ_ABWEICHT_HINWEIS));
+  });
+}
+
+test('Schalter AUS (fehlt in config/features): Mischbestellung wie vorher: Satz der Einstellung, Kategorie, Netto aus Brutto und Satz, kein Hinweis', async () => {
+  for (const [setting, satz, kat, netto] of [['19', '19', 'Einnahmen 19%', 28.99], ['7', '7', 'Einnahmen 7%', 32.24]]) {
+    zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, setting); // kein config/features
+    await shopify(MISCH(), 'a1');
+    const b = ersterBeleg();
+    assert.deepEqual([w(b, 'mwst_satz'), w(b, 'kategorie'), w(b, 'betrag_netto')], [satz, kat, netto]);
+    assert.ok(!w(b, 'buchungstext').includes(WK.MISCHSATZ_HINWEIS));
+  }
+});
+
+test('Schalter AUS bei anderem Feature (nur plattform an) und bei kaputtem Wert: wie vorher', async () => {
+  for (const modus of ['plattform', 'kaputt']) {
+    zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, '19');
+    if (modus === 'plattform') plattformAn(false); else docs.set('config/features', { kern_max: { integerValue: 'kaputt' }, features: { stringValue: 'x' } });
+    await shopify(MISCH({ ...DE }), 'a2');
+    const b = ersterBeleg();
+    assert.deepEqual([w(b, 'mwst_satz'), w(b, 'kategorie')], ['19', 'Einnahmen 19%'], modus);
+  }
+});
+
+test('Schalter AUS: einheitlich 7 % bei Einstellung 19: wie vorher (19, Netto weggelassen, 89,92)', async () => {
   zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, '19');
-  await shopify(EINHEITLICH(), 'e1');
   await shopify(bestellung({ id: 88003, total_price: '107.00', total_tax: '7.00', tax_lines: [{ price: '7.00', rate: 0.07 }] }), 'e2');
-  await shopify(bestellung({ id: 88004, total_price: '50.00' }), 'e3');
-  const liste = belege('shopify_webhook');
-  const nach = (betrag) => liste.find((b) => w(b, 'betrag') === betrag);
-  assert.deepEqual([w(nach(119), 'mwst_satz'), w(nach(119), 'kategorie'), w(nach(119), 'betrag_netto')], ['19', 'Einnahmen 19%', 100]);
-  assert.deepEqual([w(nach(107), 'mwst_satz'), w(nach(107), 'kategorie'), w(nach(107), 'betrag_netto')], ['19', 'Einnahmen 19%', 89.92]);
-  assert.deepEqual([w(nach(50), 'mwst_satz'), w(nach(50), 'kategorie')], ['19', 'Einnahmen 19%']);
-  for (const b of liste) assert.ok(!w(b, 'buchungstext').includes(WK.MISCHSATZ_HINWEIS));
+  const b = ersterBeleg();
+  assert.deepEqual([w(b, 'mwst_satz'), w(b, 'kategorie'), w(b, 'betrag_netto')], ['19', 'Einnahmen 19%', 89.92]);
+});
+
+// S3: einziger Plattformsatz weicht von der Einstellung ab
+const NUR7 = (extra = {}) => bestellung({ id: 88010, total_price: '107.00', total_tax: '7.00', tax_lines: [{ price: '7.00', rate: 0.07 }], line_items: [{ title: 'Buch', price: '107.00', quantity: 1, tax_lines: [{ price: '7.00', rate: 0.07 }] }], ...extra });
+test('S3 Schalter an: Einstellung 19, Bestellung nur 7 % (und umgekehrt): Beleg offen (Satz offen, keine Kategorie), Hinweis, richtiges Plattform-Netto bleibt', async () => {
+  zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, '19'); schalterAn();
+  await shopify(NUR7(), 's3a');
+  let b = ersterBeleg();
+  assert.deepEqual([w(b, 'mwst_satz'), b.kategorie, w(b, 'betrag_netto')], ['keine', undefined, 100]);
+  assert.ok(w(b, 'buchungstext').includes(WK.SATZ_ABWEICHT_HINWEIS));
+  assert.ok(WK.SATZ_ABWEICHT_HINWEIS.startsWith(WK.SATZ_OFFEN_PRAEFIX));
+  zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, '7'); schalterAn();
+  await shopify(EINHEITLICH({ id: 88011 }), 's3b');
+  b = ersterBeleg();
+  assert.deepEqual([w(b, 'mwst_satz'), b.kategorie], ['keine', undefined]);
+  assert.ok(!w(b, 'sachkonto'));
+});
+test('S3 Schalter an: Einstellung passt zur Bestellung (19/19, 7/7), Kleinunternehmer und Einstellung offen: unverändert', async () => {
+  zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, '7'); schalterAn();
+  await shopify(NUR7({ id: 88012 }), 's3c');
+  let b = ersterBeleg();
+  assert.deepEqual([w(b, 'mwst_satz'), w(b, 'kategorie')], ['7', 'Einnahmen 7%']);
+  zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, 'keine'); schalterAn();
+  await shopify(NUR7({ id: 88013 }), 's3d');
+  b = ersterBeleg();
+  assert.deepEqual([w(b, 'mwst_satz'), w(b, 'kategorie')], ['keine', 'Einnahmen steuerfrei']);
+  assert.ok(!w(b, 'buchungstext').includes(WK.SATZ_ABWEICHT_HINWEIS));
+});
+
+// S4: 19 % plus Position, die Shopify als nicht steuerpflichtig meldet
+const STEUERFREI = (extra = {}) => bestellung({ id: 88020, total_price: '150.00', total_tax: '19.00', tax_lines: [{ price: '19.00', rate: 0.19 }],
+  line_items: [{ title: 'Kurs', price: '119.00', quantity: 1, taxable: true, tax_lines: [{ price: '19.00', rate: 0.19 }] }, { title: 'Spende', price: '31.00', quantity: 1, taxable: false, tax_lines: [] }], ...extra });
+test('S4 Erkennung: steuerpflichtige Position plus ausdrücklich taxable false: Mischung; fehlendes taxable, Nullpreis oder gar keine Steuer: nicht', () => {
+  assert.equal(WK.shopifySteuerfreiNeben(STEUERFREI()), true);
+  assert.equal(WK.shopifySteuerfreiNeben(EINHEITLICH()), false);
+  assert.equal(WK.shopifySteuerfreiNeben({ ...STEUERFREI(), line_items: [STEUERFREI().line_items[0], { title: 'x', price: '31.00', quantity: 1, tax_lines: [] }] }), false, 'taxable fehlt: keine Aussage');
+  assert.equal(WK.shopifySteuerfreiNeben({ ...STEUERFREI(), line_items: [STEUERFREI().line_items[0], { title: 'x', price: '0.00', quantity: 1, taxable: false }] }), false, 'Nullpreis');
+  assert.equal(WK.shopifySteuerfreiNeben({ line_items: [{ title: 'x', price: '31.00', taxable: false }], tax_lines: [] }), false, 'ganz ohne Steuer (z. B. steuerbefreiter Kunde)');
+});
+test('S4 Schalter an: 19 % plus steuerfreie Position: gemischt, offen, kein Netto aus total_tax; Schalter aus: wie vorher (19, Netto aus Brutto und Satz 126,05)', async () => {
+  zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, '19'); schalterAn();
+  await shopify(STEUERFREI(), 's4a');
+  let b = ersterBeleg();
+  assert.deepEqual([w(b, 'mwst_satz'), b.kategorie], ['gemischt', undefined]);
+  assert.equal(w(b, 'betrag_netto'), 150, 'nicht 131 (= Brutto minus total_tax), das Netto fällt auf den Brutto-Betrag');
+  assert.ok(w(b, 'buchungstext').includes(WK.MISCHSATZ_HINWEIS));
+  zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, '19');
+  await shopify(STEUERFREI({ id: 88021 }), 's4b');
+  b = ersterBeleg();
+  assert.deepEqual([w(b, 'mwst_satz'), w(b, 'kategorie'), w(b, 'betrag_netto')], ['19', 'Einnahmen 19%', 126.05]);
 });
 
 test('Shopify Mischbestellung in Fremdwährung: wie bisher (Fremdwährungs-Weg, Satz offen), kein Mischsatz-Hinweis', async () => {
-  zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, '19');
+  zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, '19'); schalterAn();
   await shopify(MISCH({ currency: 'USD', presentment_currency: 'USD' }), 'f1');
   const b = ersterBeleg();
   assert.equal(w(b, 'mwst_satz'), 'keine');
@@ -112,16 +190,16 @@ test('Shopify Mischbestellung in Fremdwährung: wie bisher (Fremdwährungs-Weg, 
 });
 
 test('Zweiter Zustellweg (gleiche Bestellung, andere Webhook-ID): Duplikat, kein zweiter Beleg', async () => {
-  zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, '19');
+  zuruecksetzen(); config('shopify', { webhook_secret: S(SH) }, '19'); schalterAn();
   await shopify(MISCH(), 'd1');
   const r = await shopify(MISCH(), 'd2');
   assert.match(r.text, /dedup/);
   assert.equal(belege('shopify_webhook').length, 1);
 });
 
-function plattformAn() {
+function plattformAn(mitSchalter = true) {
   plattformCacheLeeren();
-  featureSetzen(['plattform'], 'an', 'aus');
+  featureSetzen(mitSchalter ? ['plattform', 'mischsatz'] : ['plattform'], 'an', 'aus');
   docs.set(`users/${USER}/agb_zustimmung/z1`, kodiereFelder({ version: '2026-11-15-1' }));
 }
 
@@ -162,32 +240,51 @@ test('Feature plattform an: einheitlicher Satz im Inland wie bisher (19, Einnahm
 // ── Mollie ───────────────────────────────────────────────────────────────────────────────────────────────────
 const mollieZahlung = (id, lines) => ({ id, status: 'paid', mode: 'live', amount: { value: '34.50', currency: 'EUR' }, description: 'Bestellung', paidAt: '2026-10-20T10:00:00+02:00', metadata: {}, _links: {}, ...(lines ? { lines } : {}) });
 const zeile = (rate, betrag, ust) => ({ type: 'physical', description: 'x', quantity: 1, unitPrice: { value: betrag, currency: 'EUR' }, totalAmount: { value: betrag, currency: 'EUR' }, vatRate: rate, vatAmount: { value: ust, currency: 'EUR' } });
-const mollieSenden = async (id, lines, setting = '19') => {
+const mollieSenden = async (id, lines, setting = '19', { schalter = true, plattform = false, waehrung = 'EUR' } = {}) => {
   zuruecksetzen(); config('mollie', { api_key: S('live_mollie_misch_test') }, setting);
-  api.mollie.set(id, mollieZahlung(id, lines));
+  if (plattform) plattformAn(schalter); else if (schalter) schalterAn();
+  const z = mollieZahlung(id, lines); z.countryCode = 'DE'; z.amount.currency = waehrung;
+  api.mollie.set(id, z);
   return post('mollie', new URLSearchParams({ id }).toString(), { 'Content-Type': 'application/x-www-form-urlencoded' });
 };
+const MOLLIE_MISCH = () => [zeile('7.00', '10.70', '0.70'), zeile('19.00', '23.80', '3.80')];
 
-test('Mollie Mischbestellung (7 % und 19 %), Einstellung 19: gemischt, keine Kategorie, Hinweis', async () => {
-  const r = await mollieSenden('tr_misch1', [zeile('7.00', '10.70', '0.70'), zeile('19.00', '23.80', '3.80')]);
-  assert.equal(r.status, 200, r.text);
+for (const plattform of [false, true]) {
+  test(`Mollie Mischbestellung (7 % und 19 %), Einstellung 19, Schalter an, Feature plattform ${plattform ? 'an' : 'aus'}: gemischt, keine Kategorie, Hinweis`, async () => {
+    const r = await mollieSenden('tr_misch1', MOLLIE_MISCH(), '19', { schalter: true, plattform });
+    assert.equal(r.status, 200, r.text);
+    const b = belege('mollie_webhook')[0];
+    assert.equal(w(b, 'mwst_satz'), 'gemischt');
+    assert.equal(b.kategorie, undefined);
+    assert.ok(!w(b, 'sachkonto'));
+    assert.ok(w(b, 'buchungstext').includes(WK.MISCHSATZ_HINWEIS));
+    assert.equal(!!b.plattform_daten, plattform);
+  });
+  test(`Mollie Mischbestellung, Schalter AUS, Feature plattform ${plattform ? 'an' : 'aus'}: wie vorher (Satz der Einstellung, Kategorie, kein Hinweis)`, async () => {
+    await mollieSenden('tr_misch1a', MOLLIE_MISCH(), '19', { schalter: false, plattform });
+    const b = belege('mollie_webhook')[0];
+    assert.deepEqual([w(b, 'mwst_satz'), w(b, 'kategorie')], ['19', 'Einnahmen 19%']);
+    assert.ok(!w(b, 'buchungstext').includes(WK.MISCHSATZ_HINWEIS));
+  });
+  test(`Mollie Rückfall (Schalter an, plattform ${plattform ? 'an' : 'aus'}): einheitlicher Satz in lines, ohne lines und Kleinunternehmer wie bisher`, async () => {
+    await mollieSenden('tr_misch2', [zeile('19.00', '23.80', '3.80'), zeile('19.00', '10.70', '1.71')], '19', { plattform });
+    let b = belege('mollie_webhook')[0];
+    assert.deepEqual([w(b, 'mwst_satz'), w(b, 'kategorie')], ['19', 'Einnahmen 19%']);
+    await mollieSenden('tr_misch3', null, '19', { plattform });
+    b = belege('mollie_webhook')[0];
+    assert.deepEqual([w(b, 'mwst_satz'), w(b, 'kategorie')], ['19', 'Einnahmen 19%']);
+    await mollieSenden('tr_misch4', MOLLIE_MISCH(), 'keine', { plattform });
+    b = belege('mollie_webhook')[0];
+    assert.deepEqual([w(b, 'mwst_satz'), w(b, 'kategorie')], ['keine', 'Einnahmen steuerfrei']);
+  });
+}
+
+test('Mollie Mischbestellung in Fremdwährung (USD), Schalter an: Fremdwährungsweg (Satz offen), kein Mischsatz-Hinweis', async () => {
+  await mollieSenden('tr_misch5', MOLLIE_MISCH(), '19', { waehrung: 'USD' });
   const b = belege('mollie_webhook')[0];
-  assert.equal(w(b, 'mwst_satz'), 'gemischt');
-  assert.equal(b.kategorie, undefined);
-  assert.ok(!w(b, 'sachkonto'));
-  assert.ok(w(b, 'buchungstext').includes(WK.MISCHSATZ_HINWEIS));
-});
-
-test('Mollie Rückfall: einheitlicher Satz in lines, ohne lines und Kleinunternehmer wie bisher', async () => {
-  await mollieSenden('tr_misch2', [zeile('19.00', '23.80', '3.80'), zeile('19.00', '10.70', '1.71')]);
-  let b = belege('mollie_webhook')[0];
-  assert.deepEqual([w(b, 'mwst_satz'), w(b, 'kategorie')], ['19', 'Einnahmen 19%']);
-  await mollieSenden('tr_misch3', null);
-  b = belege('mollie_webhook')[0];
-  assert.deepEqual([w(b, 'mwst_satz'), w(b, 'kategorie')], ['19', 'Einnahmen 19%']);
-  await mollieSenden('tr_misch4', [zeile('7.00', '10.70', '0.70'), zeile('19.00', '23.80', '3.80')], 'keine');
-  b = belege('mollie_webhook')[0];
-  assert.deepEqual([w(b, 'mwst_satz'), w(b, 'kategorie')], ['keine', 'Einnahmen steuerfrei']);
+  assert.equal(w(b, 'mwst_satz'), 'keine');
+  assert.ok(w(b, 'buchungstext').includes('Fremdwährung:'));
+  assert.ok(!w(b, 'buchungstext').includes(WK.MISCHSATZ_HINWEIS));
 });
 
 // ── Erstattung zu einem gemischten Original: nie ein Satz geraten ───────────────────────────────────────────────
@@ -236,4 +333,43 @@ test('Quelltext regel/plattform.js liest kein it.tax_rate mehr', () => {
 // ── Stripe: Zweig checkout.session wird vom Handler nie erreicht (nur dokumentiert, nicht gebaut) ─────────────────
 test('Stripe: plattformSteuerAusEvent liefert für ein PaymentIntent null (Zweig checkout.session nur dokumentiert)', () => {
   assert.equal(plattformSteuerAusEvent('stripe', { object: 'payment_intent', id: 'pi_1' }), null);
+});
+
+// ── S1: Sammelklärung löst 'gemischt' nie mit einem einzigen Satz auf ────────────────────────────────────────────────
+import { klaerungEinheit } from '../regel/klaerung.js';
+import { datevSatzJeQuelle } from '../regel/datev-lesen.js';
+import { FEATURE_MISCHSATZ, configBereinigen, featureAktiv, FEATURE_NAME_MUSTER } from '../regel/gemeinsam.js';
+const KPROFIL = { version: 2, gewinnermittlung: 'euer', bestaetigt_am: '2026-11-14T08:00:00.000Z',
+  status_verlauf: [{ gueltig_ab: '2024-01-01', status: 'regel', grund: 'beginn' }], versteuerung_verlauf: [{ gueltig_ab: '2024-01-01', art: 'soll' }],
+  voranmeldung_verlauf: [{ gueltig_ab: '2024-01-01', zeitraum: 'quartal', quelle: 'elster_bestaetigt' }] };
+const kdok = (satz) => ({ daten: { typ: 'rechnung_ausgehend', betrag: 34.5, mwst_satz: satz, bezahlt: true, bezahlt_am: '2026-10-26', datum: '2026-10-26', quelle: 'shopify_webhook', absender: 'k@example.com', name: 'Shopify: Bestellung #1' }, updateTime: 't' });
+test("S1: Beleg mit mwst_satz 'gemischt' (UNBEKANNT, freier_wert:gemischt) wird von der Sammelklärung NICHT aufgelöst (nicht_aufloesbar), ein Beleg mit offenem Satz 'keine' schon", () => {
+  for (const wahl of ['inland_19', 'inland_7']) {
+    const e = klaerungEinheit('u1', 'b1', kdok('gemischt'), { profil: KPROFIL, steuerwahl: wahl, zeit: '2026-11-30T10:00:00Z', stichtag: '2026-11-30' });
+    assert.equal(e.code, 'nicht_aufloesbar', wahl);
+    assert.equal(e.write, null);
+  }
+  const offen = klaerungEinheit('u1', 'b2', kdok('keine'), { profil: KPROFIL, steuerwahl: 'inland_19', zeit: '2026-11-30T10:00:00Z', stichtag: '2026-11-30' });
+  assert.notEqual(offen.code, 'nicht_aufloesbar', 'Gegenprobe: ein offener Einzelsatz bleibt klärbar');
+});
+
+// ── S2: Erstattungen einer Quelle mit 'gemischt'-Einnahmen bekommen keinen "zuletzt benutzten Satz" ─────────────────────
+test('S2 DATEV datevSatzJeQuelle: Quelle mit gemischter Einnahme hat keinen Satz; andere Quellen und Quellen ohne gemischt unverändert', () => {
+  const fv = (x) => (x && typeof x === 'object' && 'v' in x ? x.v : x);
+  const f = (quelle, satz, tag) => ({ fields: { typ: { v: 'rechnung_ausgehend' }, quelle: { v: quelle }, mwst_satz: { v: satz }, bezahlt_am: { v: tag } } });
+  const Q = ['shopify_webhook', 'mollie_webhook'];
+  assert.deepEqual(datevSatzJeQuelle([f('shopify_webhook', '19', '2026-10-01'), f('mollie_webhook', '7', '2026-10-02')], fv, Q), { shopify_webhook: '19', mollie_webhook: '7' }, 'ohne gemischt wie vorher');
+  const r = datevSatzJeQuelle([f('shopify_webhook', '19', '2026-10-01'), f('shopify_webhook', 'gemischt', '2026-10-05'), f('shopify_webhook', '19', '2026-10-09'), f('mollie_webhook', '7', '2026-10-02')], fv, Q);
+  assert.equal(r.shopify_webhook, undefined);
+  assert.equal(r.mollie_webhook, '7');
+});
+
+// ── Schalter: Name, Bereinigung, Standard aus ─────────────────────────────────────────────────────────────────────────
+test("Schalter mischsatz: gültiger Name, fehlt = aus, 'an' = an, kaputt = aus", () => {
+  assert.equal(FEATURE_MISCHSATZ, 'mischsatz');
+  assert.match(FEATURE_MISCHSATZ, FEATURE_NAME_MUSTER);
+  assert.equal(featureAktiv(configBereinigen({ kern_max: 'aus', features: {} }), FEATURE_MISCHSATZ), false);
+  assert.equal(featureAktiv(configBereinigen(null), FEATURE_MISCHSATZ), false);
+  assert.equal(featureAktiv(configBereinigen({ kern_max: 'aus', features: { mischsatz: 'an' } }), FEATURE_MISCHSATZ), true);
+  assert.equal(featureAktiv(configBereinigen({ kern_max: 'aus', features: { mischsatz: 'vielleicht' } }), FEATURE_MISCHSATZ), false);
 });

@@ -82,6 +82,12 @@ export function datevSatzJeQuelle(docs, fv, quellen) {
     .filter((f) => !String(fv(f.buchungstext) || '').includes('Steuersatz offen:'))
     .sort((a, b) => String(fv(a.bezahlt_am) || fv(a.datum) || '').localeCompare(String(fv(b.bezahlt_am) || fv(b.datum) || '')))
     .forEach((f) => { satzJeQuelle[fv(f.quelle)] = String(fv(f.mwst_satz) ?? ''); });
+  // Mischsatz A: Hat die Quelle Einnahmen mit mehreren Steuersätzen ('gemischt', Satz bewusst offen), ist ein "zuletzt benutzter Satz" für ihre Erstattungen geraten: kein Satz
+  // (die Erstattung gilt als ohne Satz). Belege 'gemischt' mit Webhook-Quelle entstehen nur mit dem Schalter mischsatz; sonst bleibt alles wie vorher.
+  const gemischt = new Set(docs.map((d) => d.fields || {})
+    .filter((f) => fv(f.typ) === 'rechnung_ausgehend' && fv(f.deleted) !== true && quellen.includes(fv(f.quelle)) && String(fv(f.mwst_satz) ?? '') === 'gemischt')
+    .map((f) => fv(f.quelle)));
+  for (const q of gemischt) delete satzJeQuelle[q];
   return satzJeQuelle;
 }
 
