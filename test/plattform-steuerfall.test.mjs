@@ -302,7 +302,8 @@ test('PayPal: Capture ohne Adresse -> Land aus der Order; payer.tax_info (BR) wi
   const order = { ...FX('paypal-order-fr'), payer: { ...FX('paypal-order-fr').payer, tax_info: { tax_id: '12345678901', tax_id_type: 'BR_CPF' } } };
   const r = plattformAuswerten('paypal', cap, { extra: { order } });
   assert.equal(r.kunde.land, 'FR'); assert.equal(r.kunde.ust_id, null); assert.equal(r.kunde.unternehmer, 'nein');
-  assert.deepEqual(r.daten.plattform_steuer.saetze, [2000]); assert.equal(r.daten.plattform_steuer.steuer_cent, 583);
+  // Mischsatz A: PayPal-Items tragen laut Orders-v2-Doku kein tax_rate, also kein Satz je Position; der Steuerbetrag (tax_total) bleibt
+  assert.deepEqual(r.daten.plattform_steuer.saetze, []); assert.equal(r.daten.plattform_steuer.steuer_cent, 583); assert.equal(r.daten.plattform_steuer.positionen, undefined);
 });
 
 test('Ablefy (eigener Name): payer.country; Wiederverkäufer-Modell ohne Kundendaten', () => {
@@ -419,7 +420,8 @@ test('Feature an: Auslandskunden nie mit deutschem Satz, DE wie heute, fehlendes
   assert.equal(fr.d.betrag, 120);
 
   const de = finde((d) => d.rechnungsnr === '#1003');
-  assert.equal(de.d.mwst_satz, '19'); assert.equal(de.d.kategorie, 'Einnahmen 19%');
+  // Mischsatz A: Bestellung mit 19 % und 7 %: der Satz der Einstellung wird nicht angewendet (früher '19'), Beleg bleibt offen
+  assert.equal(de.d.mwst_satz, 'gemischt'); assert.equal(de.d.kategorie, undefined);
   assert.equal(de.d.plattform_daten.plattform_steuer.positionen.length, 2);
   assert.ok(!de.d.buchungstext.includes('Kunde im Ausland'));
 
@@ -441,7 +443,7 @@ test('Feature an: Auslandskunden nie mit deutschem Satz, DE wie heute, fehlendes
   assert.equal(mfr.d.mwst_satz, 'keine'); assert.equal(mfr.d.plattform_daten.gegenpartei.land, 'FR');
 
   const pfr = finde((d) => d.quelle === 'paypal_webhook' && d.typ === 'rechnung_ausgehend');
-  assert.equal(pfr.d.mwst_satz, 'keine'); assert.equal(pfr.d.plattform_daten.gegenpartei.land, 'FR'); assert.deepEqual(pfr.d.plattform_daten.plattform_steuer.saetze, [2000]);
+  assert.equal(pfr.d.mwst_satz, 'keine'); assert.equal(pfr.d.plattform_daten.gegenpartei.land, 'FR'); assert.deepEqual(pfr.d.plattform_daten.plattform_steuer.saetze, []); // Mischsatz A: kein Satz je PayPal-Position (Doku: kein tax_rate)
   const perst = finde((d) => d.quelle === 'paypal_webhook' && d.typ === 'rechnung_eingehend');
   assert.deepEqual(perst.d.plattform_daten.bezug, { ref: 'paypal:CAP-PF-FR-1', beleg_id: pfr.id });
   assert.equal(perst.d.plattform_daten.gegenpartei.land, 'FR');

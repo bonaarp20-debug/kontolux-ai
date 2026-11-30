@@ -8,10 +8,11 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import * as WK from '../worker.js';
-import { plattformSteuerAusEvent } from '../regel/plattform.js';
-import { zuruecksetzen, config, post, belege, w, S, shopifySigniert, featureSetzen, docs, USER, api } from './integr-s1-helfer.mjs';
+import { plattformSteuerAusEvent, plattformCacheLeeren } from '../regel/plattform.js';
+import { zuruecksetzen as zuruecksetzenRoh, config, post, belege, w, S, shopifySigniert, featureSetzen, docs, USER, api } from './integr-s1-helfer.mjs';
 import { kodiereFelder } from '../regel/firestore.js';
 
+const zuruecksetzen = () => { zuruecksetzenRoh(); plattformCacheLeeren(); };
 const HIER = dirname(fileURLToPath(import.meta.url));
 const SH = 'shopify_geheimnis_misch';
 const shopify = (obj, id) => { const sh = shopifySigniert('orders/paid', obj, SH, id); return post('shopify', sh.body, sh.headers); };
@@ -119,6 +120,7 @@ test('Zweiter Zustellweg (gleiche Bestellung, andere Webhook-ID): Duplikat, kein
 });
 
 function plattformAn() {
+  plattformCacheLeeren();
   featureSetzen(['plattform'], 'an', 'aus');
   docs.set(`users/${USER}/agb_zustimmung/z1`, kodiereFelder({ version: '2026-11-15-1' }));
 }
