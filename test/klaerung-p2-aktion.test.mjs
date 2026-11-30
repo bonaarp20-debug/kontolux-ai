@@ -144,6 +144,8 @@ test('Satzliste nach Datum: 16 % und 5 % (2. Halbjahr 2020), vor 2007, 0 %, unbe
   const vorher = JSON.stringify(fs.lies(P('b1')));
   let r = await rufe('b1', ANG({ rechnungsdatum: '2020-10-26', positionen: [{ satz_bp: 1600, brutto_cent: 2380 }, { satz_bp: 500, brutto_cent: 1070 }] }));
   assert.equal(r.status, 409); assert.ok(['satzliste_datum', 'datum_ungueltig'].includes(grund(r)), grund(r));
+  r = await rufe('b1', ANG({ rechnungsdatum: '2020-10-26' }));
+  assert.equal(grund(r), 'satzliste_datum', 'auch 19/7 am Tag mit der Liste 16/5 wird nicht geraten');
   r = await rufe('b1', ANG({ positionen: [{ satz_bp: 1900, brutto_cent: 2380 }, { satz_bp: 0, brutto_cent: 1070 }] }));
   assert.equal(grund(r), 'null_prozent_nicht_unterstuetzt');
   r = await rufe('b1', ANG({ positionen: [{ satz_bp: 1600, brutto_cent: 2380 }, { satz_bp: 700, brutto_cent: 1070 }] }));
@@ -169,7 +171,7 @@ test('Festschreibung: Wirkmonat festgeschrieben (neu) oder alter Monatsabschluss
   assert.equal(r.status, 409);
   assert.equal(r.json.fehler[0].code, 'GESPERRT', JSON.stringify(r.json));
   assert.equal(JSON.stringify(a.fs.lies(P('b1'))), vorher);
-  const b = umgebung({ b1: BELEG_A() }, { altfest: ['10-2026'] });
+  const b = umgebung({ b1: BELEG_A() }, { altfest: ['Oktober-2026'] });
   const r2 = await b.rufe('b1', ANG());
   assert.equal(r2.json.fehler[0].code, 'GESPERRT', JSON.stringify(r2.json));
 });
@@ -185,7 +187,7 @@ test('Fremder Beleg (anderes Konto) und fehlender Beleg: 404, nichts geschrieben
 test('Beleg nicht klärbar: Ausgabe, Erstattung, gelöscht, Reseller-Quelle, Fremdwährung, bereits eindeutig (Satz 19) = abgelehnt', async () => {
   const { rufe } = umgebung({
     aus: BELEG_A({ typ: 'rechnung_eingehend' }), erst: BELEG_A({ erstattung: true }), weg: BELEG_A({ deleted: true }), reseller: BELEG_A({ quelle: 'digistore24_webhook' }),
-    fremd: BELEG_A({ buchungstext: 'Shopify-Bestellung #5 · Fremdwährung USD' }), eindeutig: BELEG_A({ mwst_satz: '19', betrag_netto: 29, datum: '2026-10-26' }),
+    fremd: BELEG_A({ buchungstext: 'Shopify-Bestellung #5 · Fremdwährung: USD, nicht in Euro umgerechnet' }), eindeutig: BELEG_A({ mwst_satz: '19', betrag_netto: 29, datum: '2026-10-26' }),
   });
   for (const id of ['aus', 'erst', 'weg', 'reseller', 'fremd']) { const r = await rufe(id, ANG()); assert.equal(r.status, 409, id); assert.ok(grund(r), id); }
   assert.equal(grund(await rufe('eindeutig', ANG())), 'nicht_offen');
@@ -250,7 +252,7 @@ test('Vorschau (modus vorschau): keine Schreibvorgänge, Steuer je Satz im Ergeb
 
 test('Versand-Vorschlag (K1): anteilig nach Warenwert, Cent-Rundung nach größtem Rest, Summe genau, deterministisch', () => {
   let v = versandVorschlag({ versand_brutto_cent: 500, ware: [{ satz_bp: 1900, brutto_cent: 2380 }, { satz_bp: 700, brutto_cent: 1070 }] });
-  assert.deepEqual(v.positionen.map((p) => [p.satz_bp, p.brutto_cent]), [[1900, 340], [700, 160]]);
+  assert.deepEqual(v.positionen.map((p) => [p.satz_bp, p.brutto_cent]), [[1900, 345], [700, 155]]);
   v = versandVorschlag({ versand_brutto_cent: 100, ware: [{ satz_bp: 1900, brutto_cent: 100 }, { satz_bp: 700, brutto_cent: 100 }, { satz_bp: 0, brutto_cent: 100 }] });
   assert.equal(v.positionen.reduce((a, p) => a + p.brutto_cent, 0), 100);
   assert.deepEqual(v.positionen.map((p) => p.brutto_cent), [34, 33, 33]); // Rest 1 Cent an den größten Satz (Gleichstand: höherer Satz zuerst)

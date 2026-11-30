@@ -235,6 +235,8 @@ export const FEATURE_ERSTATTUNG_ALTFALL = 'erstattung_altfall';
 // Steuersätzen (oder einem Satz, der von der Integrationseinstellung abweicht) bekommen wie bisher den Satz der Einstellung. An: der Beleg bleibt offen ('gemischt' bzw. Satz offen, mit Hinweis).
 // Ohne AGB-Bindung (es wird nichts gerechnet, nur nichts geraten), nur im Worker gelesen; die App liest den Namen nicht (sie reagiert auf die Daten 'gemischt'). Kein Eintrag in FEATURES_*.
 export const FEATURE_MISCHSATZ = 'mischsatz';
+// Klärungsweg P2: Schalter 'klaerungsdialog' (Worker-Aktion beleg_klaeren). Fehlt oder nicht lesbar = aus (featureAktiv, nicht in FEATURE_STANDARD), ohne AGB-Bindung (nur der Nutzer entscheidet), nur im Worker gelesen.
+export const FEATURE_KLAERUNGSDIALOG = 'klaerungsdialog';
 export const FEATURES_INTEGRATIONEN_2B = Object.freeze([FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG_SPERRE]);
 export const FEATURES_AGB_ERSTATTUNG = Object.freeze([FEATURE_ERSTATTUNG_KORREKTUR]);
 // Integrationen Stufe 2b-II (Fremdwährung im Kern, Kursdifferenz, Erstattungen in Fremdwährung). Beide Namen: fehlt oder nicht lesbar = aus; in der App (Lader) gilt ein

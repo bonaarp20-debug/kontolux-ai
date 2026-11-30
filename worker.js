@@ -14,6 +14,7 @@ import { regelSteuerprofil } from './regel/steuerprofil.js';
 import { regelFestschreibung } from './regel/festschreibung.js';
 import { regelMigration } from './regel/migration.js';
 import { regelKlaerungBeleg } from './regel/klaerung-beleg.js'; // KX-VD
+import { regelBelegKlaeren } from './regel/beleg-klaeren.js'; // Klärungsweg P2 (Schalter klaerungsdialog)
 import { regelErstattungZuordnen } from './regel/erstattung-zuordnen.js'; // Stufe 2b-I S5 (Worker-Teil)
 import { regelZaehler, ZAEHLER_PFADE } from './regel/zaehler.js'; // KX-RB (BP-19)
 import { regelAdminFeatures } from './regel/admin-features.js';
@@ -828,6 +829,8 @@ export default {
       if (url.pathname === '/festschreibung' || url.pathname === '/entsperren') return handleFestschreiben(url.pathname, body, env, cors);
       // KX-VD: Sammelklärung mit Doppelschreibung der Legacy-Felder (regel/klaerung-beleg.js); Token, E-Mail und Ratenlimit wie /migration
       if (url.pathname === '/migration' && body?.aktion === 'klaerung_beleg') return regelKlaerungBeleg(body, env, cors, regelAbhaengigkeiten(env));
+      // Klärungsweg P2: Klärungsdialog speichern (regel/beleg-klaeren.js, Schalter klaerungsdialog, Standard aus = 503); Token, E-Mail und Ratenlimit wie /migration
+      if (url.pathname === '/migration' && body?.aktion === 'beleg_klaeren') return regelBelegKlaeren(body, env, cors, regelAbhaengigkeiten(env));
       // Stufe 2b-I S5 (Worker-Teil): Nutzer ordnet eine Plattform-Erstattung ohne Bezug einem Verkauf zu (regel/erstattung-zuordnen.js, Schalter erstattung_korrektur)
       if (url.pathname === '/migration' && body?.aktion === 'erstattung_zuordnen') return regelErstattungZuordnen(body, env, cors, regelAbhaengigkeiten(env));
       if (url.pathname === '/migration') return handleMigrationAusfuehren(body, env, cors);
