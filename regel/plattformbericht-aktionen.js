@@ -165,7 +165,8 @@ export async function aktionZurueckziehen(c, w) {
     const kategorie = typeof steuer.kategorie === 'string' ? steuer.kategorie : null;
     const legacy = { typ: lf.typ, betrag: lf.betrag, betrag_netto: lf.betrag_netto, mwst_satz: lf.mwst_satz, datum: lf.datum, bezahlt: lf.bezahlt, bezahlt_am: lf.bezahlt_am, ...(kategorie ? { kategorie } : {}), ...(lf.ust_unklar === true ? { ust_unklar: true } : {}), quelle, createdAt: zeit };
     steuer.migration = { flags: [], hinweise: [], legacy_hash: legacyHash(legacy) };
-    const bericht = { import_id: a.import_id, storno_von: o.id, paket_ids: [], zeilen_anzahl: o.daten.bericht.zeilen_anzahl, sha256: o.daten.bericht.sha256 };
+    // Version 6: der Storno-Gegenbeleg erbt die Kennzeichnung des Originals (ungeprüftes Profil: pruefstufe, zu_pruefen)
+    const bericht = { import_id: a.import_id, storno_von: o.id, paket_ids: [], zeilen_anzahl: o.daten.bericht.zeilen_anzahl, sha256: o.daten.bericht.sha256, ...(o.daten.bericht.pruefstufe === 'ungeprueft' ? { pruefstufe: 'ungeprueft', zu_pruefen: true } : {}) };
     const sig = await belegSignieren(env, uid, sid, bericht);
     if (!sig) return fehl(c, 503, 'SCHLUESSEL_FEHLT');
     const dok = {

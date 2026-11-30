@@ -1,5 +1,5 @@
 vertrag_version: 6
-sha256_inhalt: b807c87476729e1d7802039295120f1a90eda0dcc27fb2760e267da7755044cd
+sha256_inhalt: c421a5bddb149f52a51d4fcb3922459d296bcfe8dab2c8071faf6ad12a3a91b6
 stand: 2026-11-30
 
 # Datenvertrag Bericht-Import (Stufe 3), Version 6
@@ -408,6 +408,8 @@ Quelle: Bericht Paket 5 (`W:docs/stufe3-profile-5-bericht.md`, Stand 30.11.2026)
       "profil_version": 1,
       "pruefstufe": "ungeprueft",
       "kopf_quelle": "offiziell",
+      "wiederverkaeufer": false,
+      "nur_vorschau": false,
       "positivliste": {
         "nur_variante": "en",
         "spalten": {
@@ -431,7 +433,9 @@ Quelle: Bericht Paket 5 (`W:docs/stufe3-profile-5-bericht.md`, Stand 30.11.2026)
       "anzeige": "Mollie",
       "profil_version": 1,
       "pruefstufe": "ungeprueft",
-      "kopf_quelle": "offiziell",
+      "kopf_quelle": "teils_offiziell",
+      "wiederverkaeufer": false,
+      "nur_vorschau": false,
       "positivliste": {
         "nur_variante": "en",
         "spalten": {
@@ -446,6 +450,8 @@ Quelle: Bericht Paket 5 (`W:docs/stufe3-profile-5-bericht.md`, Stand 30.11.2026)
       "profil_version": 1,
       "pruefstufe": "ungeprueft",
       "kopf_quelle": "dritt",
+      "wiederverkaeufer": false,
+      "nur_vorschau": true,
       "positivliste": {
         "nur_variante": "en",
         "spalten": {
@@ -467,6 +473,8 @@ Quelle: Bericht Paket 5 (`W:docs/stufe3-profile-5-bericht.md`, Stand 30.11.2026)
       "profil_version": 1,
       "pruefstufe": "ungeprueft",
       "kopf_quelle": "vermutet",
+      "wiederverkaeufer": true,
+      "nur_vorschau": true,
       "positivliste": {
         "nur_variante": "en",
         "spalten": {},
@@ -479,6 +487,8 @@ Quelle: Bericht Paket 5 (`W:docs/stufe3-profile-5-bericht.md`, Stand 30.11.2026)
       "profil_version": 1,
       "pruefstufe": "ungeprueft",
       "kopf_quelle": "teils_offiziell",
+      "wiederverkaeufer": true,
+      "nur_vorschau": true,
       "positivliste": {
         "nur_variante": "en",
         "spalten": {
@@ -491,11 +501,17 @@ Quelle: Bericht Paket 5 (`W:docs/stufe3-profile-5-bericht.md`, Stand 30.11.2026)
 }
 ```
 
-`anzeige` ist der Anzeigename der Plattform in Belegen und Buchungstexten (nie Käuferdaten). `profil_version` ist 1 und, wie in 4.8 Nr. 4, bis zum ersten Deploy nicht eingefroren. `kopf_quelle` stammt aus dem Bericht Paket 5: Shopify und Mollie `offiziell` (Spaltennamen aus einer Doku-Tabelle; bei Mollie sagt die Doku selbst, die Tabelle könne vom Export abweichen), SumUp `dritt` (Köpfe nur aus der Zusammenfassung einer Suchmaschine zu Drittseiten), Digistore24 `vermutet` (allgemeine Namen, das Profil ist ein Rahmen), CopeCart `teils_offiziell` (Köpfe der Tabellenansicht, nicht der CSV; Währungsspalte vermutet). `pruefen_wenn_ungleich_null` hat dieselbe Bedeutung wie in 4.2 (`ZUSATZBETRAG`, Abschnitt 3); Shopify `vat` und `gst` sowie SumUp `tip amount` und `vat amount` sind Steuer- und Trinkgeldspalten.
+`wiederverkaeufer` (Plattform kauft und verkauft weiter, Beleg ist die Gutschrift) und `nur_vorschau` (Fixrunde, Entscheidung O29: der Worker bucht nie) gelten bei Wiederverkäufern und bei `kopf_quelle` `dritt` oder `vermutet`; ein Test hält `nur_vorschau` gleich dieser Regel. `anzeige` ist der Anzeigename der Plattform in Belegen und Buchungstexten (nie Käuferdaten). `profil_version` ist 1 und, wie in 4.8 Nr. 4, bis zum ersten Deploy nicht eingefroren. `kopf_quelle` stammt aus dem Bericht Paket 5: Shopify `offiziell` (Spaltennamen aus einer Doku-Tabelle), Mollie `teils_offiziell` (Beispieltabelle mit Platzhaltern wie `yyyy-mm-dd hh-mm-ss` und `tr_xxxxxxxxx`, kein echter Export; Köpfe in den Niederlanden niederländisch; Fixrunde: Gebührenzeile der Doku hat die ID `re_…` und Amount -2.88 bei Settlement amount -2.09), SumUp `dritt` (Köpfe nur aus der Zusammenfassung einer Suchmaschine zu Drittseiten), Digistore24 `vermutet` (allgemeine Namen, das Profil ist ein Rahmen), CopeCart `teils_offiziell` (Köpfe der Tabellenansicht, nicht der CSV; Währungsspalte vermutet). `pruefen_wenn_ungleich_null` hat dieselbe Bedeutung wie in 4.2 (`ZUSATZBETRAG`, Abschnitt 3); Shopify `vat` und `gst` sowie SumUp `tip amount` und `vat amount` sind Steuer- und Trinkgeldspalten.
 
 **Freigabe (Schalter).** Die Formprüfung kennt `shopify`, `mollie`, `sumup`, `digistore24` und `copecart` (Plattform und Profil) **nur**, wenn der Worker-Schalter `bericht_import_ungeprueft` für das Konto an ist (zusätzlich zu `bericht_import`; Standard und fehlender Name = aus; hängt am Kern, `features_konten` wirkt wie bei den anderen Schaltern). Ist er aus, gilt die Form von Version 5 unverändert: `FORM` mit `feld: 'plattform'` (auch für `einstellungen`), nichts gelesen, nichts geschrieben. Die Positivliste der Zusatzspalten der fünf Profile (Datenblock) wird ebenfalls nur mit der Freigabe angewandt; ohne sie ist jeder Schlüssel in `zusatz` ein `SCHLUESSEL_UNBEKANNT`.
 
 **Prüfstufe und Kopfherkunft in der Anfrage.** `vorschau` und `buchen` tragen `pruefstufe` und `kopf_quelle` (Abschnitt 1). Der Worker hält die Werte in seiner Tabelle (Datenblock) und vergleicht: Abweichung, fehlendes Feld und eine `profil_version` ungleich der Tabelle sind `FORM` (`feld` nennt das Feld). Der Client darf die Prüfstufe also nie herabsetzen. Stripe und PayPal: kein Pflichtfeld (Version 5 bleibt gültig); `pruefstufe: 'ungeprueft'` und jede `kopf_quelle` sind dort `FORM`. **Bekannte Unschärfe:** Die App kennzeichnet die Profile Stripe und PayPal weiter als `ungeprueft: true` (B7: keine echte Datei, Freigabe erst nach dem Browser-Gate B20), ohne `pruefstufe`; der Worker behandelt sie wie bisher als `geprueft` im Sinn dieses Vertrags (die Schalter `bericht_import` und `bericht_import_paypal` sind ihre Freigabe). Ob sie in Version 7 zur Stufe `ungeprueft` wechseln, ist offen (Frage O28).
+
+**Nur Vorschau (Fixrunde, Entscheidung O29).** `buchen` ist für Profile mit `nur_vorschau: true` (SumUp, Digistore24, CopeCart) 403 `NUR_VORSCHAU` (`plattform`, deutsche `meldung`), nichts gelesen außer dem Statusdokument, nichts geschrieben; geprüft **nach** dem Opt-in. `vorschau` bleibt möglich. Regeln mit Ziel `verkauf` oder `erstattung` sind für Wiederverkäufer (Digistore24, CopeCart) in `einstellungen` `FORM` (`feld: 'regeln_setzen'`): Einnahme- und Korrekturbelege entstehen dort nie.
+
+**Doppelerfassung (Fixrunde M1).** Die Deckung (Abschnitt 9.1) gleicht Zeilen der fünf Profile zuerst über `plattform_ref` ab (Mollie: `bezug_ref` ist die Zahlungs-ID `tr_…`, gleich dem Webhook-Ref `mollie:<payment.id>`; nur bei Zahlungszeilen). Findet Weg 1 keinen Beleg, gilt für diese Profile zusätzlich: Gibt es am Tag einen Beleg derselben Plattform mit `plattform_ref` (nicht aus `plattformbericht_*`) oder ist der Webhook der Plattform verbunden (`webhook_secrets/{plattform}.enabled`), ist die Zeile `moeglicherweise_gedeckt` (Prüfen), nie `nicht_gedeckt`: kein zweiter Einnahmebeleg. Das macht bei verbundenem Webhook alle Zeilen der fünf Profile zu "Prüfen" (bewusst, vorsichtig). Stripe und PayPal: unverändert.
+
+**Korrektur ohne Schalter (Fixrunde S3).** `nachtrag` und `zurueckziehen` für einen Import, zu dem ein Protokoll derselben Plattform existiert, hängen weder an `bericht_import_ungeprueft` noch am Opt-in (ein Notaus darf die Korrektur nicht sperren); `bericht_import` und die übrigen Prüfungen gelten weiter. Ohne Protokoll gilt alles wie oben. Storno-Gegenbelege erben `pruefstufe` und `zu_pruefen` des Originals.
 
 **Opt-in des Nutzers (Einwilligungsmuster wie `ku_13b_hinweis_bestaetigt`, Abschnitt 6.3).** Der Nutzer bestätigt vor dem ersten Import mit einem ungeprüften Profil den Hinweis (Text und Pflichtinhalt: Datei `A:docs/stufe3-profil-v6-ui-anforderungen.md`): `einstellungen` mit `plattform`, `ungeprueft_hinweis_bestaetigt: true` und `ungeprueft_hinweis_version` aus der festen Liste (`ungeprueft_hinweis_fassungen`). Der Worker speichert Zeitpunkt (eigene Uhr) und Fassung je Plattform (6.1) und schreibt einen Audit-Eintrag (Plattform, Feldname). **Jede** Aktion außer `einstellungen` für eine der fünf Plattformen (`vorschau`, `buchen`, `nachtrag`, `auszahlung_bank`, `monat_vollstaendig`, `zurueckziehen`) prüft die gespeicherte Bestätigung **nach** der Formprüfung und **vor** jeder weiteren Arbeit; fehlt sie oder ist die Fassung nicht in der Liste: 403 `UNGEPRUEFT_NICHT_BESTAETIGT` mit `plattform` und der deutschen `meldung`, nichts gelesen außer dem Statusdokument, nichts geschrieben. Es gibt keinen Widerruf in dieser Version (Fassung steigt, wenn der Text sich ändert; ältere Fassungen bleiben in der Liste gültig, solange sie dort stehen).
 
@@ -629,6 +645,7 @@ Positivliste der Felder (alle optional außer `aktion`, `anfrage_id`; mindestens
 | `AKTION_UNBEKANNT` | 400 | `aktion` fehlt oder unbekannt | [W-API 6, `W:regel/kasse.js:158`] |
 | `BODY_ZU_GROSS`, `BODY_UNGUELTIG`, `ANFRAGE_ID_UNGUELTIG` | 400 | Grundprüfung | [`W:regel/gemeinsam.js:32-40`] |
 | `NICHT_ANGEMELDET` | 401 | kein gültiges Token | [`W:regel/gemeinsam.js:34`] |
+| `NUR_VORSCHAU` | 403 | **Version 6, Fixrunde.** `buchen` für ein Profil mit `nur_vorschau` (4.9). Zusatzfelder `plattform`, `meldung` | [Fixrunde O29] |
 | `UNGEPRUEFT_NICHT_BESTAETIGT` | 403 | **Version 6.** Aktion (außer `einstellungen`) für eine der fünf Plattformen aus 4.9, aber die Bestätigung nach 4.9 fehlt oder gilt nicht (kein Zeitpunkt, Fassung nicht in der Liste, andere Plattform). Zusatzfelder `plattform` und `meldung` (deutsch). Nichts gelesen, nichts geschrieben | [Paket 5b] |
 | `PAYPAL_NUR_LESEN` | 403 | `vorschau` oder `buchen` für PayPal, aber `bericht_import_paypal` für dieses Konto aus (die App zeigt dann nur die Browser-Vorschau) | [Z B1, B9, Ä10, AS M3] |
 | `ARCHIV_FEHLT` | 409 | Wahl `kontolux` ohne `archiv_sha256` und `archiv_pfad`, gar keine Wahl, `original.modus` weicht vom gespeicherten `original_archiv` ab, oder das Archivobjekt fehlt bzw. hat andere Größe (Zusatzfeld `grund`: `modus_abweichend`, `nicht_gefunden`, `groesse_abweichend`) | [Z B1, B9, AS L3, L4] |
@@ -1221,7 +1238,7 @@ Dieser Abschnitt führt **43** Abweichungen (Nr. 1 bis 43), durchgehend nummerie
 
 ## 13. Fragen (Stand Version 5)
 
-Stand nach B5, B6, der Opus-Prüfung Q18/Q28, dem Gutachten AX, der Gegenlesung AW und AY. **Offene Fragen: `O1` bis `O17` wie in Version 3, neu in Version 4 `O18` bis `O25`, neu in Version 5 `O26` und `O27`, neu in Version 6 `O28` und `O29`** (Spalte "früher" nennt die alte Nummer; Verweise im Vertrag verwenden die neuen Nummern). Beantwortete Fragen stehen darunter mit ihrer alten Nummer `Q…`, weil Berichte und Abschnitte sich darauf beziehen. Status: **offen, kein Blocker** (vorsichtige Variante gilt bis zur Antwort). **In Version 3 gibt es keinen Blocker mehr** (Q18 ist beantwortet). Bei Unklarheit gilt die vorsichtige Variante (Z Gemeinsame Regeln Nr. 9).
+Stand nach B5, B6, der Opus-Prüfung Q18/Q28, dem Gutachten AX, der Gegenlesung AW und AY. **Offene Fragen: `O1` bis `O17` wie in Version 3, neu in Version 4 `O18` bis `O25`, neu in Version 5 `O26` und `O27`, neu in Version 6 `O28` und `O29` (beide in der Fixrunde entschieden)** (Spalte "früher" nennt die alte Nummer; Verweise im Vertrag verwenden die neuen Nummern). Beantwortete Fragen stehen darunter mit ihrer alten Nummer `Q…`, weil Berichte und Abschnitte sich darauf beziehen. Status: **offen, kein Blocker** (vorsichtige Variante gilt bis zur Antwort). **In Version 3 gibt es keinen Blocker mehr** (Q18 ist beantwortet). Bei Unklarheit gilt die vorsichtige Variante (Z Gemeinsame Regeln Nr. 9).
 
 ### 13.1 Offene Fragen
 
@@ -1254,8 +1271,8 @@ Stand nach B5, B6, der Opus-Prüfung Q18/Q28, dem Gutachten AX, der Gegenlesung 
 | O25 | neu (AY B-M1, AN M-2) | Endgültige Liste der Fassungskennungen der Einwilligung zur Erinnerungsmail und ihr Wortlaut | offen, kein Blocker (Anwalt, B12/B14) | Liste aus 6.1a (`bericht-erinnerung-popup-v1`, `bericht-erinnerung-schalter-v1`); B9 und B13 akzeptieren nur diese |
 | O26 | neu (BE-M3) | Vom Verkäufer oder Partner belegbare Kennungen (PayPal `Item ID`, `Payment Tracking ID`, `Original Invoice ID`, Stripe `order_id`) für die Prüferexport-Zuordnung gebraucht? Wenn ja: Aufnahme mit echter Datei und AVV-Text | offen, Entscheidung Jona (vor B7 und B18) | Nicht gelesen (Abschnitt 4.8) |
 | O27 | neu (BE-M4) | Köpfe der deutschen PayPal-Prüfspalten (Umsatzsteuer, Trinkgeld, Kampagnen-, Raten-, Kreditgebühr) laut echter Datei | offen, kein Blocker (B7/B20) | Vorläufige weite Liste (Abschnitt 4.2), Variante gesperrt (Abschnitt 4.8) |
-| O28 | neu (Paket 5b) | Stripe und PayPal tragen in der App die Marke `ungeprueft: true` (B7), im Worker gelten sie als `geprueft`: Soll das Opt-in aus 4.9 auch für sie gelten, bis das Browser-Gate B20 mit echter Datei bestanden ist? | offen, Entscheidung Jona vor dem ersten Deploy |
-| O29 | neu (Paket 5b) | Ungeprüftes Profil mit `kopf_quelle` `dritt` oder `vermutet` (SumUp, Digistore24): Buchen mit Opt-in erlauben, oder nur Vorschau, bis eine echte Datei die Köpfe belegt? | offen, Entscheidung Jona vor dem Einschalten von `bericht_import_ungeprueft` |
+| O28 | neu (Paket 5b) | Stripe und PayPal tragen in der App die Marke `ungeprueft: true` (B7), im Worker gelten sie als `geprueft`: Soll das Opt-in aus 4.9 auch für sie gelten, bis das Browser-Gate B20 mit echter Datei bestanden ist? | **entschieden (Fixrunde):** kein Opt-in für Stripe/PayPal; Browser-Gate B20 ist feste Bedingung für `bericht_import`/`bericht_import_paypal`, danach App-Marke entfernen |
+| O29 | neu (Paket 5b) | Ungeprüftes Profil mit `kopf_quelle` `dritt` oder `vermutet` (SumUp, Digistore24): Buchen mit Opt-in erlauben, oder nur Vorschau, bis eine echte Datei die Köpfe belegt? | **entschieden (Fixrunde):** nur Vorschau, der Worker erzwingt es (`NUR_VORSCHAU`) |
 
 ### 13.2 Beantwortete Fragen (alte Nummern)
 
@@ -1506,13 +1523,17 @@ Quellen: **P5** = `W:docs/stufe3-profile-5-bericht.md` (Paket 5, Abschnitte 4, 5
 | P5 Abschnitt 5 (Plattformen und Profil-IDs der fünf) | **umgesetzt:** `plattform` und `profil_id` der fünf Profile; Muster der Plattformkennung `^[a-z][a-z0-9]{2,19}$` (wegen `digistore24`); nur mit der Freigabe | 1, 4.9 |
 | P5 Abschnitt 4 Nr. 2 (Worker kennt die Prüfstufe nicht) | **umgesetzt:** `pruefstufe` und `kopf_quelle` in der Anfrage, Tabelle im Worker, Abweichung ist `FORM`; Stripe und PayPal ohne Pflicht | 1, 4.9, 7.2 |
 | P5 Abschnitt 5 (Positivlisten der fünf als Vorschlag) | **umgesetzt:** Datenblock 4.9 als Vertragsbestandteil; die Positivliste 4.2 (`zusatz_version: 1`) bleibt unverändert, `zusatz_version` bleibt 1 | 4.9 |
-| P5 Abschnitt 4 Nr. 4 (Entscheidung zur Stufe: nur Vorschau oder Buchen mit Warnung) | **entschieden im Rahmen des Auftrags Paket 5b:** Buchen ist mit ausdrücklichem Opt-in erlaubt; jede Buchung ist als zu prüfen gekennzeichnet; ohne Opt-in `UNGEPRUEFT_NICHT_BESTAETIGT`. **Offen für Jona:** ob "nur Vorschau" für `kopf_quelle` `vermutet` oder `dritt` zusätzlich nötig ist (Frage O29) | 4.9, 7.1 |
+| P5 Abschnitt 4 Nr. 4 (Entscheidung zur Stufe: nur Vorschau oder Buchen mit Warnung) | **entschieden im Rahmen des Auftrags Paket 5b:** Buchen ist mit ausdrücklichem Opt-in erlaubt; jede Buchung ist als zu prüfen gekennzeichnet; ohne Opt-in `UNGEPRUEFT_NICHT_BESTAETIGT`. **Fixrunde (O29 entschieden):** Für `kopf_quelle` `dritt` oder `vermutet` und für Wiederverkäufer erzwingt der Worker nur Vorschau (`NUR_VORSCHAU`) | 4.9, 7.1 |
 | Auftrag 5b (eigener Schalter, Standard aus) | **umgesetzt:** `bericht_import_ungeprueft`; fehlt er, bleiben die fünf bei `FORM`/`plattform` (Sperrverhalten von Paket 5 unverändert) | 4.9, 7.1 |
 | P5 Abschnitt 9 Nr. 6 (Steuerspalten ohne Eintrag im Plan) | **umgesetzt:** `ZUSATZ_PRUEFEN_WENN_UNGLEICH_NULL` für alle fünf aus den Daten; Gleichheitstest | 4.9, 3 |
 | P5 Abschnitt 5 (Sitzländer nicht recherchiert) | **bewusst nicht erfunden:** kein Eintrag in `ANBIETER_LAND`; `RC_13B_EU` ergibt `ANBIETER_LAND_FEHLT` (keine Buchung). Sitzländer erst mit Beleg | 4.9, 7.1, 8 |
 | Neu | `einstellungen`: `ungeprueft_hinweis_bestaetigt`, `ungeprueft_hinweis_version`; Status: `ungeprueft_hinweis_bestaetigt_am`, `ungeprueft_hinweis_version` | 6.1, 6.3 |
 | Neu | Fehlercode `UNGEPRUEFT_NICHT_BESTAETIGT` (403), Gebührengrund `ANBIETER_LAND_FEHLT`, Hinweis `PROFIL_UNGEPRUEFT`; `bericht.pruefstufe`, `bericht.zu_pruefen`; Protokoll `pruefstufe`, `kopf_quelle`, `ungeprueft_hinweis_version`, `vertrag_version` 6 (nur bei den fünf) | 7.1, 8, 10.1 |
-| Neu (Frage O28) | Stripe und PayPal: App-Marke `ungeprueft: true` ohne `pruefstufe`, Worker behandelt sie als `geprueft` (Freigabe über ihre Schalter). Vereinheitlichung (Opt-in auch für sie?) ist eine Entscheidung vor dem ersten Deploy, **nicht** Teil von Version 6 | 4.9 |
+| Fixrunde (O28 entschieden) | Stripe und PayPal: **kein Opt-in**. Bedingung: Das Browser-Gate B20 mit echter Datei ist feste Voraussetzung für `bericht_import` und `bericht_import_paypal`; danach wird die App-Marke `ungeprueft` für beide entfernt (nicht in Version 6 geändert) | 4.9 |
+| Fixrunde M1 | Doppelerfassung: Mollie `bezug_ref` = `tr_…`; Rückfall `moeglicherweise_gedeckt` bei Webhook-Beleg am Tag oder verbundenem Webhook für alle fünf | 4.9, 9.1 |
+| Fixrunde M2, O29 | Wiederverkäufer: keine Regeln verkauf/erstattung; `nur_vorschau`: `NUR_VORSCHAU` für SumUp, Digistore24, CopeCart | 4.9, 7.1 |
+| Fixrunde M3, S1, S2 | App: Ausschlussspalten für Digistore24; identische Zeilen mit selbst gebildeter ref sind `ZEILE_MEHRDEUTIG`; Mollie nach der Doku (Gebührenzeile mit ID `re_…`, Summenprobe; Zeile ohne ID nicht als Gebühr; `teils_offiziell`) | 4.9 |
+| Fixrunde S3 | `nachtrag`/`zurueckziehen` mit vorhandenem Protokoll ohne Schalter und Opt-in; Storno erbt die Kennzeichnung | 4.9 |
 | Nicht geändert | `negativliste_version: 5`, `zusatz_version: 1`, Abschnitte 2 (Felder der Zeile), 2a, 5, 9, 10.2 bis 10.4, 11; keine Kernänderung | – |
 | Form | `vertrag_version: 6`; Prüfsumme neu; beide Repos tragen dieselbe Datei | 0 |
 

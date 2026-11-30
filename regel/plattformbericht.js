@@ -41,6 +41,7 @@ export const FEATURE_IMPORT_PAYPAL = 'bericht_import_paypal';
 // Version 6 (Vertrag 4.9, 7.1): Schalter für die fünf ungeprüften Berichtsprofile (Shopify, Mollie, SumUp, Digistore24, CopeCart). Fehlender Name = aus: dann gilt die Form von Version 5 (FORM, feld plattform).
 export const FEATURE_IMPORT_UNGEPRUEFT = 'bericht_import_ungeprueft';
 export const UNGEPRUEFT_MELDUNG = 'Dieses Berichtsformat ist ungeprüft: Es folgt der Anbieter-Dokumentation, eine echte Datei liegt noch nicht vor. Bitte bestätigen Sie zuerst in den Einstellungen, dass Sie Vorschau und Zuordnung besonders genau prüfen und dass jede Buchung aus diesem Import als „zu prüfen“ gekennzeichnet bleibt. Es wurde nichts gelesen und nichts geändert.';
+export const NUR_VORSCHAU_MELDUNG = 'Für dieses Berichtsformat ist vorerst nur die Vorschau möglich: Die Spaltennamen sind nicht belegt oder die Plattform ist Wiederverkäufer (Beleg ist die Gutschrift). Gebucht wird erst, wenn eine echte Datei geprüft ist. Es wurde nichts gebucht.';
 export const UNGEPRUEFT_HINWEIS = 'Dieser Import stammt aus einem ungeprüften Berichtsprofil. Alle daraus entstehenden Buchungen sind als „zu prüfen“ gekennzeichnet.';
 // B3 (Goldentest Kleinunternehmer mit § 13b, Commit 668ada4: 25 Tests, 16 Mutanten) ist grün: Konstante des Builds (Vertrag 7.3, Q18). Wird sie false, bleibt KU_13B_GOLDENTEST_OFFEN (grund goldentest_rot).
 export const KU_GOLDENTEST_B3_GRUEN = true;
@@ -72,12 +73,19 @@ export async function regelPlattformbericht(body, env, cors = {}, deps = {}) {
       const fassungen = await agbFassungenLaden(uid, { fs, streng: true });
       if (!mindest || !fassungen.some((v) => (agbFassungVergleich(v, mindest) ?? -1) >= 0)) return fehlerMit(403, 'AGB_FASSUNG', cors); // fail-closed: leerer Wert schaltet nichts frei
     }
-    const f = anfrageFormPruefen(body, { ungeprueft: featureAktiv(config, FEATURE_IMPORT_UNGEPRUEFT) });
+    // Version 6, S3: nachtrag und zurueckziehen für einen Import, zu dem es ein Protokoll DIESER Plattform gibt, hängen weder am Schalter bericht_import_ungeprueft noch am Opt-in:
+    // ein Notaus darf die Korrektur eines schon gebuchten Imports nicht sperren. Ohne Protokoll bleibt alles wie in 4.9.
+    let korrekturFrei = false;
+    if ((body.aktion === 'nachtrag' || body.aktion === 'zurueckziehen') && typeof body.plattform === 'string' && Object.hasOwn(PROFILE_V6, body.plattform) && typeof body.import_id === 'string' && /^[0-9a-f]{32}$/.test(body.import_id)) {
+      const pd = await fs.get(PF.protokoll(uid, body.import_id));
+      korrekturFrei = Boolean(pd && istObjekt(pd.daten) && pd.daten.plattform === body.plattform);
+    }
+    const f = anfrageFormPruefen(body, { ungeprueft: korrekturFrei || featureAktiv(config, FEATURE_IMPORT_UNGEPRUEFT) });
     if (!f.ok) return formFehlerAntwort(f.fehler, cors);
     // Version 6: ein ungeprüftes Profil braucht die gespeicherte Bestätigung des Nutzers (einstellungen, ungeprueft_hinweis_bestaetigt) für JEDE Aktion außer einstellungen. Vor jeder weiteren Arbeit, nichts geschrieben.
     const profilV6 = f.aktion !== 'einstellungen' && typeof f.anfrage.plattform === 'string' && Object.hasOwn(PROFILE_V6, f.anfrage.plattform) ? PROFILE_V6[f.anfrage.plattform] : null;
     let ungeprueftHinweisVersion = null;
-    if (profilV6) {
+    if (profilV6 && !korrekturFrei) {
       const sd = await fs.get(PF.status(uid, f.anfrage.plattform));
       const st = sd && istObjekt(sd.daten) ? sd.daten : {};
       if (!st.ungeprueft_hinweis_bestaetigt_am || typeof st.ungeprueft_hinweis_version !== 'string' || !UNGEPRUEFT_FASSUNGEN.includes(st.ungeprueft_hinweis_version)) {
@@ -85,6 +93,8 @@ export async function regelPlattformbericht(body, env, cors = {}, deps = {}) {
       }
       ungeprueftHinweisVersion = st.ungeprueft_hinweis_version;
     }
+    // Version 6, O29: Profile mit Kopfherkunft dritt oder vermutet und Wiederverkäufer (SumUp, Digistore24, CopeCart): nur Vorschau, der Worker bucht nie (Daten nur_vorschau)
+    if (profilV6 && profilV6.nur_vorschau === true && f.aktion === 'buchen') return fehlerMit(403, 'NUR_VORSCHAU', cors, { plattform: f.anfrage.plattform, meldung: NUR_VORSCHAU_MELDUNG });
     const profilDok = gelesen.get(PF.profil(uid));
     const profil = profilDok && istObjekt(profilDok.daten) ? profilDok.daten : null;
     const c = { fs, uid, body: f.anfrage, aktion: f.aktion, cors, zeit, heute, profil, config, configRoh, deps, env, nachgefiltert: f.werte_nachgefiltert, widerruf, profilV6, ungeprueftHinweisVersion };
@@ -181,10 +191,18 @@ async function deckungErmitteln(c, bedarf, zeilenMap, ix) {
   }
   if (offen.length) {
     const alt = await altbestandDesTages(fs, uid, a.tag);
+    // Version 6, M1: Bei den fünf Profilen passt die Kennung der Berichtszeile oft nicht zur plattform_ref des Webhook-Belegs (Shopify: Bestellnummer gegen numerische ID; Digistore24, CopeCart, SumUp: unbelegte Spalten).
+    // Gibt es dann am Tag einen Webhook-Beleg dieser Plattform oder ist der Webhook verbunden, gilt die Zeile als möglicherweise gedeckt (Prüfen), nie als nicht gedeckt: kein zweiter Einnahmebeleg.
+    let webhookDa = false;
+    if (c.profilV6) {
+      const wd = await fs.get(`users/${uid}/webhook_secrets/${plattform}`);
+      webhookDa = Boolean(wd && istObjekt(wd.daten) && wd.daten.enabled === true)
+        || alt.liste.some((d) => istObjekt(d.daten) && nichtGeloescht(d.daten) && d.daten.typ === 'rechnung_ausgehend' && typeof d.daten.plattform_ref === 'string' && d.daten.plattform_ref.startsWith(`${plattform}:`) && !String(d.daten.quelle || '').startsWith('plattformbericht_'));
+    }
     const kandidaten = alt.liste.filter((d) => istObjekt(d.daten) && nichtGeloescht(d.daten) && d.daten.typ === 'rechnung_ausgehend' && !d.daten.plattform_ref && !String(d.daten.quelle || '').startsWith('plattformbericht_'));
     for (const z of offen) {
       const nah = kandidaten.some((d) => (plattform === 'stripe' && z.bezug_ref && String(d.daten.buchungstext || '').includes(z.bezug_ref)) || (z.waehrung === 'EUR' && gleicherBetrag(d.daten.betrag, z.brutto_cent)));
-      deckung[z.z] = nah || !alt.vollstaendig ? { ergebnis: 'moeglicherweise_gedeckt', quelle: 'altbestand' } : { ergebnis: 'nicht_gedeckt', quelle: null };
+      deckung[z.z] = nah || !alt.vollstaendig || webhookDa ? { ergebnis: 'moeglicherweise_gedeckt', quelle: 'altbestand' } : { ergebnis: 'nicht_gedeckt', quelle: null };
     }
   }
   // Erstattung und Rückbuchung (H2): über objekt_ref gegen die Webhook-Korrekturbelege (E1), dann über ursprung_id (E1b)

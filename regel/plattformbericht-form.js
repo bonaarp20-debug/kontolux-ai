@@ -304,7 +304,9 @@ function regelPruefen(r, plattform, tab = PLATTFORMEN) {
   if (!istObj(r)) return false;
   if (nurSchluessel(r, ['regel_id', 'ziel', 'art_roh', 'vorzeichen', 'profil_id', 'profil_version']) !== undefined) return false;
   return typeof r.regel_id === 'string' && /^[0-9a-f]{24}$/.test(r.regel_id) && REGEL_ZIELE.includes(r.ziel) && typeof r.art_roh === 'string' && r.art_roh.length <= 60 && /^[a-z0-9 _./:-]*$/.test(r.art_roh)
-    && ['+', '-', '0'].includes(r.vorzeichen) && r.profil_id === tab[plattform] && ganz(r.profil_version) && r.profil_version >= 1;
+    && ['+', '-', '0'].includes(r.vorzeichen) && r.profil_id === tab[plattform] && ganz(r.profil_version) && r.profil_version >= 1
+    // Version 6, M2: Wiederverkäufer (Digistore24, CopeCart): keine Regel mit Ziel verkauf oder erstattung (kein Einnahme- oder Korrekturbeleg, bis die Verknüpfung mit der Gutschrift gebaut ist)
+    && !(Object.hasOwn(PROFIL_V6_NACH_ID, r.profil_id) && PROFIL_V6_NACH_ID[r.profil_id].wiederverkaeufer === true && (r.ziel === 'verkauf' || r.ziel === 'erstattung'));
 }
 
 /**
