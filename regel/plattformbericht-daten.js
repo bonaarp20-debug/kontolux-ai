@@ -132,14 +132,18 @@ export function tagesbewegungSchreiben({ uid, tag, eintraege, tagesdatenDok, set
   const ausgaben = eintraege.filter((e) => e.richtung === 'ausgabe').reduce((s, e) => s + e.cent, 0);
   const td = tagesdatenDok && istObjekt(tagesdatenDok.daten) ? tagesdatenDok.daten : {};
   const st = settingsDok && istObjekt(settingsDok.daten) ? settingsDok.daten : {};
-  if (einnahmen !== 0) {
+  // BI N4: eine negative Bewegung (Rückzug) darf die Tagessumme nie unter 0 drücken (die Regeln lassen sonst keinen Client-Zuwachs dieses Tages mehr zu, betragStrengOk): höchstens bis 0 abziehen, wie weicheLoeschung
+  const gekappt = (euro, aktuell) => (euro < 0 ? Math.max(euro, 0 - (Number.isFinite(aktuell) && aktuell > 0 ? Math.round(aktuell * 100) / 100 : 0)) : euro);
+  const einEuro = gekappt(einnahmen / 100, td.einnahmen);
+  const ausEuro = gekappt(ausgaben / 100, st[`ausgabe_${tag}`]);
+  if (einnahmen !== 0 && einEuro !== 0) {
     const hat = text(td.beschreibung).trim() !== '';
-    writes.push(inkrement(PF.tagesdaten(uid, tag), hat ? { datum: tag } : { datum: tag, beschreibung }, hat ? ['datum'] : ['datum', 'beschreibung'], 'einnahmen', einnahmen / 100));
+    writes.push(inkrement(PF.tagesdaten(uid, tag), hat ? { datum: tag } : { datum: tag, beschreibung }, hat ? ['datum'] : ['datum', 'beschreibung'], 'einnahmen', einEuro));
   }
-  if (ausgaben !== 0) {
+  if (ausgaben !== 0 && ausEuro !== 0) {
     const bKey = `ausgabe_beschreibung_${tag}`;
     const hat = text(st[bKey]).trim() !== '';
-    writes.push(inkrement(PF.settings(uid), hat ? {} : { [bKey]: beschreibung }, hat ? [] : [bKey], `ausgabe_${tag}`, ausgaben / 100));
+    writes.push(inkrement(PF.settings(uid), hat ? {} : { [bKey]: beschreibung }, hat ? [] : [bKey], `ausgabe_${tag}`, ausEuro));
   }
   for (const e of eintraege) {
     writes.push(schreibe.anlegen(PF.tagesbuchung(uid, e.beleg_id), { richtung: e.richtung, betrag: e.cent / 100, beschreibung: e.beschreibung || '', datum: tag }));

@@ -100,15 +100,32 @@ function stornoSteuer(os, { originalId, tag, heute }) {
 
 // Meldung für den Nutzer, wenn die Gegenprobe den Rückzug ablehnt (nichts geschrieben); die App zeigt sie unverändert (Feld meldung, Vertrag v6)
 export const ZURUECKZIEHEN_NICHT_MOEGLICH_MELDUNG = 'Dieser Import lässt sich nicht automatisch zurückziehen: Die Umsatzsteuer- und EÜR-Werte würden dabei nicht sicher aufgehoben. Es wurde nichts geändert.';
-// Gegenprobe: Rechnet der Kern Originale und Gegenbelege zusammen auf null? Rein, ohne Lesen und Schreiben. originale/stornos: [{ id, daten }] (gespeicherte Belegdokumente, v2). Ergebnis
-// { ok, uebrig } mit der Zahl der Wirkungen, die nach dem Paar übrig bleiben. Fehler im Kern (Ausnahme) zählen als nicht bestanden.
-export function gegenprobeRueckzug({ originale, stornos, profil, kernOpt }) {
+// Gegenprobe: Rechnet der Kern Originale und Gegenbelege zusammen auf null? Rein, ohne Lesen und Schreiben. originale/stornos: [{ id, daten }] (gespeicherte Belegdokumente, v2). weitere: [{ id, daten }]
+// aus dem Gesamtbestand, die auf Originale oder Gegenbelege zeigen (Korrekturen der App): der Kern lässt ein Paar stehen, sobald eine andere lebende Korrektur darauf zeigt (berichtStornoPaare), also
+// rechnen sie mit. Ergebnis { ok, uebrig, uebrigIds } mit der Zahl der Wirkungen, die für die Belege des Paars übrig bleiben. Fehler im Kern (Ausnahme) zählen als nicht bestanden.
+export function gegenprobeRueckzug({ originale, stornos, profil, kernOpt, weitere = [] }) {
   try {
-    const belege = [...originale, ...stornos].map((b) => ({ schema_version: 2, id: b.id, steuer: b.daten.steuer }));
-    const ws = Steuerkern.alleWirkungen(belege, profil, kernOpt);
-    return { ok: ws.length === 0, uebrig: ws.length };
-  } catch { return { ok: false, uebrig: -1 }; }
+    const paar = [...originale, ...stornos];
+    const ids = new Set(paar.map((b) => b.id));
+    const belege = paar.map((b) => ({ schema_version: 2, id: b.id, steuer: b.daten.steuer }));
+    if (weitere.length) belege.push(...Steuerkern.belegeFuerKern(weitere.map((w) => ({ id: w.id, ...w.daten })), profil, kernOpt).belege);
+    const ws = Steuerkern.alleWirkungen(belege, profil, kernOpt).filter((w) => ids.has(w.beleg_id));
+    return { ok: ws.length === 0, uebrig: ws.length, uebrigIds: [...new Set(ws.map((w) => w.beleg_id))].sort() };
+  } catch { return { ok: false, uebrig: -1, uebrigIds: [] }; }
 }
+// Dokumente des Gesamtbestands, deren Steuerteil auf eine der IDs zeigt (storniert_beleg_id oder korrigiert_beleg_id). Höchstens 30 Werte je in-Abfrage; Lesefehler brechen den Rückzug ab (503 über die Schicht).
+async function referenzierendeBelege(fs, uid, ids) {
+  const out = new Map();
+  for (const feld of ['steuer.bezug.storniert_beleg_id', 'steuer.bezug.korrigiert_beleg_id']) {
+    for (let i = 0; i < ids.length; i += 30) {
+      const werte = ids.slice(i, i + 30).map((v) => ({ stringValue: v }));
+      const z = await fs.runQuery(`users/${uid}`, { from: [{ collectionId: 'dokumente' }], where: { fieldFilter: { field: { fieldPath: feld }, op: 'IN', value: { arrayValue: { values: werte } } } }, limit: 300 });
+      for (const d of z) if (String(d.pfad).startsWith(`users/${uid}/dokumente/`) && istObjekt(d.daten) && istObjekt(d.daten.steuer)) out.set(String(d.pfad).split('/').pop(), { id: String(d.pfad).split('/').pop(), daten: d.daten });
+    }
+  }
+  return [...out.values()];
+}
+export const ZURUECKZIEHEN_KORREKTUR_MELDUNG = 'Zu diesem Import gibt es schon eine Korrektur oder einen Storno in deinen Belegen. Er lässt sich deshalb nicht automatisch zurückziehen. Es wurde nichts geändert.';
 export async function aktionZurueckziehen(c, w) {
   const { fs, uid, body: a, zeit, env } = c;
   const k = await w.kontextLesen(c, a.import_id);
@@ -155,7 +172,7 @@ export async function aktionZurueckziehen(c, w) {
   const schonDa = stornoIds.length ? await fs.batchGet(stornoIds.map((sid) => PF.beleg(uid, sid))) : new Map();
   const vorhanden = stornoIds.find((sid) => schonDa.get(PF.beleg(uid, sid)));
   if (vorhanden) return fehl(c, 409, 'BELEG_VORHANDEN', { beleg_id: vorhanden });
-  const writes = []; const eintraege = []; const gebildet = [];
+  const writes = []; const eintraege = []; const gebildet = []; const alleUstPerioden = new Set();
   for (let i = 0; i < stornos.length; i++) {
     const o = stornos[i]; const sid = stornoIds[i];
     const steuer = stornoSteuer(o.daten.steuer, { originalId: o.id, tag: a.tag, heute: c.heute });
@@ -173,7 +190,7 @@ export async function aktionZurueckziehen(c, w) {
     const dok = {
       quelle, manuell: false, typ: lf.typ, name, absender: name, rechnungsnr: stornoRechnungsnr({ storno_beleg_id: sid, datum: a.tag }), datum: lf.datum, bezahlt: lf.bezahlt, bezahlt_am: lf.bezahlt_am,
       betrag: lf.betrag, betrag_netto: lf.betrag_netto, mwst_satz: lf.mwst_satz, ...(kategorie ? { kategorie } : {}), ...(lf.ust_unklar === true ? { ust_unklar: true } : {}),
-      buchungstext: `${name} Storno ${datumDe(a.tag)}`, createdAt: zeitstempel(zeit), schema_version: 2, steuer, storno_von: o.id, storno_am: zeitstempel(zeit), bericht_art: 'storno', bericht, bericht_sig: sig,
+      buchungstext: `${name} Storno ${datumDe(a.tag)}`, createdAt: zeitstempel(zeit), schema_version: 2, steuer, storno_von: o.id, storno_am: zeitstempel(zeit), ...(typeof a.grund === 'string' ? { storno_grund: a.grund.trim() } : {}), bericht_art: 'storno', bericht, bericht_sig: sig,
       gesperrt: true, gesperrt_durch: ['plattformbericht'], aufbewahrung_bis: o.daten.aufbewahrung_bis,
     };
     let gueltig = false;
@@ -184,12 +201,19 @@ export async function aktionZurueckziehen(c, w) {
     const perioden = [...new Set([...wirkPerioden({ id: sid, schema_version: 2, steuer }, c.profil, k.kernOpt), ...wirkPerioden({ id: o.id, schema_version: 2, steuer: o.daten.steuer }, c.profil, k.kernOpt)])].filter((p) => k.festPerioden.includes(p));
     if (perioden.length) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'festgeschrieben', zeitraum: perioden.sort()[0], weg: 'entsperren' });
     gebildet.push({ id: sid, daten: wieGespeichert(dok) });
+    for (const p of [...wirkPerioden({ id: sid, schema_version: 2, steuer }, c.profil, k.kernOpt), ...wirkPerioden({ id: o.id, schema_version: 2, steuer: o.daten.steuer }, c.profil, k.kernOpt)]) if (p.startsWith('ust-')) alleUstPerioden.add(p);
     writes.push(schreibe.anlegen(PF.beleg(uid, sid), dok));
     eintraege.push({ beleg_id: sid, richtung: o.daten.bericht_art === 'einnahme' ? 'einnahme' : 'ausgabe', cent: 0 - Math.abs(o.daten.steuer.summe.brutto_cent), beschreibung: dok.buchungstext });
   }
-  // Gegenprobe: Der Kern muss Originale und Gegenbelege zusammen auf null rechnen, sonst bliebe die Gesamtauswertung falsch (BI H1). Nichts geschrieben, kein Commit.
-  const probe = gegenprobeRueckzug({ originale: stornos, stornos: gebildet, profil: c.profil, kernOpt: k.kernOpt });
-  if (!probe.ok) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'kern_kann_nicht_spiegeln', meldung: ZURUECKZIEHEN_NICHT_MOEGLICH_MELDUNG, steuerfaelle: [...new Set(stornos.map((s) => (s.daten.bericht_art === 'korrektur' ? 'KORREKTUR' : String(s.daten.steuer && s.daten.steuer.steuerfall))))].sort(), belege: stornos.length });
+  // Gegenprobe: Der Kern muss Originale und Gegenbelege zusammen auf null rechnen, sonst bliebe die Gesamtauswertung falsch (BI H1). Dazu der Gesamtbestand (M1): eine andere Korrektur (der App) auf Original oder
+  // Gegenbeleg ließe das Paar im Kern stehen. Nichts geschrieben, kein Commit.
+  const referenzen = await referenzierendeBelege(fs, uid, stornos.map((s) => s.id));
+  const probe = gegenprobeRueckzug({ originale: stornos, stornos: gebildet, profil: c.profil, kernOpt: k.kernOpt, weitere: referenzen });
+  if (!probe.ok) {
+    if (referenzen.length) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'korrektur_vorhanden', meldung: ZURUECKZIEHEN_KORREKTUR_MELDUNG, belege: referenzen.length });
+    const offen = stornos.filter((s, i) => probe.uebrigIds.includes(s.id) || probe.uebrigIds.includes(gebildet[i].id));
+    return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'kern_kann_nicht_spiegeln', meldung: ZURUECKZIEHEN_NICHT_MOEGLICH_MELDUNG, steuerfaelle: [...new Set(offen.map((s) => (s.daten.bericht_art === 'korrektur' ? 'KORREKTUR' : String(s.daten.steuer && s.daten.steuer.steuerfall))))].sort(), belege: offen.length });
+  }
   // Index: Einträge der Pakete dieses Imports entfernen (gleich welchen Status), Pakete bleiben, Vermerk zurueckgezogen_pakete
   const meineIdx = new Set(meine.map((p) => p.i));
   const entfernen = Object.entries(k.ix.zeilen).filter(([, v]) => meineIdx.has(Number(String(v).split(':')[0]))).map(([z16]) => z16);
@@ -214,7 +238,9 @@ export async function aktionZurueckziehen(c, w) {
   writes.push(schreibe.setzen(PF.protokoll(uid, a.import_id), p, { updateTime: k.protokollDok.updateTime }));
   writes.push(zaehler(c, stornos.length, 0));
   writes.push(...(await auditKette(uid, k.kopfDok, [{ aktion: 'bericht_zurueckziehen', ziel: `plattformimporte/${a.import_id}`, details: { import_id: a.import_id, tag: a.tag, storno_belege: stornos.length, pakete: meine.length, zeilen: entfernen.length } }], zeit)).writes);
-  return { writes, warteMs: wartMs(k, zeit), erfolg: () => antwort({ ok: true, import_id: a.import_id, tag: a.tag, ergebnis: 'zurueckgezogen', storno_belege: stornoIds, protokoll: { status: p.status, tage_zurueckgezogen: p.tage_zurueckgezogen.length } }, 200, c.cors) };
+  // M3: Zeiträume der Umsatzsteuer, die schon vorbei und nicht festgeschrieben sind: die App kann "Voranmeldung für diesen Zeitraum ggf. berichtigen" anzeigen (Text in der App, Paket 4)
+  const vergangen = [...alleUstPerioden].filter((p) => { try { return Steuerkern.periodenEnde(p.slice(4)) < c.heute; } catch { return false; } }).sort();
+  return { writes, warteMs: wartMs(k, zeit), erfolg: () => antwort({ ok: true, import_id: a.import_id, tag: a.tag, ergebnis: 'zurueckgezogen', storno_belege: stornoIds, protokoll: { status: p.status, tage_zurueckgezogen: p.tage_zurueckgezogen.length }, ...(vergangen.length ? { hinweis: 'voranmeldung_berichtigen', zeitraeume: vergangen } : {}) }, 200, c.cors) };
 }
 
 // ── auszahlung_bank (Vertrag 7.5) ────────────────────────────────────────────────────────────────────────────────────────────────────────

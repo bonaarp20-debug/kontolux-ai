@@ -79,7 +79,7 @@ test('M1: die Korrektur gehört zum Gesamtbestand, nicht zum Tag: ein Beleg eine
   const fs = await gebucht('STEUERFREI_LAUT_ANBIETER');
   const id = origId(fs);
   const k = appKorrektur({ id, ...fs.lies(P.beleg(id)) }, 'beleg_app_X3');
-  k.bezahlt_am = '2026-12-20'; k.datum = '2026-12-20';
+  k.steuer.wirkdatum = '2026-12-20';
   fs.setze(P.beleg('beleg_app_X3'), k);
   const r = await post(fs, zieh());
   assert.deepEqual([r.status, r.j.grund], [409, 'korrektur_vorhanden']);
@@ -124,7 +124,8 @@ test('S1 (Einheit): eine negative Tagesbewegung wird bei 0 gekappt (Einnahmen un
   assert.equal(w3.find((x) => x.updateTransforms).updateTransforms[0].increment.doubleValue, 7);
 });
 test('S1: Rückzug, nachdem die Tagessumme anderweitig gesunken ist: einnahmen und ausgabe bleiben bei 0, nicht negativ', async () => {
-  const fs = await gebucht('UNKLAR');
+  const fs = welt({ steuerart: 'UNKLAR' }); // ohne Webhook-Original: der Einnahme-Sammelbeleg wird mitgebucht
+  assert.equal((await post(fs, anfrage('buchen', [verkauf({ gebuehr: -114 })], { bestaetigungen: { ...best('UNKLAR', 114), einnahme_fehlt: true } }))).status, 200);
   assert.equal(fs.lies(P.tagesdaten()).einnahmen, 119);
   fs.setze(P.tagesdaten(), { ...fs.lies(P.tagesdaten()), einnahmen: 50 });
   fs.setze(P.settings, { ...fs.lies(P.settings), [`ausgabe_${TAG}`]: 0.5 });
@@ -183,7 +184,7 @@ test('S3: das Webhook-Original W (anderes Quartal) ist nicht Teil des Paars: ist
 // ── steuerfaelle nur für die nicht auflösbaren Fälle ────────────────────────────────────────────────────────────────────────────────────────
 
 test('409 kern_kann_nicht_spiegeln nennt in steuerfaelle nur die nicht auflösbaren Steuerfälle, belege zählt nur diese', async () => {
-  const fs = welt({ steuerart: 'DE_UST_AUSGEWIESEN' }); fs.setze(P.beleg('beleg_webhook_TEST_0001'), ORIG);
+  const fs = welt({ steuerart: 'DE_UST_AUSGEWIESEN' }); // ohne Webhook-Original: Gebührenbeleg und Einnahme-Sammelbeleg
   const z1 = verkauf({ gebuehr: -1190 });
   assert.equal((await post(fs, anfrage('buchen', [z1], { bestaetigungen: { ...best('DE_UST_AUSGEWIESEN', 1190), einnahme_fehlt: true } }))).status, 200);
   const ids = [...fs.docs.keys()].filter((p) => p.includes('/dokumente/beleg_pb_')).map((p) => p.split('/').pop());
