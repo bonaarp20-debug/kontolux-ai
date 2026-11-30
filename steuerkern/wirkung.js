@@ -3053,9 +3053,9 @@ function berichtStornoSpiegelt(s, os) {
   return istObjekt(ss) && istObjekt(so) && istCent(ss.netto_cent) && istCent(ss.ust_cent) && istCent(ss.brutto_cent) && istCent(so.netto_cent) && istCent(so.ust_cent) && istCent(so.brutto_cent)
     && ss.netto_cent + so.netto_cent === 0 && ss.ust_cent + so.ust_cent === 0 && ss.brutto_cent + so.brutto_cent === 0;
 }
-function berichtStornoNeutralisieren(belege) {
+function berichtStornoPaare(belege) {
   const mit = (b) => istObjekt(b) && istObjekt(b.steuer) && typeof b.id === 'string' && b.id !== '';
-  if (!belege.some((b) => mit(b) && b.id.startsWith(BERICHT_STORNO_PRAEFIX))) return belege; // Rückfall: ohne beleg_pbs_ nichts zu tun, dieselbe Liste
+  if (!belege.some((b) => mit(b) && b.id.startsWith(BERICHT_STORNO_PRAEFIX))) return new Set(); // Rückfall: ohne beleg_pbs_ nichts zu tun
   const zaehler = new Map();
   const nachId = new Map();
   for (const b of belege) {
@@ -3091,10 +3091,19 @@ function berichtStornoNeutralisieren(belege) {
       if (haengt) { kandidaten.delete(b); geaendert = true; }
     }
   }
-  if (kandidaten.size === 0) return belege;
   const neutral = new Set();
   for (const [b, o] of kandidaten) { neutral.add(b); neutral.add(o); }
+  return neutral;
+}
+function berichtStornoNeutralisieren(belege) {
+  const neutral = berichtStornoPaare(belege);
+  if (neutral.size === 0) return belege; // dieselbe Liste: ohne Paar ändert sich nichts
   return belege.map((b) => (neutral.has(b) ? { ...b, steuer: { ...b.steuer, wirkungslos: true } } : b));
+}
+// IDs der Belege, die ein Paar bilden (Berichtbeleg und Storno-Gegenbeleg, die sich aufheben). Für Auswertungen außerhalb des Kerns, die dieselbe Paarbildung brauchen (DATEV-Export des Workers).
+export function berichtStornoPaarIds(belege) {
+  if (!Array.isArray(belege)) return [];
+  return [...berichtStornoPaare(belege)].map((b) => b.id).sort();
 }
 
 export function alleWirkungen(belege, profil, optionen) {
