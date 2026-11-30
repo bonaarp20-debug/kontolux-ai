@@ -73,12 +73,11 @@ test('Rückfall: Kern-Eingabe aus einem Webhook-Beleg ist unverändert (keine Po
   assert.deepEqual(e, { weg: 'shopify_webhook', richtung: 'ausgang', steuerwahl: 'weiss_nicht', betrag: { cent: 3450, art: 'brutto' }, herkunft: 'nutzer', erfasst_am: '2026-11-30', zahlung: { datum: '2026-10-26', betrag_cent: 3450 } });
 });
 
-test('Rückfall: Steuerkern unverändert (Version -28, alle Kern-Dateien gleich dem Manifest)', async () => {
-  assert.equal(Steuerkern.KERN_VERSION, '2026.11.28-28');
+test('Rückfall: Kern durch Variante B unverändert (Version und alle Kern-Dateien gleich dem Manifest, ohne feste Versionsnummer)', async () => {
   const { createHash } = await import('node:crypto');
   const { readFileSync } = await import('node:fs');
   const manifest = JSON.parse(readFileSync(new URL('../steuerkern/MANIFEST.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.kern_version, '2026.11.28-28');
+  assert.equal(manifest.kern_version, Steuerkern.KERN_VERSION);
   const namen = Object.keys(manifest.dateien);
   assert.ok(namen.length >= 20);
   for (const n of namen) assert.equal(createHash('sha256').update(readFileSync(new URL(`../steuerkern/${n}`, import.meta.url))).digest('hex'), manifest.dateien[n], n);

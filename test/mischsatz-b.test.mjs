@@ -21,11 +21,19 @@ const mitVersand = (preis, steuer, rate, gesamt, extra = {}) => bestellungB({ sh
 test('Freigabe: Fassung des Hinweises im Worker gleich der der Tests; Hinweistexte kurz, laienverständlich, ohne verbotene Wörter, mit Datum', () => {
   assert.equal(MB.MISCHSATZ_B_FREIGABE_VERSION, FREIGABE_VERSION);
   for (const t of [MB.MISCHSATZ_B_HINWEIS, MB.KU_STEUER_HINWEIS, MB.KU_FIRMA_HINWEIS]) {
-    assert.ok(t.length > 20 && t.length < 260, t);
+    assert.ok(t.length > 20 && t.length < 460, t);
     for (const re of [/\bbeta\b/i, /steuerberat/i, /ersetzt/i, /garant/i, /rechtssicher/i, /\bgeprüft\b/i, /\bkorrekt/i, /\bdu musst\b/i, /\bsie müssen\b/i, /\bberater\b/i, /kontierung/i]) assert.ok(!re.test(t), `${re} in ${t}`);
     assert.match(t, /30\.11\.2026/, 'Hinweistexte tragen ein Datum (die Rechtslage ändert sich)');
   }
   assert.match(MB.MISCHSATZ_B_HINWEIS, /Sätze laut Shopify/);
+  // M2: kein Rat, der in eine Sackgasse führt ("bitte dort ändern und den Beleg anpassen"): Änderung in Shopify gilt nur für künftige Bestellungen, für diese gilt die ausgewiesene Steuer, Erstattungen
+  assert.ok(!/den Beleg anpassen/.test(MB.MISCHSATZ_B_HINWEIS));
+  assert.match(MB.MISCHSATZ_B_HINWEIS, /künftige Bestellungen/);
+  assert.match(MB.MISCHSATZ_B_HINWEIS, /von Shopify ausgewiesene Steuer/);
+  assert.match(MB.MISCHSATZ_B_HINWEIS, /Erstattungen zu dieser Bestellung bleibt die Umsatzsteuer vorerst voll stehen/);
+  // S6: der Firmen-Hinweis verspricht keine Klärung, die es nicht gibt
+  assert.ok(!/geklärt hast/.test(MB.KU_FIRMA_HINWEIS));
+  assert.match(MB.KU_FIRMA_HINWEIS, /noch nicht möglich/);
   assert.match(MB.KU_STEUER_HINWEIS, /Steuer in Shopify ausschalten|Steuer im Shop ausschalten/);
   assert.ok(!MB.MISCHSATZ_B_HINWEIS.startsWith(WK.SATZ_OFFEN_PRAEFIX));
 });
@@ -68,10 +76,13 @@ test('Entscheidung: kostenloser Versand (Zeile mit 0,00) stört nicht; bezahlter
   assert.deepEqual([r.b, r.grund], [false, 'versand_satz']);
 });
 
-test('Entscheidung: Versand mit 7 % (bei 7-%-Ware) wird als Position mit 7 % übernommen', () => {
+test('M1 Entscheidung: bezahlter Versand mit nur EINEM Satz in einer Mischbestellung bleibt offen, auch mit nur 7 % (der 19-%-Anteil des Versands fehlte sonst)', () => {
   const r = entscheide(mitVersand('5.35', '0.35', 0.07, '39.85'));
-  assert.equal(r.b, true, JSON.stringify(r));
-  assert.deepEqual(r.positionen.map((p) => [p.satz_bp, p.netto_cent, p.ust_cent]), [[1900, 2000, 380], [700, 1500, 105]]);
+  assert.deepEqual([r.b, r.grund], [false, 'versand_satz']);
+  // Probe des Gegenlesers: Versand 15,00 netto mit 1,05 Steuer (7 %) neben 19-%- und 7-%-Ware
+  const p = bestellungB({ shipping_lines: [versandZeile('16.05', '1.05', 0.07)], total_price: '50.55' });
+  const r2 = entscheide(p);
+  assert.deepEqual([r2.b, r2.grund], [false, 'versand_satz']);
 });
 
 test('Entscheidung: Versand mit zwei Steuerzeilen (7 und 19): offen (die gespeicherte Position addiert die Sätze einer Zeile, Aufteilung braucht eine echte Nutzlast)', () => {
@@ -131,6 +142,7 @@ const ABLEHNUNGEN = [
   ['Zahlart fehlt', (p) => entscheide({ ...p, payment_gateway_names: undefined }), 'zahlart'],
   ['Zahlart Shopify Payments plus Rechnung', (p) => entscheide({ ...p, payment_gateway_names: ['shopify_payments', 'Rechnung'] }), 'zahlart'],
   ['Abo (selling_plan_allocation)', (p) => entscheide({ ...p, line_items: [{ ...p.line_items[0], selling_plan_allocation: { selling_plan: { id: 1 } } }, p.line_items[1]] }), 'abo'],
+  ['Abo (selling_plan_id an der Position, REST seit API 2026-10)', (p) => entscheide({ ...p, line_items: [{ ...p.line_items[0], selling_plan_id: 123 }, p.line_items[1]] }), 'abo'],
   ['Abo (source_name)', (p) => entscheide({ ...p, source_name: 'subscription_contract' }), 'abo'],
   ['steuerbefreiter Kunde (tax_exempt)', (p) => entscheide({ ...p, customer: { tax_exempt: true } }), 'befreit'],
   ['Steuerbefreiung am Kunden (tax_exemptions)', (p) => entscheide({ ...p, customer: { tax_exemptions: ['EU_REVERSE_CHARGE_EXEMPTION_RULE'] } }), 'befreit'],
@@ -147,6 +159,17 @@ for (const [name, fn, grund] of ABLEHNUNGEN) {
     assert.equal(r.positionen, undefined, 'im Zweifel keine Positionen');
   });
 }
+
+test('S3 Rundungstoleranz je Satzgruppe: 7-%-Zeile mit Steuer 0,66 statt 0,70 neben sieben 19-%-Zeilen ist offen (je Bestellung gerechnet wäre es durchgegangen)', () => {
+  const sieben = (steuer7) => bestellungB({
+    total_price: '17.70', total_tax: '1.82',
+    line_items: [zeile(1, 'B', 'Buch', '10.70', steuer7, 0.07), ...[2, 3, 4, 5, 6, 7, 8].map((i) => zeile(i, 'A' + i, 'A', '1.00', '0.16', 0.19))],
+  });
+  const ok = entscheide(sieben('0.70'));
+  assert.equal(ok.b, true, JSON.stringify(ok));
+  const r = entscheide(sieben('0.66'));
+  assert.deepEqual([r.b, r.grund], [false, 'rundung']);
+});
 
 test('Entscheidung: zwei bekannte Gateways (Shopify Payments, PayPal) sind zulässig', () => {
   assert.equal(entscheide(bestellungB({ payment_gateway_names: ['shopify_payments', 'paypal'] })).b, true);
@@ -341,6 +364,28 @@ test('E7 Schalter an: erkennbarer Firmenkunde (Firmenname): Beleg offen (ust_unk
   assert.ok(d.buchungstext.includes(MB.KU_FIRMA_HINWEIS));
 });
 
+test('E7/S6 mit Kleinunternehmer-Profil: Altfelder wie ohne Profil; der offene Firmen-Beleg ist in der Sammelklärung NICHT auflösbar (Sackgasse, im Text ehrlich benannt)', async () => {
+  const { klaerungEinheit } = await import('../regel/klaerung.js');
+  const KU = { ...PROFIL, status_verlauf: [{ gueltig_ab: '2026-01-01', status: 'ku', grund: 'beginn' }] };
+  einrichten({ setting: 'keine' });
+  docs.set(`users/${USER}/steuerprofil/aktuell`, kodiereFelder(KU));
+  await sendeShopify(bestellungB({ id: 99025, billing_address: { country_code: 'DE', company: 'Muster GmbH' } }), 'ku-firma');
+  const d = dekodiert(ersterBeleg());
+  assert.deepEqual([d.mwst_satz, d.ust_unklar, d.kategorie], ['keine', true, undefined]);
+  assert.equal(d.steuer.steuerfall, 'UNBEKANNT');
+  for (const wahl of ['inland_19', 'inland_7', 'ohne_ust_ausgewiesen']) {
+    const r = klaerungEinheit(USER, 'x', { daten: d, updateTime: 't' }, { profil: KU, steuerwahl: wahl, zeit: 'z', stichtag: '2026-11-30', anfrage_id: 'a' });
+    assert.notEqual(r.code, 'geklaert', wahl);
+  }
+  // ohne Firma: Kleinunternehmer-Einnahme, nicht offen
+  einrichten({ setting: 'keine' });
+  docs.set(`users/${USER}/steuerprofil/aktuell`, kodiereFelder(KU));
+  await sendeShopify(bestellungB({ id: 99026 }), 'ku-privat');
+  const p = dekodiert(ersterBeleg());
+  assert.deepEqual([p.mwst_satz, p.kategorie, p.ust_unklar], ['keine', 'Einnahmen steuerfrei', undefined]);
+  assert.ok(p.buchungstext.includes(MB.KU_STEUER_HINWEIS));
+});
+
 test('E7: Kleinunternehmer ohne ausgewiesene Steuer (total_tax 0): unverändert, kein Hinweis', async () => {
   const p = bestellungB({ id: 99022, total_price: '34.50', total_tax: '0.00', line_items: [{ id: 1, sku: 'A', title: 'A', price: '34.50', quantity: 1, tax_lines: [] }], tax_lines: [] });
   const d = dekodiert(await lauf({ setting: 'keine' }, p));
@@ -355,6 +400,22 @@ test('E7 Schalter mischsatz_b aus: Kleinunternehmer byte-gleich zu vorher (kein 
   assert.ok(!d1.buchungstext.includes(MB.KU_STEUER_HINWEIS));
   const d2 = dekodiert(await lauf({ setting: 'keine', schalterB: false }, bestellungB({ id: 99024 })));
   assert.ok(!d2.buchungstext.includes(MB.KU_STEUER_HINWEIS));
+});
+
+// ── S1: Der Steuerteil kommt nicht zustande ──────────────────────────────────────────────────────────────────
+test('S1: liefert der Kern-Schreibweg kein steuer (Lesefehler bei den Festschreibungen), bleiben die A-Felder (A-Hinweis, Netto = Brutto, kein datum), nicht "übernommen" mit Netto 30,00', async () => {
+  const { api } = await import('./integr-s1-helfer.mjs');
+  einrichten({});
+  api.fsFehler = (url) => (url.includes('/festschreibung') ? new Response('kaputt', { status: 500 }) : null);
+  const r = await sendeShopify(bestellungB({ id: 99040 }), 's1');
+  assert.equal(r.status, 200, r.text);
+  const d = dekodiert(ersterBeleg());
+  assert.equal(d.steuer, undefined);
+  assert.equal(d.mwst_satz, 'gemischt');
+  assert.equal(d.betrag_netto, 34.5);
+  assert.equal(d.datum, undefined);
+  assert.equal(d.buchungstext, `Shopify-Bestellung #4001 · ${WK.MISCHSATZ_HINWEIS}`);
+  assert.ok(!d.buchungstext.includes('übernommen'));
 });
 
 // ── P3: Erstattung zu einem Original in Variante B ───────────────────────────────────────────────────────────
