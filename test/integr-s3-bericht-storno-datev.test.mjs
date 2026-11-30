@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { regelPlattformbericht } from '../regel/plattformbericht.js';
 import { appKorrektur } from './integr-s3-bericht-storno-helfer.mjs';
-import { zeile, anfrage, welt, deps, ENV, UID, TAG, P, importIdOrakel, anfrageId } from './integr-s3-b9-helfer.mjs';
+import { zeile, anfrage, welt, deps, ENV, UID, TAG, P, PROFIL_KU, importIdOrakel, anfrageId } from './integr-s3-b9-helfer.mjs';
 const IMP = importIdOrakel({});
 const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -19,16 +19,17 @@ globalThis.fetch = async (input, init = {}) => {
 const worker = (await import('../worker.js')).default;
 const env = { ...(process.env.DATEV_LESEMODUS ? { DATEV_LESEMODUS: process.env.DATEV_LESEMODUS } : {}), FIREBASE_ADMIN_CLIENT_EMAIL: 'x@example.iam.gserviceaccount.com', FIREBASE_ADMIN_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }), KV: { get: async () => null, put: async () => {}, delete: async () => {} }, AUTH_SALT: 'x' };
 const ORIG = { typ: 'rechnung_ausgehend', betrag: 119, betrag_netto: 100, mwst_satz: '19', kategorie: 'Einnahmen 19%', bezahlt: true, bezahlt_am: '2026-10-10', quelle: 'stripe_webhook', rechnungsnr: 'R1', absender: 'Kunde', createdAt: '2026-10-10T09:00:00.000Z', plattform_ref: 'stripe:pi_TEST_0001', datum: '2026-10-10' };
+let ipZaehler = 0;
 async function export_(fs) {
-  aktuell = fs; let n = 0;
-  const r = await worker.fetch(new Request('https://worker.test/datev-export', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://app.kontolux-ai.de', Authorization: 'Bearer tok', 'CF-Connecting-IP': `198.51.100.${(++n % 250) + 1}` }, body: JSON.stringify({ userId: UID, jahr: 2026, token: 'tok' }) }), env, { waitUntil() {} });
+  aktuell = fs;
+  const r = await worker.fetch(new Request('https://worker.test/datev-export', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://app.kontolux-ai.de', Authorization: 'Bearer tok', 'CF-Connecting-IP': `198.51.100.${(++ipZaehler % 250) + 1}` }, body: JSON.stringify({ userId: UID, jahr: 2026, token: 'tok' }) }), env, { waitUntil() {} });
   const text = new TextDecoder('utf-8').decode(new Uint8Array(await r.arrayBuffer()));
   return { status: r.status, zeilen: text.replace(/^﻿/, '').split('\r\n').filter(Boolean).slice(2).map((x) => x.split(';').slice(0, 11).join(';')), warn: decodeURIComponent(r.headers.get('X-Datev-Warning') || '') };
 }
 
-const LAUF = async (art, tage) => {
-  const fs = welt({ steuerart: art }); fs.setze(P.beleg('beleg_webhook_TEST_0001'), ORIG);
-  fs.setze(P.settings, { ...fs.lies(P.settings), datev_skr: 'SKR03', datev_bankkonto: '1200', datev_berater_nr: '1001', datev_mandanten_nr: '1', kleinunternehmer: 'Nein' });
+const LAUF = async (art, tage, { skr = 'SKR03', profil } = {}) => {
+  const fs = welt({ steuerart: art, ...(profil ? { profil } : {}) }); fs.setze(P.beleg('beleg_webhook_TEST_0001'), ORIG);
+  fs.setze(P.settings, { ...fs.lies(P.settings), datev_skr: skr, datev_bankkonto: '1200', datev_berater_nr: '1001', datev_mandanten_nr: '1', kleinunternehmer: 'Nein' });
   const post = async (b) => { const r = await regelPlattformbericht(structuredClone(b), ENV, {}, deps(fs, {})); return { status: r.status, j: await r.json() }; };
   const unklar = art === 'UNKLAR';
   for (const t of tage) {
@@ -83,3 +84,21 @@ test('DATEV, Szenario B: Rückzug, danach eine lebende App-Korrektur auf das Ori
     assert.equal(weg.zeilen.some((l) => l.includes('PB-20261014')), false, JSON.stringify(feld));
   }
 });
+
+// S4: SKR04 und Kleinunternehmer (nur Fälle, die der Worker für Kleinunternehmer bucht), zwei Importe im Stapel, ein weiterer Beleg mit anderem Steuersatz im Konto
+for (const [name, opt, art] of [['SKR04, Regelbesteuerung', { skr: 'SKR04' }, 'DE_UST_AUSGEWIESEN'], ['SKR04, Regelbesteuerung, steuerfrei', { skr: 'SKR04' }, 'STEUERFREI_LAUT_ANBIETER'], ['Kleinunternehmer, steuerfrei', { profil: PROFIL_KU }, 'STEUERFREI_LAUT_ANBIETER'], ['Kleinunternehmer, UNKLAR', { profil: PROFIL_KU, skr: 'SKR04' }, 'UNKLAR']]) {
+  test(`DATEV nach Rückzug (${name}): Stapel gleicht dem ohne Import, auch mit einem Beleg mit anderem Satz im Konto`, async () => {
+    const mitSieben = (fs) => fs.setze(P.beleg('beleg_webhook_TEST_0002'), { ...ORIG, betrag: 107, betrag_netto: 100, mwst_satz: '7', kategorie: 'Einnahmen 7%', bezahlt_am: '2026-10-11', rechnungsnr: 'R7', plattform_ref: 'stripe:pi_TEST_0002' });
+    const ohne = await LAUF(art, [], opt); mitSieben(ohne.fs);
+    const leer = await export_(ohne.fs);
+    const { fs, post } = await LAUF(art, ['2026-10-14', '2026-10-15'], opt); mitSieben(fs);
+    const vor = await export_(fs);
+    if (vor.status !== 200) return assert.fail('Export vor Rückzug: ' + vor.status);
+    assert.ok(vor.zeilen.length > leer.zeilen.length || art === 'UNKLAR', 'Probe: der Import steht im Stapel');
+    for (const t of ['2026-10-14', '2026-10-15']) assert.equal((await zieh(post, importId(t), t)).status, 200);
+    const nach = await export_(fs);
+    assert.equal(nach.status, 200);
+    assert.deepEqual(nach.zeilen, leer.zeilen);
+    assert.equal(nach.warn, leer.warn);
+  });
+}

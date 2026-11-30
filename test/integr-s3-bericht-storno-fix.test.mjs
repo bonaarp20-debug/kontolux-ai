@@ -6,6 +6,7 @@ import * as Steuerkern from '../steuerkern/index.js';
 import { regelPlattformbericht } from '../regel/plattformbericht.js';
 import { legacyHash } from '../regel/drift.js';
 import { kernOptionenFuer } from '../regel/gemeinsam.js';
+import { snapshotFuer } from '../regel/festschreibung-kern.js';
 import { tagesbewegungSchreiben } from '../regel/plattformbericht-daten.js';
 import { appKorrektur } from './integr-s3-bericht-storno-helfer.mjs';
 import { zeile, anfrage, welt, deps, ENV, UID, TAG, P, CONFIG_AN, PROFIL_REGEL, importIdOrakel, anfrageId } from './integr-s3-b9-helfer.mjs';
@@ -184,3 +185,23 @@ test('409 kern_kann_nicht_spiegeln nennt in steuerfaelle nur die nicht auflösba
   assert.deepEqual(r.j.steuerfaelle, ['E_INLAND_VORSTEUER']);
   assert.equal(r.j.belege, 1);
 });
+
+// ── S4: Festschreibungs-Snapshot und Zahlenliste mit Paar ──────────────────────────────────────────────────────────────────────────────────
+
+const zeilenAlle = (fs) => [...fs.docs.keys()].filter((p) => p.includes('/dokumente/')).map((p) => ({ id: p.split('/').pop(), daten: fs.lies(p) }));
+for (const art of ['DE_UST_AUSGEWIESEN', 'RC_13B_EU', 'STEUERFREI_LAUT_ANBIETER', 'UNKLAR']) {
+  test(`S4 Snapshot (${art}): Festschreibungs-Snapshot und Zahlenliste (ust-2026-Q4, euer-2026-10) nach dem Rückzug gleich dem ohne Import, ohne Beleg-IDs des Paars`, async () => {
+    const ohne = welt({ steuerart: art }); ohne.setze(P.beleg('beleg_webhook_TEST_0001'), ORIG);
+    const fs = await gebucht(art);
+    const vor = snapshotFuer(zeilenAlle(fs), PROFIL_REGEL, 'ust-2026-Q4', { optionen: OPT });
+    assert.equal((await post(fs, zieh())).status, 200);
+    for (const periode of ['ust-2026-Q4', 'euer-2026-10']) {
+      const a = snapshotFuer(zeilenAlle(fs), PROFIL_REGEL, periode, { optionen: OPT });
+      const b = snapshotFuer(zeilenAlle(ohne), PROFIL_REGEL, periode, { optionen: OPT });
+      const norm = (x) => JSON.stringify({ ...x, gelesen: 0, gerechnet: 0 });
+      assert.equal(norm(a), norm(b), periode);
+      assert.equal(a.beleg_ids.some((i) => i.startsWith('beleg_pb')), false, periode);
+    }
+    if (art !== 'STEUERFREI_LAUT_ANBIETER') assert.notEqual(JSON.stringify({ ...vor, gelesen: 0, gerechnet: 0 }), JSON.stringify({ ...snapshotFuer(zeilenAlle(ohne), PROFIL_REGEL, 'ust-2026-Q4', { optionen: OPT }), gelesen: 0, gerechnet: 0 }), 'Probe: der Import stand vorher im Snapshot');
+  });
+}
