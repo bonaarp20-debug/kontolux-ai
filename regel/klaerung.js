@@ -34,7 +34,7 @@ import { klaerungSperrCode } from './erstattung-korrektur.js'; // Stufe 2b-I (S0
 export const KLAERUNG_MAX = 100;
 export const KLAERUNG_WAHLEN = Object.freeze({
   eingang: Object.freeze(['inland_19', 'inland_7', 'ohne_ust_ausgewiesen', 'reverse_charge_eu', 'reverse_charge_drittland']),
-  ausgang: Object.freeze(['inland_19', 'inland_7']),
+  ausgang: Object.freeze(['inland_19', 'inland_7', 'ohne_ust_ausgewiesen']), // P1b: Kleinunternehmer-Einnahme (Kern: A_KU); bei Regelbesteuerten ergibt es UNBEKANNT / satz_0_ohne_angabe, also nicht_aufloesbar
 });
 // Gründe, die eine Steuerwahl auflöst (gleich regel/sammelklaerung.js KLAERBAR in der App); Details, die sie nie auflöst
 export const KLAERBARE_GRUENDE = Object.freeze(['satz_fehlt', 'mwst_keine_mehrdeutig', 'reverse_charge_herkunft', 'steuerfall_nicht_gewaehlt']);

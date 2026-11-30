@@ -7787,7 +7787,7 @@ export const steuerkernZaehler = { laeufe: 0, mit_hinweisen: 0, fehler: 0, codes
 
 // Altfelder des Workers (Brutto-Betrag in EUR, mwst_satz-String) auf die Eingabe des Kerns abbilden. Nur Rohwerte, nichts erfunden:
 // unbekannter oder mehrdeutiger Satz ('keine', leer, sonstiges) wird zu 'weiss_nicht'; ein Leistungsdatum gibt es hier nicht.
-export function steuerkernEingabeAusBeleg(weg, b, stichtag) {
+export function steuerkernEingabeAusBeleg(weg, b, stichtag, profil = null) {
   const typ = String(b?.typ || 'rechnung_eingehend');
   const ausgang = typ === 'rechnung_ausgehend' || typ === 'mahnung_ausgehend';
   const brutto = Steuerkern.euroZuCent(parseFloat(b?.betrag));
@@ -7805,6 +7805,11 @@ export function steuerkernEingabeAusBeleg(weg, b, stichtag) {
   if (iso(b?.datum)) eingabe.rechnungsdatum = iso(b.datum);
   // Klärungsweg P1 (K6): Webhook-Einnahme im Kern-Modus 'an' bringt ihr Rechnungs- und Leistungsdatum (Bestelltag, sonst Zahltag) mit; nur im Speicher (webhookDatumFuerKern), nie ein Dokumentfeld
   if (iso(b?.webhookTag)) { eingabe.rechnungsdatum = iso(b.webhookTag); eingabe.leistungsdatum = iso(b.webhookTag); }
+  // P1b: Kleinunternehmer-Webhook-Einnahme mit Integrationssatz 'keine': Status am Leistungstag 'ku' (bestätigtes Profil, Kern statusAm) -> Steuerwahl ohne_ust_ausgewiesen (A_KU). Nie geraten:
+  // Regelbesteuerte, unklarer Status, Fremdwährung (Betrag nicht in Euro) und Auslandskunde bleiben bei weiss_nicht (offen wie bisher). Nur mit webhookTag (Webhook-Einnahmen).
+  if (iso(b?.webhookTag) && satz === 'keine' && ausgang && profil && typeof profil === 'object'
+      && !istFremdwaehrungsText(b.buchungstext) && !b.fremdInfo && !(b.plattform_daten && b.plattform_daten.fall === 'auslandskunde')
+      && Steuerkern.statusAm(profil, iso(b.webhookTag)).status === 'ku') eingabe.steuerwahl = 'ohne_ust_ausgewiesen';
   if (b?.bezahlt && brutto !== null) eingabe.zahlung = { datum: iso(b.bezahlt_am) || stichtag, betrag_cent: brutto };
   return eingabe;
 }
@@ -7965,7 +7970,7 @@ async function schreibwegV2(env, weg, userId, token, belegRoh, felder, { nieAble
       env, weg: wegKennung, uid: userId, token, felder, belegRoh, stichtag: berlinDatumAlsString(),
       // BP-21a-W: Plattformbeleg mit Feature 'plattform' an bringt gegenpartei (Länder, USt-IdNr., unternehmer) in die Kern-Eingabe
       // Mischsatz B: belegRoh.mischsatzB (nur bei einer Variante-B-Bestellung gesetzt) bringt Positionen je Satz und Bestelltag in die Eingabe; sonst dasselbe Objekt wie bisher
-      eingabeFn: plattformDaten ? (w, b, st) => mischsatzBEingabe(plattformEingabe(steuerkernEingabeAusBeleg(w, b, st), plattformDaten), b && b.mischsatzB) : steuerkernEingabeAusBeleg,
+      eingabeFn: plattformDaten ? (w, b, st, p) => mischsatzBEingabe(plattformEingabe(steuerkernEingabeAusBeleg(w, b, st, p), plattformDaten), b && b.mischsatzB) : steuerkernEingabeAusBeleg,
       fetchFn: (...a) => fetch(...a), nieAblehnen, zeit: new Date().toISOString(),
     });
     // R-PLF-04: Auslandskunde -> UNBEKANNT mit Grund auslandskunde (nur Grund/Detail, nie Beträge), REST-Felder neu kodieren
