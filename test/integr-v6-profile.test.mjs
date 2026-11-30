@@ -26,7 +26,7 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
 const sha = (t) => createHash('sha256').update(t, 'utf8').digest('hex');
 
 const NEU = {
-  shopify: ['shopify_zahlungen', 'offiziell', 'Shopify'], mollie: ['mollie_abrechnung', 'offiziell', 'Mollie'], sumup: ['sumup_transaktionen', 'dritt', 'SumUp'],
+  shopify: ['shopify_zahlungen', 'offiziell', 'Shopify'], mollie: ['mollie_abrechnung', 'teils_offiziell', 'Mollie'], sumup: ['sumup_transaktionen', 'dritt', 'SumUp'],
   digistore24: ['digistore24_bericht', 'vermutet', 'Digistore24'], copecart: ['copecart_bericht', 'teils_offiziell', 'CopeCart'],
 };
 const HINWEIS_V1 = 'bericht-ungeprueft-v1';
@@ -305,8 +305,8 @@ test('V6 Endpunkt buchen: jeder Beleg trägt bericht.pruefstufe ungeprueft und z
   assert.equal(Object.hasOwn(r2.j, 'pruefstufe'), false);
 });
 
-test('V6 Endpunkt buchen: RC_13B_EU ist für die fünf nicht buchbar (Anbieterland unbelegt): gebuehren_offen ANBIETER_LAND_FEHLT, kein Gebührenbeleg', async () => {
-  for (const p of Object.keys(NEU)) {
+test('V6 Endpunkt buchen: RC_13B_EU ist für die buchbaren Profile (Shopify, Mollie) nicht buchbar (Anbieterland unbelegt): gebuehren_offen ANBIETER_LAND_FEHLT, kein Gebührenbeleg', async () => {
+  for (const p of ['shopify', 'mollie']) {
     const fs = weltV6(p, { steuerart: 'RC_13B_EU' });
     const z = zeileV6(p, { ref: 'TEST_v6_0010', brutto: 5000, gebuehr: -150 });
     const r = await post(fs, anfrageV6('buchen', [z], p, { bestaetigungen: { gebuehr_steuerart: { wert: 'RC_13B_EU', hinweis_version: '2026-11-1', gebuehr_summe_cent: 150 }, einnahme_fehlt: true } }));
