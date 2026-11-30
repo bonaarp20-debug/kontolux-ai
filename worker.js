@@ -5291,6 +5291,7 @@ async function handleDatevExport(body, env, cors = {}) {
     // Bericht-Storno (Kern 2026.11.28-29, Paket 3): Ein zurückgezogener Plattform-Bericht-Import besteht aus Berichtbeleg (beleg_pb_) und Storno-Gegenbeleg (beleg_pbs_). Der Kern rechnet das Paar
     // auf null (Steuerkern.berichtStornoPaarIds, dieselbe Paarbildung); auch der Stapel nimmt beide heraus, sonst bliebe die Gebühr stehen und die Korrekturlogik unten meldete einen Storno ohne
     // Rückzahlung. Ohne beleg_pbs_ (fast immer) bleibt die Liste unverändert. Das Paar liegt am selben Tag, also im selben Lesebereich.
+    let berichtPaarIdSet = new Set();
     if (dokDocs.some((d) => datevDokId(d).startsWith('beleg_pbs_'))) {
       // wie der Kern: alle Korrekturbelege zählen (eine lebende Korrektur auf Original oder Storno lässt das Paar stehen); gelöscht oder storniert ist wirkungslos (Drift, statusUebernehmen), außer der bezahlten, stornierten Ausgangsrechnung
       const paarKandidaten = [];
@@ -5303,8 +5304,8 @@ async function handleDatevExport(body, env, cors = {}) {
         const stornoBezahlt = firestoreValue(f.storniert) === true && firestoreValue(f.bezahlt) === true && firestoreValue(f.typ) === 'rechnung_ausgehend';
         paarKandidaten.push({ schema_version: 2, id, steuer: weg && !stornoBezahlt ? { ...steuer, wirkungslos: true } : steuer });
       }
-      const paarIds = new Set(Steuerkern.berichtStornoPaarIds(paarKandidaten));
-      if (paarIds.size) dokDocs = dokDocs.filter((d) => !paarIds.has(datevDokId(d)));
+      berichtPaarIdSet = new Set(Steuerkern.berichtStornoPaarIds(paarKandidaten));
+      if (berichtPaarIdSet.size) dokDocs = dokDocs.filter((d) => !berichtPaarIdSet.has(datevDokId(d)));
     }
 
     // kunde_id (Beleg) -> Kundennummer (Kundenstamm), nur wenn eine Kundennummer gepflegt ist —
@@ -5514,6 +5515,7 @@ async function handleDatevExport(body, env, cors = {}) {
       }
       const fehlend = [...noetig].filter((id) => !vorhanden.has(id));
       if (fehlend.length) dokDocs = datevNachName([...dokDocs, ...await datevNachladen(userId, 'dokumente', fehlend, authHeader)]);
+      if (berichtPaarIdSet.size) dokDocs = dokDocs.filter((d) => !berichtPaarIdSet.has(datevDokId(d))); // Zeitraum-Modus: das Nachladen der Originale (Bezug einer Korrektur) holte ein herausgenommenes Paar zurück
       // Kunden: nur die, auf die ein geladener Beleg zeigt (die Nummer steht nur in "Diverse Adressnummer" bei Einnahmen, die Menge der Verweise ist ein Obermaß)
       const kundenIds = new Set();
       // O18a N2: auch eine nicht-Text-kunde_id (Zahl) zählt: der volle Modus findet den Kunden über die Textumwandlung des Schlüssels (kundenNummerById[k]), also hier ebenso
