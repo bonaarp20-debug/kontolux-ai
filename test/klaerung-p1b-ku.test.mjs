@@ -30,7 +30,7 @@ test('Kleinunternehmer, Satz keine, alle sieben Handler: A_KU, kein Blocker, kei
   assert.equal(ws.filter((w) => w.welt === 'ust' && [81, 86].includes(w.kz) && w.status === 'berechnet').length, 0, 'keine Kz 81/86');
   const euer = Steuerkern.euerFuer(ws, PROFIL_KU, 2026);
   assert.equal(euer.zeilen.some((z) => z.kz === 140 && z.betrag_cent > 0), false, 'keine vereinnahmte Umsatzsteuer');
-  assert.equal(euer.zeilen.filter((z) => z.spalte === 'einnahme').reduce((a, z) => a + z.betrag_cent, 0), 7 * 11900, 'volle Einnahmen (brutto = netto)');
+  assert.equal(euer.zeilen.filter((z) => z.spalte === 'einnahme').reduce((a, z) => a + z.betrag_cent, 0), 5 * 11900 + 2 * 10000, 'volle Einnahmen (brutto = netto; Digistore24 und CopeCart: Verkäuferanteil 100,00)');
 });
 
 test('Regelbesteuerter mit Satz keine: NICHT A_KU, bleibt offen (steuerfall_nicht_gewaehlt), klärbar mit 19/7', async () => {
@@ -84,4 +84,12 @@ test('Klärung: Wahl ohne_ust_ausgewiesen für Einnahmen: Kleinunternehmer -> ge
   assert.equal(k(PROFIL).code, 'nicht_aufloesbar');
   const r = k(PROFIL_KU);
   assert.equal(r.code, 'geklaert');
+});
+
+test('Kleinunternehmer mit Integrationssatz 19: wird nicht still zu A_KU (Steuerausweis eines Kleinunternehmers bleibt SPERRE_STUFE4, wie im Kern vorgesehen)', async () => {
+  aufbau({ profil: PROFIL_KU });
+  config('stripe', { stripe_signing_secret: S(SS) }, '19');
+  const body = JSON.stringify({ id: 'evt_k19', type: 'payment_intent.succeeded', livemode: true, data: { object: { id: 'pi_k19', amount_received: 11900, currency: 'eur', created: Math.floor(Date.parse('2026-10-20T10:00:00Z') / 1000) } } });
+  await post('stripe', body, stripeSigniert(body, SS));
+  assert.notEqual(dek(belege('stripe_webhook')[0]).steuer.steuerfall, 'A_KU');
 });

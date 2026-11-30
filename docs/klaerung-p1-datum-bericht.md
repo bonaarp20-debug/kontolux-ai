@@ -100,3 +100,30 @@ Nur bei Kern-Modus „an“ (Umgebungsvariable `STEUERKERN_MODUS=an` UND `config
 1. Tests (rot)
 2. Umsetzung, Ausnahmen, angepasste Tests
 3. DATEV-/Voranmeldungs-/EÜR-Tests mit echtem Kern, gemeinsamer Helfer, Bericht
+
+---
+
+# P1b: Kleinunternehmer-Webhook-Einnahmen (Nachtrag 30.11.2026)
+
+## Änderung
+
+- `steuerkernEingabeAusBeleg(weg, b, stichtag, profil)`: bei einer Webhook-Einnahme (mit `webhookTag`) mit Integrationssatz `keine` und Status `ku` am Leistungstag (Kern `statusAm`, bestätigtes Profil) wird die Steuerwahl `ohne_ust_ausgewiesen` gesetzt, der Kern liefert `A_KU`. `regel/schreibweg-v2.js` reicht das Profil als vierten Parameter an `eingabeFn` weiter (Kern unverändert).
+- Nie geraten, bleibt offen wie bisher (`weiss_nicht`): Regelbesteuerte, Status unklar oder vor dem ersten Eintrag, Profil unbestätigt (dann gar kein Steuerteil), Fremdwährung (Text oder `fremdInfo`), Auslandskunde (`plattform_daten.fall`), Integrationssatz 19/7 bei Kleinunternehmer (bleibt `SPERRE_STUFE4`, § 14c, wie vom Kern vorgesehen).
+- `regel/klaerung.js`: Worker nimmt in der Klärung für Einnahmen zusätzlich `ohne_ust_ausgewiesen` an (Altbelege eines Kleinunternehmers). Bei Regelbesteuerten ergibt es `UNBEKANNT / satz_0_ohne_angabe`, also `nicht_aufloesbar` (getestet).
+
+## Tests
+`test/klaerung-p1b-ku.test.mjs` (9 Tests; erst rot im eigenen Commit: 3 rot). Echter Kern: alle sieben Handler `A_KU`, keine Kz 81/86, keine EÜR-Zeile 140, Einnahmen 5 x 119,00 + 2 x 100,00 (Verkäuferanteil) = 795,00; Drift gültig. Mutationen (Status egal, Fremdwährung, Ausland, Satz egal): je 1 Test rot. Kern aus: Dokument ohne `datum`, `steuer`.
+Volllauf: `npm test` 2101 von 2101 grün, DATEV-Block 156 von 156, `test-skripte` 18 ok; `deploy-check` siehe Rückbericht. Steuerkern unverändert.
+
+## Nicht gemacht / offen
+- **App-Oberfläche der Sammelklärung**: In `regel/sammelklaerung.js` (App) bietet `WAHLEN.ausgang` weiter nur 19/7. Eine Option „Rechnung ohne Umsatzsteuer (Kleinunternehmer)“ nur für Kleinunternehmer-Konten braucht Profilbezug in der App-UI und eigene Tests; nicht gebaut (Zeitrahmen). Der Worker nimmt die Wahl schon an. Für neue Webhook-Belege ist die UI-Option nicht nötig (sie sind direkt `A_KU`); nötig nur für Altbelege `datum_fehlt` und Fälle offen gebliebener Kleinunternehmer-Belege.
+- Kleinunternehmer mit Firmenkunde (E7, `ust_unklar`), Variante A, Fremdwährung, Ausland bleiben offen (Ausweg P2).
+
+## Frage an Jona (Zweifel 2): Feature `plattform` aus, französischer Kunde
+- Heutiges Altverhalten (Kern aus): Der Beleg hat den Satz der Integrationseinstellung (19 %) und zählt als deutscher Umsatz in Kz 81. Der Worker kennt ohne Feature `plattform` das Kundenland nicht.
+- Mit Kern „an“ und P1 gilt jetzt dasselbe (A_INLAND_19). Vorher stand er nur wegen des Datumsmangels offen.
+- Richtig wäre: Verkauf an Privatkunden in der EU unter der Lieferschwelle: deutsche USt (also 19 % korrekt, oft); über der Grenze oder bei Firmenkunden mit USt-IdNr. andere Behandlung. Ohne Landesangabe kann Kontolux das nicht wissen.
+- Vorschlag: Feature `plattform` für alle Konten mit Kern „an“ voraussetzen (Kern-Schalter und `plattform` zusammen einschalten), statt Kern „an“ ohne Länderwissen laufen zu lassen. Entscheidung Jona.
+
+## Später bezahlen (Zweifel 3): Erkennungsmerkmale, soweit im Code belegt
+Der Beleg bleibt dann offen (Ausweg P2 `beleg_klaeren`). Heute erkannt wird nur bei Shopify: `payment_gateway_names` mit `manual` ist in den Tests als „Kauf auf Rechnung“ (Variante A) verwendet (`test/mischsatz-b.test.mjs`, „Kauf auf Rechnung (Gateway manual)“); `shopifyGatewayUnbekannt` kennt Klarna/Geschenkkarte als nicht erkanntes Gateway. Für Stripe (`payment_method_types` mit `klarna`, `customer_balance`), PayPal, Mollie (`method`: `klarna`, `banktransfer`, `payafterdelivery`), Digistore24, CopeCart, Ablefy (Rechnungskauf) ist im Worker KEIN Erkennungsmerkmal gelesen oder belegt; ich nenne sie nicht als Tatsache. Umsetzung (nicht gebaut): Merkmal je Plattform erst aus echten Payloads belegen, dann diese Belege wie `ust_unklar` ausnehmen.
