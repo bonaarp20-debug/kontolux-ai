@@ -47,11 +47,28 @@ Aus: Anfrage 503, nichts ändert sich; alle anderen Aktionen und Routen laufen d
 7. Erstattungen zur Bestellung: bleiben `original_satz_unklar` (P4).
 8. Aufwand: etwa 2 bis 3 Personentage mit Tests, plus Entscheidung zu Punkt 4.
 
+## Fixrunde 3 (nach der Opus-Gegenlesung)
+
+Vorab: `klaerung-p1-datum` (P1b, `59c21c1`) ist per Merge im Zweig (Merge-Commit `a1b4b83`, ohne Konflikt, `npm test` danach grün: 2132/2132).
+
+- **M1** zu niedrige Umsatzsteuer: bei signierten Plattformdaten und Steuer des Nutzers mehr als 1 Cent je Satz unter der Plattform: 409 `abweichung_bestaetigung_fehlt` mit beiden Werten, Pflichtbestätigung `abweichung_bestaetigt`; Antwort und Vorschau liefern die Abweichungen (mit Steuerwerten). Getestet: 7 % statt 19 % (Plattform 5,51 €, Nutzer 2,26 €), bestätigt, Gegenrichtung ohne Rückfrage.
+- **M2** Kleinunternehmer E7 mit deutscher USt-IdNr. und Rechnungsland DE: klärbar; ausländische USt-IdNr. und Regelbesteuerte bleiben gesperrt.
+- **S1** `update_time` nach der Idempotenz (Klärung) und nach `nicht_geklaert` (Rücknahme): Wiederholung nach Netzabbruch bleibt `bereits_geklaert` beziehungsweise `nicht_geklaert`.
+- **S2** Datum in anderem Voranmeldungszeitraum als Bestell-/Zahltag: Pflichtbestätigung `datum_abweichung_bestaetigt` (Test: Zahlung 26.10.2026, Rechnungsdatum 05.01.2026; gleiches Quartal ohne Rückfrage).
+- **S3** Signatur da, Schlüssel fehlt im Worker: 503 `PLATTFORM_SCHLUESSEL_FEHLT`, nicht "nur Nutzerwerte".
+- **S4** ungeprüfte Plattformdaten mit Auslandshinweis: nur Warnung `hinweis_ausland_ungeprueft` (Vorschau, Antwort, Beleg), Klärung bleibt zulässig.
+- **S5** `ku_einnahme` für jeden offenen Beleg im Kleinunternehmer-Konto (Mischbestellung getestet). Satz offen ("keine") ist im Kleinunternehmer-Konto seit P1b schon `A_KU`, dort gibt es nichts zu klären. Statusnamen: `status_kleinunternehmer`, `status_nicht_kleinunternehmer`. Jeder offene Fall hat im Vertrag (Abschnitt 13) einen benannten Ausweg oder "bleibt offen mit Anleitung".
+- **S6** Versand-Vorschlag: nur im Vertrag beschrieben (Datenquelle fehlt: Ware und Versand sind in den gespeicherten Positionen zusammengefasst; ein signiertes Feld im Shopify-Handler wäre nötig). Der Shopify-Handler wurde nicht angefasst.
+- **S7** Rücknahme lehnt ab, wenn eine Erstattung verweist (`erstattung_verknuepft`, zwei Abfragen, beide Verweisformen getestet).
+- **S8** Warntext ergänzt: Kontolux rechnet diese Steuer nicht aus und meldet sie nicht (Kz 69).
+- **Nits**: Vorschau meldet Festschreibung (neu und alt) als `GESPERRT`; `netto_passt_nicht` getestet; Idempotenz mit `update_time` getestet; Kommentar im Kopf der Datei aktualisiert; Vertragsabschnitte neu geordnet; Vertrag Abschnitt 14 für P3 (Anzeige, Fehlercode-zu-Text, Versand-Datenquelle).
+- Mutationsproben (je roter Test): Pflichtbestätigung M1, Datum S2, Schlüssel S3, USt-IdNr.-Ausnahme M2. Die Flagge `ust_niedriger` je Eintrag ist nur doppelt abgesichert (die Prüfung `ustNiedriger` bleibt über die Liste), eine Einzelmutation fällt nicht auf.
+
 ## Was NICHT gebaut / NICHT geprüft ist (Stand nach Runde 2)
 
 - K3 (siehe Skizze), Fremdwährung, Ausland, Reseller, Erstattungen, Bericht-Sammelbeleg, Sammelbestätigung (P3).
+- Versand-Vorschlag (K1) ist mangels Datenquelle noch nicht im Dialog baubar (Vertrag 14).
 - Rundung: fest 1 Cent je Satz; die Toleranz `ceil(n/2)` der Variante B ist nicht rechenbar, weil die Zeilenzahl nicht gespeichert wird. Bei vielen Zeilen kann der Dialog `ust_cent` weglassen (Kern rechnet).
-- Rücknahme: nicht geprüft wird, ob ein Erstattungsbeleg auf den geklärten Beleg verweist; die Rücknahme würde dann ein Original mit Kern-Positionen ändern, auf das eine Korrektur zeigt.
 - Wiederholung der Rücknahme (gleiche `anfrage_id`) liefert 409 `nicht_geklaert`, nicht 200; die App muss das als erledigt behandeln.
 - Unsignierte Plattformdaten: Ein Altbeleg eines Auslandskunden kann mit deutscher Steuer geklärt werden, wenn der Nutzer `nur_nutzerwerte` bestätigt (so entschieden).
 - K2: Die Steuer nach § 14c (Kz 69) rechnet der Kern nicht; der Beleg zählt als Kleinunternehmer-Einnahme, die mögliche Steuerschuld steht nur als Warnung am Beleg. Der Warntext ist nicht durch den Opus-Review gelaufen.

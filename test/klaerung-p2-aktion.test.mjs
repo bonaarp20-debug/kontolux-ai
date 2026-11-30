@@ -480,7 +480,6 @@ test('K2: nur für Kleinunternehmer am Leistungstag, nur mit ku_einnahme ohne Po
   assert.equal(grund(await reg.rufe('e7', KU_ANG(), { ku_warnung_bestaetigt: true })), 'status_nicht_kleinunternehmer');
   const ku = umgebung({ e7: E7(), normal: BELEG_A() }, { profil: KU_PROFIL });
   assert.equal(grund(await ku.rufe('e7', ANG())), 'fremdwaehrung_oder_unklar', 'Positionen bei ust_unklar bleiben abgelehnt');
-  void 0;
   assert.equal((await ku.rufe('e7', ANG({ ku_einnahme: true }), { ku_warnung_bestaetigt: true })).status, 400);
   assert.equal((await ku.rufe('e7', KU_ANG({ ku_einnahme: false }), { ku_warnung_bestaetigt: true })).status, 400);
   assert.equal((await ku.rufe('e7', KU_ANG(), { ku_warnung_bestaetigt: 'ja' })).status, 400);
@@ -538,8 +537,6 @@ test('M2: Kleinunternehmer E7 mit signierter USt-IdNr. (DE) und Land DE wird als
 
 test('S1: Wiederholung nach Netzabbruch mit update_time des ersten Aufrufs: Klärung = bereits_geklaert, Rücknahme = nicht_geklaert (nicht beleg_geaendert)', async () => {
   const { fs, rufe, zurueck } = umgebung({ b1: BELEG_A() });
-  const ut = fs.rohe ? null : null; void ut;
-  const alt = (await import('./regel-fake-firestore.mjs')).fakeFirestore; void alt;
   const updateTime = (await rufeUpdateTime(fs, 'b1'));
   const id = 'kl-netzabbruch-1';
   assert.equal((await rufe('b1', ANG(), { anfrage_id: id, update_time: updateTime })).json.code, 'geklaert');
@@ -602,12 +599,13 @@ test('S5: ku_einnahme auch für Mischbestellung (gemischt) und Satz offen im Kle
   const r = await rufe('b1', KU_ANG(), { ku_warnung_bestaetigt: true });
   assert.equal(r.json.code, 'geklaert', JSON.stringify(r.json));
   assert.equal(fs.lies(P('b1')).steuer.steuerfall, 'A_KU');
-  assert.match(fs.lies(P('b1')).buchungstext, /nicht aus(?:rechnet| gerechnet)|nicht ausrechnet/);
+  assert.match(fs.lies(P('b1')).buchungstext, /rechnet diese Steuer nicht aus und meldet sie nicht/);
   assert.match(fs.lies(P('b1')).buchungstext, /Kz 69/);
   assert.match(r.json.warnung_14c, /Kz 69/);
   assert.equal((await zurueck('b1')).json.code, 'zurueckgenommen');
   assert.equal(ohneAudit(fs, 'b1'), vorher);
-  assert.equal((await rufe('b2', KU_ANG(), { ku_warnung_bestaetigt: true })).json.code, 'geklaert');
+  // Satz offen ('keine') ist im Kleinunternehmer-Konto seit P1b schon A_KU: nichts zu klären
+  assert.equal(grund(await rufe('b2', KU_ANG(), { ku_warnung_bestaetigt: true })), 'nicht_offen');
 });
 
 test('S7: Rücknahme abgelehnt, wenn eine Erstattung auf den geklärten Beleg verweist (ursprung_id oder steuer.bezug): erstattung_verknuepft', async () => {
