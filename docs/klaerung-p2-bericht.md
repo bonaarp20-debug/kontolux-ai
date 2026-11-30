@@ -33,7 +33,7 @@ Aus: Anfrage 503, nichts ändert sich; alle anderen Aktionen und Routen laufen d
 
 ### Zahlen Runde 2
 - Neue/erweiterte Tests: `klaerung-p2-aktion` 29 Tests, `klaerung-p2-datev` 2 Tests, alle grün (rot-Commit vorweg).
-- `npm test` erster Lauf: 2123 von 2123 und 158 von 158 (DATEV-Gruppe), Testskripte 18 ok. Ein zweiter Lauf (Abschnitt "Läufe" unten) und `deploy-check` siehe Rückbericht.
+- `npm test` erster Lauf: 2123 von 2123 und 158 von 158 (DATEV-Gruppe), Testskripte 18 ok. Weitere Läufe: 2123/2123 und 158/158 (zweiter und dritter Lauf), Testskripte je 18 ok; `scripts/deploy-check.mjs` OK. App und Kern unverändert (Paritätswächter im deploy-check grün).
 - Mutationsproben Runde 2 (je ein roter Test): `beleg_veraendert`-Prüfung, Festschreibung der Rücknahme, Wiederherstellung von `vorher_steuer`, Pflichtbestätigung `nur_nutzerwerte`, Pflichtbestätigung K2. Überlebt: die zusätzliche Prüfung `art === 'klaerungsdialog'` (doppelt abgesichert durch `legacy_vorher`).
 
 ## K3 (0-%-Position als eigener Beleg): Konzeptskizze, nicht gebaut
