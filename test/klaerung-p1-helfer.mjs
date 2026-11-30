@@ -12,6 +12,7 @@ export const PROFIL = {
   versteuerung_verlauf: [{ gueltig_ab: '2026-01-01', art: 'soll' }],
   voranmeldung_verlauf: [{ gueltig_ab: '2026-01-01', zeitraum: 'quartal', dauerfrist: false, quelle: 'elster_bestaetigt' }],
 };
+export const PROFIL_KU = { ...PROFIL, status_verlauf: [{ gueltig_ab: '2026-01-01', status: 'ku', grund: 'beginn' }] };
 export const SS = 'whsec_p1_datum_123456';
 export const SH = 'shopify_secret_p1';
 const PASS = 'digistore_passphrase_p1';
@@ -25,7 +26,7 @@ export function aufbau({ kern = 'an', profil = true } = {}) {
   zuruecksetzenRoh(); plattformCacheLeeren(); delete env.STEUERKERN_MODUS;
   featureSetzen([], 'an', kern === 'an' ? 'an' : 'aus');
   if (kern === 'an') env.STEUERKERN_MODUS = 'an';
-  if (profil) docs.set(`users/${USER}/steuerprofil/aktuell`, kodiereFelder(PROFIL));
+  if (profil) docs.set(`users/${USER}/steuerprofil/aktuell`, kodiereFelder(profil === true ? PROFIL : profil));
 }
 function digistore(felder) {
   const f = Object.fromEntries(Object.entries(felder).filter(([, v]) => v !== undefined));
