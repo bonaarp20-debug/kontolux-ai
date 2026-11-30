@@ -1,4 +1,4 @@
-# Klärungsweg P2: Worker-Aktion `beleg_klaeren` (Bericht)
+# Klärungsweg P2: Worker-Aktion `beleg_klaeren` (Bericht, Runde 1 und 2)
 
 Stand 30.11.2026, Zweig `klaerung-p2-aktion` (aufgebaut auf `klaerung-p1-datum`, Worker `/Users/jona/Desktop/integr-wt10/KontoluxWorker`). Nicht deployt, nicht gepusht, keine Produktionsaufrufe. Der Steuerkern wurde nicht geändert (Paritätswächter App/Worker grün). Vertrag: `docs/klaerung-p2-vertrag.md`.
 
@@ -24,20 +24,37 @@ Klärt einen offenen Webhook-Beleg (Shopify, Mollie, Stripe, PayPal; Einnahme, I
 
 Aus: Anfrage 503, nichts ändert sich; alle anderen Aktionen und Routen laufen den unveränderten Weg (die bestehenden 2110 Tests und Rückfall-Goldens sind grün). Der neue Text am Beleg (nur nach Nutzerbestätigung): "Von dir bestätigt am TT.MM.JJJJ: 19 % (x,xx € brutto) und 7 % (y,yy € brutto)" und, bei Abweichung zur Plattform, "abweichend von den Angaben der Plattform". Der Text ist nicht in der Opus-Wortprüfung gewesen; Test prüft nur die Wörter Steuerberater, korrekt, geprüft. Die Oberfläche (P3) fehlt, die Aktion ist ohne App nicht erreichbar.
 
-## Was NICHT gebaut / NICHT geprüft ist
+## Runde 2 (gleicher Zweig)
 
-- **0-%-Position (K3)**: der Kern rechnet 0 % nicht zusammen mit 19/7 (Probe: `UNBEKANNT satz_fehlt`). Die Aktion lehnt 0 % ab (`null_prozent_nicht_unterstuetzt`). "Eigener Beleg" (zweites Dokument, Brutto des Originals kürzen, Dedup, `plattform_ref`) ist nicht gebaut; Gutschein-Fälle (BO Nr. 9) bleiben offen.
-- **E7 Firmenkunde als Kleinunternehmer-Einnahme mit roter Warnung (K2)**: nicht gebaut (Kleinunternehmer am Tag wird mit `status_nicht_regel` abgelehnt; Belege mit `ust_unklar` ebenso). Offen für ein Folgepaket.
-- **Gegenaktion (Rücknahme)**: nur die Daten stehen am Beleg (Vertrag Abschnitt 5), die Aktion fehlt.
-- Rundung: fest 1 Cent je Satz (eine Position je Satz). Die Toleranz "ceil(n/2) bei n Zeilen" aus Variante B kann der Worker nicht rechnen, weil er die Zeilenzahl nicht speichert; große Bestellungen mit vielen Zeilen und Plattform-Steuer weichen eventuell um mehr als 1 Cent ab. Dann lässt der Dialog `ust_cent` weg (Kern rechnet).
-- Belege mit `plattform_daten` ohne gültige Signatur (zum Beispiel PLATTFORM_DATEN_HMAC_KEY fehlt) werden nie geklärt (`plattform_daten_ungeprueft`). Konzept 2.4 sah dort "nur Nutzerwerte" vor; ich habe die sichere Seite genommen. Entscheidung für Jona offen.
-- Die Plattform-Vorbelegung (Abweichungen zur Plattform) ist nur getestet, soweit der Test sie nicht berührt: kein Test mit signierten Plattformdaten und `positionen` (Abweichungsliste, Audit `abweichungen`). Lücke.
-- Echter Browser, echtes Firestore, Emulator für die Firestore-Regeln, Produktion, Nutzlasten echter Shops: nicht geprüft. Kern-Modus "an" in Produktion unbekannt.
-- Nicht getestet: Beleg aus der Umstellung (`herkunft.weg 'migration'`) und v2-Belege mit altem v1-Hash (`neu_pruefen`) in dieser Aktion; Code läuft über `klaerungsGrundlage` wie die Sammelklärung, aber ohne eigenen Test.
-- `kategorie`/Sachkonto: bleiben unverändert (bei Mischbestellung A keine Kategorie, wie bei B). DATEV-Export eines so geklärten Einzelsatz-Belegs (19 % allein) nicht Ende zu Ende geprüft.
+1. **Gegenaktion** `beleg_klaerung_zuruecknehmen` (Vertrag Abschnitt 11): Rundreise Klären, Zurücknehmen lässt das Dokument unverändert (Tests: v1-A-Beleg, S3-Fall mit Kategorie und Datum, KU-Beleg, Umstellungsbeleg v2, v2 mit altem v1-Hash); Schalter, Festschreibung (neu und alt), `update_time`, Parallelzugriff, Nutzeränderung danach (`beleg_veraendert`, nichts überschrieben), nie geklärt oder schon zurückgenommen (`nicht_geklaert`). Danach lässt sich der Beleg erneut klären.
+2. **Plattformdaten ohne gültige Signatur**: nicht mehr abgelehnt; nur Nutzerwerte, Pflichtbestätigung `nur_nutzerwerte: true`, Vermerk "Beträge von dir eingegeben", keine Vorbelegung und keine Ausschlüsse aus ungeprüften Daten (Vertrag Abschnitt 9).
+3. **K2 E7 Firmenkunde**: `ku_einnahme` mit Pflichtbestätigung, Kern `A_KU` (Beleg-Steuerwahl `ku`, ohne Kern-Änderung), Warnvermerk § 14c und "Steuer im Shop ausschalten" im Vermerk und in der Antwort (Abschnitt 10). Der Zweig `klaerung-p1-datum` (P1b) wurde nur gelesen; ich brauche daraus nichts, weil die Aktion den Status am Leistungstag direkt aus dem Profil liest.
+4. **Testlücken geschlossen**: signierte Plattformdaten (Abweichungsliste je Satz, Audit-Zähler `abweichungen`, Vermerk, Vorschau; Sperren für Ausland, USt-IdNr., `channel_liable`, Fremdwährung); Umstellungsbeleg v2 und v2 mit altem v1-Hash (`neu_pruefen`); DATEV-Ende-zu-Ende mit dem echten Export (`test/klaerung-p2-datev.test.mjs`, in der DATEV-Gruppe von `npm test`): geklärter Einzelsatz 19 % und 7 % je eine Zeile, Mischbestellung zwei Zeilen mit gleicher Belegnummer, Summe 34,50, keine Steuersatz-Warnung.
 
-## Offene Zweifel
+### Zahlen Runde 2
+- Neue/erweiterte Tests: `klaerung-p2-aktion` 29 Tests, `klaerung-p2-datev` 2 Tests, alle grün (rot-Commit vorweg).
+- `npm test` erster Lauf: 2123 von 2123 und 158 von 158 (DATEV-Gruppe), Testskripte 18 ok. Ein zweiter Lauf (Abschnitt "Läufe" unten) und `deploy-check` siehe Rückbericht.
+- Mutationsproben Runde 2 (je ein roter Test): `beleg_veraendert`-Prüfung, Festschreibung der Rücknahme, Wiederherstellung von `vorher_steuer`, Pflichtbestätigung `nur_nutzerwerte`, Pflichtbestätigung K2. Überlebt: die zusätzliche Prüfung `art === 'klaerungsdialog'` (doppelt abgesichert durch `legacy_vorher`).
 
-1. Antwortcode bei geänderter `update_time` des Aufrufers ist `KLAERUNG_ABGELEHNT/beleg_geaendert`, bei einer Änderung zwischen Lesen und Schreiben `PARALLELER_AUFRUF`; die App sollte beide als "Beleg neu laden" behandeln.
-2. Alt-Monatsabschluss und Festschreibung sperren mit `GESPERRT`; die Sammelklärung benutzt dieselbe Logik, aber nicht denselben Code (nachgebaut aus `altMonateSperren`).
-3. P1b (Kleinunternehmer-Einnahmen im Kern-Modus an) läuft parallel im Zweig `klaerung-p1-datum`; bei Überschneidung nur gelesen, `webhookDatumFuerKern` nicht verändert.
+## K3 (0-%-Position als eigener Beleg): Konzeptskizze, nicht gebaut
+
+1. Kern-Grenze: `normalisiereEingabe` rechnet 0 % nicht zusammen mit 19/7 (Probe: `UNBEKANNT satz_fehlt`); 0 % allein geht nur als `A_INLAND_0_PV` mit `bestaetigung_12_abs_3`, Mehrzweck-Gutschein als `gutschein_mehrzweck`. Das Kassenbuch lehnt die Mischung ebenfalls ab (`STEUERFALL_UNZULAESSIG: 0 % nur allein`).
+2. Lösung ohne Kern-Änderung: der Original-Beleg behält die steuerpflichtigen Sätze (19/7) mit gekürztem Brutto, die 0-%-Position wird ein zweiter Beleg `<id>_n0` (gleiche Quelle, `plattform_ref` `<ref>#0`, Typ Einnahme, Brutto = 0-%-Betrag, Steuerwahl je gewählter Art: `gutschein_mehrzweck` oder `inland_0_pv` mit Bestätigung § 12 Abs. 3).
+3. Verknüpfung: beide Belege tragen `klaerung_gruppe` (ID des Originals) und gegenseitig `steuer.migration.klaerung.geschwister`; die Summe beider Brutto muss den ursprünglichen Betrag treffen (Prüfung im Worker).
+4. Offene Frage: Das Original-Brutto (`betrag`) ändert sich. Bank-/Auszahlungsabgleich und Duplikatprüfung (Brutto plus `plattform_ref`) müssen den Zahlbetrag der Plattform weiter über beide Belege zusammen finden.
+5. Zwei Dokumente in einem Schreibvorgang (Original ändern, Geschwister anlegen mit `exists: false`), Audit, `updateTime`-Vorbedingung; Rücknahme löscht das Geschwister und stellt das Original-Brutto wieder her.
+6. Festschreibung für beide Belege prüfen; die Rücknahme darf das Geschwister nur löschen, wenn es nicht festgeschrieben und nicht verändert ist.
+7. Erstattungen zur Bestellung: bleiben `original_satz_unklar` (P4).
+8. Aufwand: etwa 2 bis 3 Personentage mit Tests, plus Entscheidung zu Punkt 4.
+
+## Was NICHT gebaut / NICHT geprüft ist (Stand nach Runde 2)
+
+- K3 (siehe Skizze), Fremdwährung, Ausland, Reseller, Erstattungen, Bericht-Sammelbeleg, Sammelbestätigung (P3).
+- Rundung: fest 1 Cent je Satz; die Toleranz `ceil(n/2)` der Variante B ist nicht rechenbar, weil die Zeilenzahl nicht gespeichert wird. Bei vielen Zeilen kann der Dialog `ust_cent` weglassen (Kern rechnet).
+- Rücknahme: nicht geprüft wird, ob ein Erstattungsbeleg auf den geklärten Beleg verweist; die Rücknahme würde dann ein Original mit Kern-Positionen ändern, auf das eine Korrektur zeigt.
+- Wiederholung der Rücknahme (gleiche `anfrage_id`) liefert 409 `nicht_geklaert`, nicht 200; die App muss das als erledigt behandeln.
+- Unsignierte Plattformdaten: Ein Altbeleg eines Auslandskunden kann mit deutscher Steuer geklärt werden, wenn der Nutzer `nur_nutzerwerte` bestätigt (so entschieden).
+- K2: Die Steuer nach § 14c (Kz 69) rechnet der Kern nicht; der Beleg zählt als Kleinunternehmer-Einnahme, die mögliche Steuerschuld steht nur als Warnung am Beleg. Der Warntext ist nicht durch den Opus-Review gelaufen.
+- Wortregel-Review der Vermerktexte steht aus (Test prüft nur Steuerberater, korrekt, geprüft).
+- Echter Browser, echtes Firestore, Emulator der Firestore-Regeln, Produktion, echte Shop-Nutzlasten: nicht geprüft.
+- `kategorie`/Sachkonto bleiben unverändert.

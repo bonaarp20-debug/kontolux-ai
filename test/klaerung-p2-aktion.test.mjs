@@ -275,7 +275,8 @@ test('Versand-Vorschlag (K1): anteilig nach Warenwert, Cent-Rundung nach größt
 
 
 const auditListe = (fs) => fs.pfade(`users/${UID}/audit_v2/`).map((p) => fs.lies(p));
-const ohneAudit = (fs, id) => JSON.stringify(fs.lies(P(id)));
+const kanon = (x) => (Array.isArray(x) ? x.map(kanon) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, kanon(x[k])])) : x);
+const ohneAudit = (fs, id) => JSON.stringify(kanon(fs.lies(P(id))));
 
 // ---------------------------------------------------------------------------------------------
 // Runde 2 (1): Gegenaktion
