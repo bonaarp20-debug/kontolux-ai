@@ -53,8 +53,20 @@ Darum, am Anfang von `alleWirkungen` (vor allen anderen Schritten):
 
 ## 5. Risiken
 
-1. **Kern -29 muss in App und Worker zugleich laufen.** Ein Client mit Kern -28 rechnet ein Paar weiter wie bisher (Original bleibt, Storno vorläufig). Darum: erst App mit Kern -29 ausrollen, dann den Worker mit `zurueckziehen`; Deploy-Reihenfolge im Bericht.
+1. **Kern -29 muss in App und Worker zugleich laufen.** Ein Client mit Kern -28 rechnet ein Paar weiter wie bisher (Original bleibt, Storno vorläufig). Darum eine feste Reihenfolge: Worker, dann App, dann erst der Schalter `bericht_import` (bis dahin ist `zurueckziehen` für niemanden erreichbar); Details im Bericht.
 2. **Rückwirkende Änderung eines Zeitraums.** Das Paar nimmt die Wirkung im Zeitraum des Originals zurück (wie der Kassen-Storno). Ist die Voranmeldung schon abgegeben, ist eine berichtigte Voranmeldung nötig. Festschreibung schützt, ein Hinweistext dazu gehört in die Oberfläche (nicht in diesem Paket).
 3. **Echtheit.** Der Kern prüft keine Signatur. Er verlässt sich darauf, dass nur der Worker `beleg_pbs_` anlegt (App-Regel, oben) und dass die Dokumente gesperrt sind.
 4. **Spurlos in den Zahlenlisten.** Das Paar taucht in Kennzahlen und Zahlenlisten nicht mehr auf. Nachvollziehbar bleibt es über Beleg, Gegenbeleg (`storno_von`, `storno_am`), Protokoll `tage_zurueckgezogen` und das Änderungsprotokoll `bericht_zurueckziehen`.
 5. **Größere Eingriffe wären nötig,** wenn die Gegenprobe oder der Rückfalltest zeigt, dass andere Pfade (OSS-Vorbereitung, Anlagegut, `geschenkePruefen`) die Belege vor dem Paar sehen. Deshalb sitzt die Neutralisierung ganz am Anfang. Zeigt ein Test das Gegenteil, wird nur der sichere Teil gebaut und gemeldet.
+
+## 6. Nachtrag Fixrunde (30.11.2026, nach der Opus-Gegenlesung)
+
+Kern -29 bleibt unverändert (kein Kern -30). Zusätzlich im Worker und in der App:
+
+- **Gegenprobe über den Gesamtbestand (M1a):** Die Gegenprobe rechnet jetzt auch alle Dokumente mit, deren `steuer.bezug.storniert_beleg_id` oder `korrigiert_beleg_id` auf ein Original zeigt (Abfrage über alle Dokumente, nicht nur den Tag). Eine lebende Korrektur lässt das Paar im Kern stehen (Wächter "hängende Korrektur"); der Worker lehnt dann mit `korrektur_vorhanden` ab. Gelöschte oder stornierte Korrekturen zählen nicht (Kern: wirkungslos).
+- **App sperrt Korrektur, Storno und Löschen von Berichtbelegen (M1b):** sonst löste eine Korrektur **nach** dem Rückzug das Paar rückwirkend auf. Serverseitig (Regeln) gibt es dafür keine Sperre, siehe Vertragsvorschlag.
+- **DATEV (M1c):** Die Paarbildung des Stapels sieht alle Korrekturbelege und normalisiert gelöscht/storniert wie der Kern.
+- **Altpfade der App (M2):** Monatsabschluss (`baueEinzelpositionenFuerMonat`) und Dashboard-Schätzung (`berechneUstSchaetzwert`) laufen synchron ohne den Kern und nehmen ein Paar (Storno-Gegenbeleg mit `storniert_beleg_id` auf ein `beleg_pb_`-Original) wie die Kassen-Stornos heraus. Abweichung zur Kern-Paarbildung: Die Altpfade prüfen die Spiegelung nicht (das hat der Worker bei der Aktion mit der Gegenprobe getan); eine später aufgelöste Paarung (Szenario B) kann der Altpfad nicht erkennen, deshalb die App-Sperre.
+- **Hinweis zur Voranmeldung (M3):** 200-Antwort mit `hinweis` und `zeitraeume` für vergangene, nicht festgeschriebene Umsatzsteuer-Zeiträume.
+- **Tagesbewegung (S1):** negative Bewegungen werden bei 0 gekappt. **Grund (S2):** optional, 5 bis 300 Zeichen, als `storno_grund`. **Festschreibung (S3):** Korrekturbeleg als Original und Webhook-Original geprüft, keine Lücke (Korrekturbeleg und Gegenbeleg wirken im selben Zeitraum; der Zeitraum des Webhook-Originals gehört nicht zum Paar).
+- **Nits:** `steuerfaelle` im 409 nennt nur nicht auflösbare Fälle; Fremdwährung ist nie zurückziehbar; Tag-Definition (Kern `leistung.bis`, dann `rechnungsdatum`, dann `wirkdatum`; Worker `tag`) ist für alle Worker-Belege gleich und sonst Gegenprobe-Ablehnung; OSS-Schwelle (`auswertung.js`) liest rohe Belege (Vorbehalt). Alles in `stufe3-bericht-storno-vertragsvorschlag.md`.
