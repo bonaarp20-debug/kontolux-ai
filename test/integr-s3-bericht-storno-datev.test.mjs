@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { regelPlattformbericht } from '../regel/plattformbericht.js';
+import { appKorrektur } from './integr-s3-bericht-storno-helfer.mjs';
 import { zeile, anfrage, welt, deps, ENV, UID, TAG, P, importIdOrakel, anfrageId } from './integr-s3-b9-helfer.mjs';
 const IMP = importIdOrakel({});
 const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -63,4 +64,22 @@ for (const art of ['DE_UST_AUSGEWIESEN', 'RC_13B_EU', 'STEUERFREI_LAUT_ANBIETER'
   const alle = await export_(fs);
   assert.deepEqual(alle.zeilen, leer.zeilen);
   assert.equal(alle.warn, leer.warn);
+});
+
+// M1 (c): Die Paarbildung des Stapels sieht alle Korrekturbelege (wie der Kern): eine lebende Korrektur auf Original oder Storno lässt das Paar stehen, eine gelöschte oder stornierte zählt nicht.
+const belegIdVon = (fs) => [...fs.docs.keys()].find((p) => p.includes('/dokumente/beleg_pb_')).split('/').pop();
+test('DATEV, Szenario B: Rückzug, danach eine lebende App-Korrektur auf das Original: das Paar bleibt im Stapel stehen (wie im Kern); gelöscht oder storniert: das Paar ist wieder weg', async () => {
+  const leer = await export_((await LAUF('DE_UST_AUSGEWIESEN', [])).fs);
+  const { fs, post } = await LAUF('DE_UST_AUSGEWIESEN', ['2026-10-14']);
+  assert.equal((await zieh(post, importId('2026-10-14'), '2026-10-14')).status, 200);
+  assert.deepEqual((await export_(fs)).zeilen, leer.zeilen, 'Paar weg');
+  const id = belegIdVon(fs);
+  fs.setze(P.beleg('beleg_app_X9'), appKorrektur({ id, ...fs.lies(P.beleg(id)) }, 'beleg_app_X9'));
+  const mit = await export_(fs);
+  assert.ok(mit.zeilen.some((l) => l.includes('PB-20261014')), 'lebende Korrektur: das Paar bleibt im Stapel (Gebühr steht)');
+  for (const feld of [{ deleted: true }, { storniert: true }]) {
+    fs.setze(P.beleg('beleg_app_X9'), { ...appKorrektur({ id, ...fs.lies(P.beleg(id)) }, 'beleg_app_X9'), ...feld });
+    const weg = await export_(fs);
+    assert.equal(weg.zeilen.some((l) => l.includes('PB-20261014')), false, JSON.stringify(feld));
+  }
 });

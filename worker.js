@@ -5292,7 +5292,17 @@ async function handleDatevExport(body, env, cors = {}) {
     // auf null (Steuerkern.berichtStornoPaarIds, dieselbe Paarbildung); auch der Stapel nimmt beide heraus, sonst bliebe die Gebühr stehen und die Korrekturlogik unten meldete einen Storno ohne
     // Rückzahlung. Ohne beleg_pbs_ (fast immer) bleibt die Liste unverändert. Das Paar liegt am selben Tag, also im selben Lesebereich.
     if (dokDocs.some((d) => datevDokId(d).startsWith('beleg_pbs_'))) {
-      const paarKandidaten = dokDocs.filter((d) => /^beleg_pbs?_/.test(datevDokId(d))).map((d) => ({ schema_version: 2, id: datevDokId(d), steuer: datevDekodiereFelder({ steuer: (d.fields || {}).steuer }).steuer }));
+      // wie der Kern: alle Korrekturbelege zählen (eine lebende Korrektur auf Original oder Storno lässt das Paar stehen); gelöscht oder storniert ist wirkungslos (Drift, statusUebernehmen), außer der bezahlten, stornierten Ausgangsrechnung
+      const paarKandidaten = [];
+      for (const d of dokDocs) {
+        const id = datevDokId(d); const f = d.fields || {};
+        const steuer = f.steuer ? datevDekodiereFelder({ steuer: f.steuer }).steuer : null;
+        if (!steuer || typeof steuer !== 'object') continue;
+        if (!/^beleg_pbs?_/.test(id) && !['korrektur', 'storno', 'gutschrift_erteilt', 'gutschrift_erhalten'].includes(steuer.beleg_art)) continue;
+        const weg = firestoreValue(f.deleted) === true || firestoreValue(f.storniert) === true;
+        const stornoBezahlt = firestoreValue(f.storniert) === true && firestoreValue(f.bezahlt) === true && firestoreValue(f.typ) === 'rechnung_ausgehend';
+        paarKandidaten.push({ schema_version: 2, id, steuer: weg && !stornoBezahlt ? { ...steuer, wirkungslos: true } : steuer });
+      }
       const paarIds = new Set(Steuerkern.berichtStornoPaarIds(paarKandidaten));
       if (paarIds.size) dokDocs = dokDocs.filter((d) => !paarIds.has(datevDokId(d)));
     }
