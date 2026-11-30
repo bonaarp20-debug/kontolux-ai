@@ -15,8 +15,8 @@ const UID = 'testKonto0000000000000001';
 const FREMD = 'fremdKonto000000000000001';
 const quelle = (datei) => readFileSync(new URL(`../${datei}`, import.meta.url), 'utf8');
 
-test('Schalter: drei Namen, fehlender Name = aus, AGB-Mindestfassung ist leer (fail-closed)', () => {
-  assert.deepEqual([...FEATURES_BERICHT], ['bericht_import', 'bericht_import_paypal', 'bericht_erinnerung']);
+test('Schalter: vier Namen (Version 6: bericht_import_ungeprueft), fehlender Name = aus, AGB-Mindestfassung ist leer (fail-closed)', () => {
+  assert.deepEqual([...FEATURES_BERICHT], ['bericht_import', 'bericht_import_paypal', 'bericht_erinnerung', 'bericht_import_ungeprueft']);
   assert.equal(AGB_MINDESTFASSUNG_BERICHT, null);
   for (const n of FEATURES_BERICHT) {
     assert.equal(featureAktiv(null, n), false, `${n} ohne Konfiguration`);

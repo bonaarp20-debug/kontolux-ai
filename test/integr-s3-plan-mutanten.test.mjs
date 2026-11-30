@@ -85,7 +85,7 @@ const MUTANTEN = [
   ['M49 Regel ohne_wirkung ohne Dateiprobe (X15)', '&& probe.global && uebertragungOk ? null : \'REGEL_VORZEICHEN\'', "&& uebertragungOk ? null : 'REGEL_VORZEICHEN'"],
   ['M50 reversal gilt wieder als Streit', 'rueckbuch/; // ohne reversal', 'rueckbuch|reversal/; // ohne reversal'],
   // Nachzug auf Vertrag Version 4
-  ['M51 PLAN_VERTRAG_VERSION bleibt 4', 'export const PLAN_VERTRAG_VERSION = 5;', 'export const PLAN_VERTRAG_VERSION = 4;'],
+  ['M51 PLAN_VERTRAG_VERSION bleibt 5', 'export const PLAN_VERTRAG_VERSION = 6;', 'export const PLAN_VERTRAG_VERSION = 5;'],
   ['M52 steuer_einbehalt_cent wird nicht gelesen', 'const steuerEinbehalt = (z) => z.steuer_einbehalt_cent !== undefined && z.steuer_einbehalt_cent !== 0;', 'const steuerEinbehalt = () => false;'],
   ['M53 steuer_einbehalt_cent nur positiv', 'z.steuer_einbehalt_cent !== undefined && z.steuer_einbehalt_cent !== 0;', 'z.steuer_einbehalt_cent !== undefined && z.steuer_einbehalt_cent > 0;'],
   ['M54 campaign fee fehlt in der Liste', "'campaign fee', ", ''],
