@@ -162,7 +162,8 @@ test('S3: nachtrag und zurueckziehen für einen Import mit Protokoll gehen auch 
       assert.notEqual(n.j.feld, 'plattform', `${p} nachtrag ${schalter}`); assert.notEqual(n.j.fehler[0].code, 'UNGEPRUEFT_NICHT_BESTAETIGT', `${p} nachtrag ${schalter}`);
       assert.equal(n.j.feld, 'z', `${p}: die Aktion wurde erreicht (z unbekannt)`);
       const z = await post(fs, { aktion: 'zurueckziehen', anfrage_id: anfrageId('TEST_s3z'), userId: UID, plattform: p, import_id: imp, tag: TAG });
-      assert.deepEqual([z.status, z.j.fehler[0].code, z.j.grund], [409, 'NICHT_ZURUECKZIEHBAR', 'bericht_storno_fehlt'], `${p} zurueckziehen ${schalter}`);
+      // Merge Phase 1: mit Kern -29 (bericht-storno) gibt es die Sperre bericht_storno_fehlt nicht mehr; ein Protokoll ohne Belege wird zurückgezogen (200). Die Absicht des Tests (Aktion wird auch bei Schalter aus und ohne Opt-in erreicht) bleibt.
+      assert.deepEqual([z.status, z.j.ok, z.j.ergebnis], [200, true, 'zurueckgezogen'], `${p} zurueckziehen ${schalter}`);
     }
     // ohne Protokoll: wie bisher
     const fs0 = welt({ config: CONFIG_AN, plattform: p, steuerart: 'STEUERFREI_LAUT_ANBIETER' });
