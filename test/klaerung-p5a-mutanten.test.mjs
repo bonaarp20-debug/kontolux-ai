@@ -14,7 +14,7 @@ for (const n of ['regel', 'steuerkern', 'test']) cpSync(join(wurzel, n), join(di
 cpSync(join(wurzel, 'package.json'), join(dir, 'package.json'));
 for (const f of ['worker.js', 'vpn-netze.js', 'wegwerf-domains.js']) if (existsSync(join(wurzel, f))) cpSync(join(wurzel, f), join(dir, f)); // test/integr-s1-helfer.mjs lädt den Worker
 if (existsSync(join(wurzel, 'node_modules'))) symlinkSync(join(wurzel, 'node_modules'), join(dir, 'node_modules'));
-const TESTS = ['klaerung-p5a-worker', 'klaerung-p5a2-worker', 'klaerung-p5a3-worker', 'klaerung-p2-aktion'].map((n) => join(dir, 'test', `${n}.test.mjs`));
+const TESTS = ['klaerung-p5a-worker', 'klaerung-p5a2-worker', 'klaerung-p5a3-worker', 'klaerung-p5a4-worker', 'klaerung-p2-aktion'].map((n) => join(dir, 'test', `${n}.test.mjs`));
 const TEXT = { 'regel/beleg-klaeren.js': readFileSync(join(wurzel, 'regel/beleg-klaeren.js'), 'utf8'), 'regel/klaerung-bericht.js': readFileSync(join(wurzel, 'regel/klaerung-bericht.js'), 'utf8'), 'regel/plattformbericht-aktionen.js': readFileSync(join(wurzel, 'regel/plattformbericht-aktionen.js'), 'utf8'), 'worker.js': readFileSync(join(wurzel, 'worker.js'), 'utf8') };
 
 function lauf(datei, text) {
@@ -76,8 +76,14 @@ const MUTANTEN = [
   ['M46 Gebühr mit deutscher Umsatzsteuer bei Anbieter im Ausland ohne Bestätigung', K, [["if (anbieterAusland && anbieterBestaetigt !== true) return nein('anbieter_ausland_bestaetigung_fehlt', { anbieter_land: anbieterLand });", '']]],
   ['M47 Markierter Beleg (Netz) ohne Bestätigung „anderer Verkauf“ klärbar', K, [["if (doppeltAktiv && doppeltNetz && !vorschau && doppeltAnderer !== true) return nein('doppelt_bestaetigung_fehlt');", '']]],
   ['M48 Beleg mit Marke „Prüfung nicht möglich“ bleibt gesperrt', K, [['&& !doppeltMarke && d.pruefung_doppelt_unmoeglich !== true))', '&& !doppeltMarke))']]],
-  ['M49 Erstattungen werden gegen Sammelbelege geprüft', W, [["!belegData.erstattungInfo && plattformRefGueltig(belegData.plattformRef) && await klaerungsdialogAn", "plattformRefGueltig(belegData.plattformRef) && await klaerungsdialogAn"]]],
+  ['M49 Erstattungen werden gegen Sammelbelege geprüft', W, [["!belegData.erstattungInfo && KLAER_QUELLEN", "KLAER_QUELLEN"]]],
   ['M50 Shopify speichert die Bestellnummer nicht als zweite Referenz', W, [["belegData.plattformRefAlt = refBereinigen('shopify', payload.name || payload.order_number); }", "}"]]],
+  ['M60 Doppelt-Prüfung läuft auch für Quellen, die nicht klärbar sind (Sackgasse, nur Löschen)', W, [['KLAER_QUELLEN.includes(belegData.quelle) && plattformRefGueltig', 'plattformRefGueltig']]],
+  ['M61 Netz-Marke trägt den Text „dieselbe Zahlung“', W, [["dup.art === 'netz' ? DOPPELT_NETZ_HINWEIS : DOPPELT_HINWEIS", 'DOPPELT_HINWEIS']]],
+  ['M62 Marke „Prüfung nicht möglich“ wird beim Klären nicht erneut geprüft (Treffer ignoriert)', K, [['if (nach) { marke = nach; doppelt = { aktiv: true }; }', '']]],
+  ['M63 Abfragefehler bei der erneuten Prüfung wird übergangen', K, [["if (nach && nach.fehler) return fehlerAntwort(409, 'KLAERUNG_ABGELEHNT', cors, { grund: 'doppelt_pruefung_nicht_moeglich' });", '']]],
+  ['M64 Netz-Prüfung beim Webhook auch für Fremdwährung', W, [['fremdFeld === null && !belegData.fremdInfo && !istFremdwaehrungsText(belegData.buchungstext) ?', 'true ?']]],
+  ['M65 Offen-Hinweis „Prüfung nicht möglich“ bleibt nach der Klärung stehen', K, [[", 'Prüfung auf Doppelzählung nicht möglich'];", '];']]],
   ['M18 Zahlungen aus dem Ausland werden mit deutscher Steuer geklärt', K, [["if (einnahmeOk && bericht.land !== 'DE' && bericht.land !== '-') return nein('ausland');", '']]],
   ['M19 Unbekanntes Land ohne ausdrückliche Bestätigung', K, [["if (landUnbekannt && landBestaetigt !== true) return nein('land_bestaetigung_fehlt');", '']]],
   ['M20 Land-Bestätigung gilt immer', K, [['landBestaetigt: body.land_unbekannt_bestaetigt === true,', 'landBestaetigt: true,']]],

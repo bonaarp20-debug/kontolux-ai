@@ -25,7 +25,7 @@ import { altFestMonate, altMonateSperren } from './klaerung-altmonat.js';
 import { saetzeAm } from './mischsatz-b.js';
 import { istFremdwaehrungstext } from './erstattung-korrektur.js';
 import { plattformDatenDesBelegs } from './plattform-signatur.js';
-import { berichtSammelbelegPruefen, sammelbelegAktiv, istBerichtPraefix, GESPERRT_GRUENDE, DOPPELT_HINWEIS } from './klaerung-bericht.js';
+import { berichtSammelbelegPruefen, sammelbelegAktiv, sammelbelegDoppelt, istBerichtPraefix, GESPERRT_GRUENDE, DOPPELT_HINWEIS } from './klaerung-bericht.js';
 import { STEUERARTEN, ANBIETER_LAND } from './plattformbericht-plan.js';
 const PROFIL_VON_PLATTFORM = Object.freeze({ stripe: 'stripe_payout_itemized', paypal: 'paypal_aktivitaet' }); // Sitz des Anbieters je Plattform (Daten des Plans)
 
@@ -46,11 +46,12 @@ const POSITION_SCHLUESSEL = ['satz_bp', 'brutto_cent', 'ust_cent', 'netto_cent']
 const CENT_MAX = 1000000000;
 // Quellen ohne Wiederverkäufer (Digistore24, CopeCart, Ablefy: eigene Frage, BM 2.2) und ohne SumUp (Kasse)
 const QUELLEN = Object.freeze(['shopify_webhook', 'mollie_webhook', 'stripe_webhook', 'paypal_webhook']);
+export const KLAER_QUELLEN = QUELLEN; // nur für diese Quellen läuft die Doppelt-Prüfung beim Webhook (andere Belege wären danach nicht klärbar)
 // Offen-Gründe des Kerns, die diese Klärung auflöst (Satz fehlt, Satz mehrdeutig, Steuerfall nicht gewählt, Datum fehlt im Kern-Modus an)
 const GRUENDE = Object.freeze(['satz_fehlt', 'mwst_keine_mehrdeutig', 'steuerfall_nicht_gewaehlt', 'datum_fehlt']);
 const NIE_DETAILS = Object.freeze(['mahnung', 'fa_kategorie_mit_satz']);
 const FORMAL = /^PF_(SCHEMA|STEUER|CENT|SUMME|BETRAG_ZU_GROSS|DATUM_FORMAT|SATZ|POSITIONEN|BELEG_ART|RICHTUNG|STEUERFALL)/;
-const HINWEIS_PRAEFIXE = ['Mehrere Steuersätze in dieser Bestellung:', 'Steuersatz offen:', 'Sätze laut', 'Shopify hat deinem Kunden Umsatzsteuer', 'Der Kunde ist ein Unternehmen:', 'Möglicherweise doppelt:'];
+const HINWEIS_PRAEFIXE = ['Mehrere Steuersätze in dieser Bestellung:', 'Steuersatz offen:', 'Sätze laut', 'Shopify hat deinem Kunden Umsatzsteuer', 'Der Kunde ist ein Unternehmen:', 'Möglicherweise doppelt:', 'Prüfung auf Doppelzählung nicht möglich'];
 const KU_WARNUNG = 'ACHTUNG: Hat der Kunde im Shop Umsatzsteuer gezahlt, schuldest du diese als Kleinunternehmer eventuell nach § 14c UStG (Stand 30.11.2026). Kontolux rechnet diese Steuer nicht aus und meldet sie nicht (Kz 69). Bitte die Steuer im Shop ausschalten.';
 // P5a Teil 2 (Punkt 8): Warntext für Berichtszahlungen (nicht „Shop“); im Vertrag Abschnitt 17 wortgleich
 export const KU_WARNUNG_BERICHT = 'ACHTUNG: Hat ein Kunde bei einer dieser Zahlungen Umsatzsteuer gezahlt, schuldest du diese als Kleinunternehmer eventuell nach § 14c UStG (Stand 01.12.2026). Kontolux rechnet diese Steuer nicht aus und meldet sie nicht (Kz 69). Bitte stelle die Steuer bei der Plattform ab.';
@@ -177,8 +178,9 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
     if (!GEBUEHR_STEUERARTEN.includes(angaben.gebuehr_steuerart)) return nein('steuerart_nicht_unterstuetzt');
   }
   // P5a Teil 2: eine als „möglicherweise doppelt“ offen gelassene Zahlung ist erst klärbar, wenn der Sammelbeleg nicht mehr wirkt (Rücknahme, Rückzug, gelöscht)
-  const doppeltMarke = istObjekt(d.moeglicherweise_doppelt) && typeof d.moeglicherweise_doppelt.sammelbeleg_id === 'string';
-  const doppeltNetz = doppeltMarke && d.moeglicherweise_doppelt.art === 'netz'; // Marke nur über Tag und Betrag: der Nutzer kann bestätigen, dass es ein anderer Verkauf ist
+  const markeObj = istObjekt(kontext.marke) ? kontext.marke : d.moeglicherweise_doppelt; // erneut geprüfte Marke „Prüfung nicht möglich“ oder die gespeicherte
+  const doppeltMarke = istObjekt(markeObj) && typeof markeObj.sammelbeleg_id === 'string';
+  const doppeltNetz = doppeltMarke && markeObj.art === 'netz'; // Marke nur über Tag und Betrag: der Nutzer kann bestätigen, dass es ein anderer Verkauf ist
   const doppeltAktiv = doppeltMarke && (!istObjekt(doppelt) || doppelt.aktiv !== false);
   if (doppeltAktiv && !doppeltNetz) return nein('einzelbeleg_doppelt');
   if (doppeltAktiv && doppeltNetz && !vorschau && doppeltAnderer !== true) return nein('doppelt_bestaetigung_fehlt');
@@ -507,10 +509,18 @@ export async function regelBelegKlaeren(body, env, cors = {}, deps = {}) {
     const bericht = await berichtSammelbelegPruefen({ fs, env, uid, id, daten: dok.daten, einzelbelege: true, einzelbelegeOk: body.einzelbelege_ok === true, vorschau }); // P5a: null bei allen anderen Belegen
     if (bericht && bericht.schluessel_fehlt) return fehlerAntwort(503, 'PLATTFORM_SCHLUESSEL_FEHLT', cors);
     const dm = dok.daten.moeglicherweise_doppelt; // Teil 2: Zahlung, die als möglicherweise doppelt offen gelassen wurde
-    const doppelt = istObjekt(dm) && typeof dm.sammelbeleg_id === 'string' ? { aktiv: await sammelbelegAktiv(fs, uid, dm.sammelbeleg_id) } : null;
+    let marke = null;
+    let doppelt = istObjekt(dm) && typeof dm.sammelbeleg_id === 'string' ? { aktiv: await sammelbelegAktiv(fs, uid, dm.sammelbeleg_id) } : null;
+    // Teil 4: Marke „Prüfung nicht möglich“: beim Klären wird die Prüfung nachgeholt und ein Treffer wie eine Marke behandelt
+    if (!doppelt && dok.daten.pruefung_doppelt_unmoeglich === true) {
+      const dd = dok.daten;
+      const nach = await sammelbelegDoppelt({ fs, uid, plattformRef: dd.plattform_ref, plattformRefAlt: dd.plattform_ref_alt, bezahltAm: typeof dd.bezahlt_am === 'string' ? dd.bezahlt_am : null, betragCent: istObjekt(dd.fremd) ? null : Steuerkern.euroZuCent(Number(dd.betrag)) });
+      if (nach && nach.fehler) return fehlerAntwort(409, 'KLAERUNG_ABGELEHNT', cors, { grund: 'doppelt_pruefung_nicht_moeglich' });
+      if (nach) { marke = nach; doppelt = { aktiv: true }; }
+    }
     if (pdGrund === 'schluessel_fehlt') return fehlerAntwort(503, 'PLATTFORM_SCHLUESSEL_FEHLT', cors); // S3: Signatur da, Schlüssel fehlt im Worker: fail-closed, nicht 'nur Nutzerwerte'
     const kontext = { profil, zeit, anfrage_id: body.anfrage_id, festPerioden: [], kernOptionen: undefined, pdGrund, updateTimeErwartet: typeof body.update_time === 'string' ? body.update_time : null, vorschau,
-      nurNutzerwerte: body.nur_nutzerwerte === true, kuBestaetigt: body.ku_warnung_bestaetigt === true, abweichungBestaetigt: body.abweichung_bestaetigt === true, datumAbweichungBestaetigt: body.datum_abweichung_bestaetigt === true, landBestaetigt: body.land_unbekannt_bestaetigt === true, bericht, doppelt, doppeltAnderer: body.doppelt_anderer_verkauf_bestaetigt === true, anbieterBestaetigt: body.anbieter_ausland_bestaetigt === true };
+      nurNutzerwerte: body.nur_nutzerwerte === true, kuBestaetigt: body.ku_warnung_bestaetigt === true, abweichungBestaetigt: body.abweichung_bestaetigt === true, datumAbweichungBestaetigt: body.datum_abweichung_bestaetigt === true, landBestaetigt: body.land_unbekannt_bestaetigt === true, bericht, doppelt, marke, doppeltAnderer: body.doppelt_anderer_verkauf_bestaetigt === true, anbieterBestaetigt: body.anbieter_ausland_bestaetigt === true };
     let e = klaerungBauen(uid, id, dok, body.angaben, kontext);
     let versand = body.versand ? versandVorschlag({ versand_brutto_cent: body.versand.brutto_cent, ware: body.versand.ware }) : null;
     // K1 (P3): ohne Zutun des Aufrufers aus den signierten Plattformdaten (nur Vorschau, nur ein Vorschlag, nie gebucht)

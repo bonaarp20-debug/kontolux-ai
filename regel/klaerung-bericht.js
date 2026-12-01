@@ -26,6 +26,7 @@ export const PLATTFORM_REF_MUSTER = /^[a-z0-9]{3,20}:[A-Za-z0-9_.\-]{1,80}$/; //
 export const REFS_MAX = 5000; // harte Grenze der Zahlungsverweise je Sammelbeleg (Dokumentgröße): darüber 'bericht_zu_viele_zahlungen'. Die Suche nach Einzelbelegen braucht dank Tagesabfrage nur eine Unteranfrage, unabhängig von der Zahl.
 export const EINZEL_MAX = 1500; // Webhook-Belege von drei Tagen, mehr liest die Prüfung nicht: darüber 'bericht_zu_viele_belege'
 export const DOPPELT_HINWEIS = 'Möglicherweise doppelt: Diese Zahlung steht schon in einem von dir geklärten Sammelbeleg aus deinem Plattform-Bericht. Der Beleg zählt nicht in der Umsatzsteuer-Voranmeldung, bis du ihn behandelst.';
+export const DOPPELT_NETZ_HINWEIS = 'Möglicherweise doppelt: Eine Zahlung mit gleichem Betrag am selben Tag steht schon in einem von dir geklärten Sammelbeleg aus einem Plattform-Bericht. Ob es dieselbe Zahlung ist, kann Kontolux nicht erkennen. Der Beleg zählt nicht in der Umsatzsteuer-Voranmeldung, bis du ihn behandelst.';
 export const DOPPELT_FEHLER_HINWEIS = 'Prüfung auf Doppelzählung nicht möglich, bitte klären: Kontolux konnte nicht prüfen, ob diese Zahlung schon in einem Sammelbeleg aus einem Plattform-Bericht steht. Der Beleg zählt nicht in der Umsatzsteuer-Voranmeldung, bis du ihn geklärt oder gelöscht hast.';
 export const GESPERRT_GRUENDE = Object.freeze(['beleg_gesperrt', 'zeitraum_festgeschrieben']);
 const nein = (grund, extra = {}) => ({ ok: false, grund, ...extra });
@@ -69,7 +70,7 @@ export function konfigCacheLeeren() { konfigCache.clear(); }
 async function schalterAn({ token, fetchFn, uid }) {
   const z = konfigCache.get(uid);
   if (z && Date.now() - z.zeit < KONFIG_MS) return z.wert;
-  const wert = await featureAnFuerKonto({ token, fetchFn, uid, name: 'klaerungsdialog', mitAgb: false });
+  const wert = await featureAnFuerKonto({ token, fetchFn, uid, name: 'klaerungsdialog', mitAgb: false, beiFehler: () => { try { console.warn('klaerungsdialog_konfig_fehler ' + JSON.stringify({ folge: 'Doppelt-Prüfung ausgelassen' })); } catch { /* nichts */ } } });
   konfigCache.set(uid, { zeit: Date.now(), wert });
   return wert;
 }
@@ -77,11 +78,11 @@ async function schalterAn({ token, fetchFn, uid }) {
 export async function klaerungsdialogAn({ token, fetchFn, uid }) { try { return (await schalterAn({ token, fetchFn, uid })) === true; } catch { return false; } }
 // Webhook-Seite (writeBelegAsAdmin): gehört die Zahlung zu einem geklärten, wirksamen Sammelbeleg? Dann { sammelbeleg_id, art: 'ref' | 'netz' }, sonst null; bei einem Abfragefehler oder Budgetfehler { fehler: true }
 // (der Aufrufer schreibt den Beleg dann offen mit Hinweis, statt ihn normal zu zählen). Referenz: plattform_ref und die zweite Referenz (Shopify-Bestellnummer); Netz: Zahltag und Betrag. Ohne Schalter null.
-export async function sammelbelegDoppelt({ token, fetchFn, uid, plattformRef, plattformRefAlt, bezahltAm, betragCent, budget = 12 }) {
+export async function sammelbelegDoppelt({ token, fetchFn, uid, plattformRef, plattformRefAlt, bezahltAm, betragCent, budget = 12, fs: schichtVorhanden = null }) {
   let schritt = 'schalter';
   try {
-    if (!(await schalterAn({ token, fetchFn, uid }))) return null;
-    const fs = erzeugeSchicht({ token, fetchFn, budget });
+    if (!schichtVorhanden && !(await schalterAn({ token, fetchFn, uid }))) return null; // mit vorhandener Schicht (Klärung) ist der Schalter schon geprüft
+    const fs = schichtVorhanden || erzeugeSchicht({ token, fetchFn, budget });
     const anfragen = [];
     for (const r of [plattformRef, plattformRefAlt]) if (typeof r === 'string' && PLATTFORM_REF_MUSTER.test(r) && !anfragen.some((a) => a[1] === r)) anfragen.push(['bericht_zahlungsrefs', r, 'ref']);
     if (typeof bezahltAm === 'string' && TAG.test(bezahltAm) && Number.isSafeInteger(betragCent) && betragCent > 0) anfragen.push(['bericht_zahlungsnetz', `${bezahltAm}|${betragCent}`, 'netz']);

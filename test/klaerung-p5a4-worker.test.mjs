@@ -100,7 +100,7 @@ test('Beleg mit Marke pruefung_doppelt_unmoeglich: beim Klären erneute Prüfung
   const rohA = { positionen: [{ satz_bp: 1900, brutto_cent: 2380 }] };
   fs.setze(P.beleg('p_ref'), { ...basis, betrag: 23.8, plattform_ref: 'stripe:pi_TEST_0101' });
   fs.setze(P.beleg('p_netz'), { ...basis, betrag: 23.8, plattform_ref: 'stripe:pi_zz' });
-  fs.setze(P.beleg('p_frei'), { ...basis, betrag: 50, plattform_ref: 'stripe:pi_frei' });
+  fs.setze(P.beleg('p_frei'), { ...basis, betrag: 50, plattform_ref: 'stripe:pi_frei', buchungstext: `Stripe · ${DOPPELT_FEHLER_HINWEIS}` });
   const a = await klaere(fs, 'p_ref', { rechnungsdatum: TAG, ...rohA });
   assert.equal(a.status, 409, JSON.stringify(a.j)); assert.equal(a.j.grund, 'einzelbeleg_doppelt');
   const b = await klaere(fs, 'p_netz', { rechnungsdatum: TAG, ...rohA });
@@ -109,6 +109,7 @@ test('Beleg mit Marke pruefung_doppelt_unmoeglich: beim Klären erneute Prüfung
   assert.equal(b2.status, 200, JSON.stringify(b2.j));
   const c = await klaere(fs, 'p_frei', { rechnungsdatum: TAG, positionen: [{ satz_bp: 1900, brutto_cent: 5000 }] });
   assert.equal(c.status, 200, JSON.stringify(c.j));
+  assert.ok(!fs.lies(P.beleg('p_frei')).buchungstext.includes('Prüfung auf Doppelzählung nicht möglich'), 'der Offen-Hinweis verschwindet mit der Klärung');
   fs.setze(P.beleg('p_fehler'), { ...basis, betrag: 23.8, plattform_ref: 'stripe:pi_fehler' });
   fs.haken.fehler = (url) => (url.includes(':runQuery') ? new Response(JSON.stringify({ error: { code: 500 } }), { status: 500 }) : null);
   const d = await klaere(fs, 'p_fehler', { rechnungsdatum: TAG, ...rohA });
@@ -136,8 +137,11 @@ test('Konfigurations-Cache je Konto: zwei Konten lesen je einmal, nicht eines f�
   assert.equal(n, 2);
 });
 
-test('Bestellnummer mit „#“: die Berichtszeile #1001 wird zu <plattform>:1001 bereinigt und trifft einen Einzelbeleg mit dieser zweiten Referenz', async () => {
-  const { fs, id } = await gebucht([zeile({ ref: '#1001', brutto: 2380, gebuehr: -30, auszahlung_ref: 'po_H', land: DE })]);
+test('Bestellnummer: Berichtszeilen mit „#“ lehnt schon der Import ab (FORM); eine Nummer ohne „#“ trifft einen Einzelbeleg mit der zweiten Referenz (plattform_ref_alt, wie der Shopify-Webhook sie ohne „#“ speichert)', async () => {
+  const fs0 = welt({ config: CONFIG, profil: PROFIL_REGEL, steuerart: 'UNKLAR' });
+  const r0 = await regelPlattformbericht(structuredClone(anfrage('buchen', [zeile({ ref: '#1001', brutto: 2380, gebuehr: -30, land: DE })], { tag: TAG, tage_erwartet: [TAG], zeitraum: { von: TAG, bis: TAG }, bestaetigungen: { gebuehr_steuerart: { wert: 'UNKLAR', hinweis_version: '2026-11-1', gebuehr_summe_cent: 30 }, einnahme_fehlt: true } })), ENV, {}, deps(fs0));
+  assert.equal(r0.status, 400);
+  const { fs, id } = await gebucht([zeile({ ref: '1001', brutto: 2380, gebuehr: -30, auszahlung_ref: 'po_H', land: DE })]);
   fs.setze(P.beleg('b_hash'), { ...ORIG, betrag: 5, bezahlt_am: TAG, plattform_ref: 'stripe:99', plattform_ref_alt: 'stripe:1001' });
   const r = await klaere(fs, id, { rechnungsdatum: TAG, positionen: [{ satz_bp: 1900, brutto_cent: 2380 }] });
   assert.equal(r.status, 409, JSON.stringify(r.j)); assert.equal(r.j.grund, 'bericht_einzelbelege_vorhanden');
