@@ -43,9 +43,10 @@ const verkauf = (o = {}) => zeile({ ref: 'txn_TEST_0301', brutto: 11900, gebuehr
 const erstattungOhneRef = (o = {}) => zeile({ ref: 'txn_TEST_0004', brutto: -11900, gebuehr: 0, art: 'erstattung', art_roh: 'refund', bezug_ref: 'pi_TEST_0001', pruefen: 'OBJEKT_REF_FEHLT', ...o });
 
 // Import, der die Zeilen unter „Prüfen“ stehen lässt (Index p), ohne Belege
-async function importMit(zeilen, { plattform = 'stripe', steuerart = 'UNKLAR', webhook = null, config = CONFIG, profil = PROFIL_REGEL } = {}) {
+async function importMit(zeilen, { plattform = 'stripe', steuerart = 'UNKLAR', webhook = null, webhook2 = null, config = CONFIG, profil = PROFIL_REGEL } = {}) {
   const fs = welt({ config, profil, steuerart, plattform });
   if (webhook) fs.setze(P.beleg('beleg_webhook_TEST_0001'), webhook);
+  if (webhook2) fs.setze(P.beleg('beleg_webhook_TEST_0002'), webhook2);
   const r = await post(fs, anfrage('buchen', zeilen, { plattform }));
   assert.equal(r.status, 200, JSON.stringify(r.j));
   assert.equal(r.j.belege.length, 0, 'Ausgangslage: nichts gebucht');
@@ -221,12 +222,12 @@ test('buchen_als: falsches Vorzeichen (Einnahme als Gebühr) bleibt offen: 409 Z
   assert.equal(abbild(fs), vor);
 });
 
-test('buchen_als verkauf bei möglicher Doppelzählung: bleibt offen (BETRAG_WEICHT_AB), mit deckung_bestaetigt wird gebucht; ohne mögliche Doppelzählung ändert das Feld nichts', async () => {
-  const z = einnahmeUnbekannt({ bezug_ref: 'pi_TEST_0001' }); const { fs } = await importMit([z], { webhook: ORIG({ betrag: 100 }) });
+test('buchen_als verkauf bei möglicher Doppelzählung: bleibt offen (MOEGLICHERWEISE_GEDECKT), mit deckung_bestaetigt wird gebucht; ohne mögliche Doppelzählung ändert das Feld nichts', async () => {
+  const z = einnahmeUnbekannt({ bezug_ref: 'pi_TEST_0001' }); const { fs } = await importMit([z], { webhook: ORIG({ betrag: 100 }), webhook2: ORIG({ betrag: 100 }) });
   const e = { art: 'buchen_als', ziel: 'verkauf', bestaetigt: true }; const best = BEST(60, 'UNKLAR', { einnahme_fehlt: true });
   const vor = abbild(fs);
   const r0 = await entscheide(fs, z.z, e, { bestaetigungen: { einnahme_fehlt: true } });
-  assert.equal(r0.status, 409, JSON.stringify(r0.j)); assert.equal(r0.j.fehler[0].code, 'ZEILE_BLEIBT_OFFEN'); assert.equal(r0.j.pruefen_code, 'BETRAG_WEICHT_AB'); assert.equal(abbild(fs), vor);
+  assert.equal(r0.status, 409, JSON.stringify(r0.j)); assert.equal(r0.j.fehler[0].code, 'ZEILE_BLEIBT_OFFEN'); assert.equal(r0.j.pruefen_code, 'MOEGLICHERWEISE_GEDECKT'); assert.equal(abbild(fs), vor);
   const r = await entscheide(fs, z.z, { ...e, deckung_bestaetigt: true }, { bestaetigungen: best });
   assert.equal(r.status, 200, JSON.stringify(r.j));
   assert.deepEqual(r.j.belege.map((x) => [x.bericht_art, x.summe_cent]).sort(), [['einnahme', 2000], ['gebuehr', 60]]);
@@ -332,15 +333,15 @@ test('ZUSATZBETRAG: ohne die genaue Spaltenliste abgelehnt; mit ihr wird die Zei
 
 // ── Deckung, OBJEKT_REF ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-test('BETRAG_WEICHT_AB: fehlt_buchen rechnet die Deckung neu und bucht Einnahme und Gebühr; ist die Zahlung inzwischen gedeckt, bleibt es bei g ohne Beleg (inzwischen_gedeckt)', async () => {
-  const v1 = verkauf(); const { fs } = await importMit([v1], { webhook: ORIG({ betrag: 100 }) });
-  assert.equal((await vorschau(fs, v1.z)).j.pruefen_code, 'BETRAG_WEICHT_AB');
+test('MOEGLICHERWEISE_GEDECKT: fehlt_buchen rechnet die Deckung neu und bucht Einnahme und Gebühr; ist die Zahlung inzwischen gedeckt, bleibt es bei g ohne Beleg (inzwischen_gedeckt)', async () => {
+  const v1 = verkauf(); const { fs } = await importMit([v1], { webhook: ORIG({ betrag: 100 }), webhook2: ORIG({ betrag: 100 }) });
+  assert.equal((await vorschau(fs, v1.z)).j.pruefen_code, 'MOEGLICHERWEISE_GEDECKT');
   assert.ok((await vorschau(fs, v1.z)).j.erlaubt.includes('fehlt_buchen'));
-  fs.setze(P.beleg('beleg_webhook_TEST_0001'), ORIG({ betrag: 119 })); // inzwischen stimmt der Betrag des Webhook-Belegs
+  fs.setze(P.beleg('beleg_webhook_TEST_0001'), ORIG({ betrag: 119 })); fs.setze(P.beleg('beleg_webhook_TEST_0002'), ORIG({ deleted: true })); // inzwischen gibt es nur noch einen Webhook-Beleg, mit passendem Betrag
   const r = await entscheide(fs, v1.z, { art: 'fehlt_buchen', bestaetigt: true }, { bestaetigungen: BEST(1190, 'UNKLAR', { einnahme_fehlt: true }) });
   assert.equal(r.status, 200, JSON.stringify(r.j)); assert.equal(r.j.grund, 'INZWISCHEN_GEDECKT');
   assert.deepEqual(r.j.belege.map((x) => x.bericht_art), ['gebuehr'], 'die Einnahme ist gedeckt, die Gebühr wird wie im Import gebucht');
-  const v2 = verkauf({ ref: 'txn_TEST_0302' }); const w = await importMit([v2], { webhook: ORIG({ betrag: 100 }) });
+  const v2 = verkauf({ ref: 'txn_TEST_0302' }); const w = await importMit([v2], { webhook: ORIG({ betrag: 100 }), webhook2: ORIG({ betrag: 100 }) });
   const r2 = await entscheide(w.fs, v2.z, { art: 'fehlt_buchen', bestaetigt: true }, { bestaetigungen: BEST(1190, 'UNKLAR', { einnahme_fehlt: true }) });
   assert.equal(r2.status, 200, JSON.stringify(r2.j));
   assert.deepEqual(r2.j.belege.map((x) => [x.bericht_art, x.summe_cent]).sort(), [['einnahme', 11900], ['gebuehr', 1190]]);
@@ -447,4 +448,22 @@ test('Notaus bericht_import_paypal gilt auch für zeile_vorschau und zeile_entsc
     assert.equal(r.status, 403, a); assert.equal(r.j.fehler[0].code, 'PAYPAL_NUR_LESEN', a);
   }
   assert.equal(abbild(fs), vor);
+});
+
+test('M1: BETRAG_WEICHT_AB (Betrag weicht vom vorhandenen Beleg ab) wird nie mit fehlt_buchen oder deckung_bestaetigt überschrieben: kein zweiter Beleg, Erstattung und Einnahme; Weg bleibt schon_erfasst oder nicht_buchen', async () => {
+  const v1 = verkauf(); const { fs } = await importMit([v1], { webhook: ORIG({ betrag: 100 }) });
+  const v = await vorschau(fs, v1.z); assert.equal(v.j.pruefen_code, 'BETRAG_WEICHT_AB');
+  assert.deepEqual(v.j.erlaubt.slice().sort(), ['nicht_buchen', 'schon_erfasst']);
+  const vor = abbild(fs);
+  const a = await entscheide(fs, v1.z, { art: 'fehlt_buchen', bestaetigt: true }, { bestaetigungen: BEST(1190, 'UNKLAR', { einnahme_fehlt: true }) });
+  assert.equal(a.status, 409); assert.equal(a.j.fehler[0].code, 'ENTSCHEIDUNG_NICHT_ERLAUBT');
+  const z2 = einnahmeUnbekannt({ bezug_ref: 'pi_TEST_0001' }); const w = await importMit([z2], { webhook: ORIG({ betrag: 100 }) }); const vor2 = abbild(w.fs);
+  const b = await entscheide(w.fs, z2.z, { art: 'buchen_als', ziel: 'verkauf', deckung_bestaetigt: true, bestaetigt: true }, { bestaetigungen: { einnahme_fehlt: true } });
+  assert.equal(b.status, 409, JSON.stringify(b.j)); assert.equal(b.j.fehler[0].code, 'ZEILE_BLEIBT_OFFEN'); assert.equal(b.j.pruefen_code, 'BETRAG_WEICHT_AB');
+  const r0 = zeile({ ref: 'txn_TEST_0004', brutto: -11900, gebuehr: 0, art: 'erstattung', art_roh: 'refund', objekt_ref: 're_TEST_0004', bezug_ref: 'pi_TEST_0001' });
+  const e = await importMit([r0], { webhook: ORIG() });
+  e.fs.setze(P.beleg('beleg_webhook_TEST_0003'), { typ: 'rechnung_eingehend', betrag: 50, betrag_netto: 50, mwst_satz: 'keine', erstattung: true, bezahlt: true, bezahlt_am: TAG, quelle: 'stripe_webhook', absender: 'Kunde', createdAt: '2026-10-14T09:00:00.000Z', plattform_ref: 'stripe:re_TEST_0004' });
+  const ev = await vorschau(e.fs, r0.z);
+  if (ev.j.pruefen_code === 'BETRAG_WEICHT_AB') assert.ok(!ev.j.erlaubt.includes('fehlt_buchen'));
+  assert.equal(abbild(fs), vor); assert.equal(abbild(w.fs), vor2);
 });

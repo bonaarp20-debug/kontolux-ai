@@ -1,6 +1,6 @@
 vertrag_version: 7
 basis_version: 6
-sha256_inhalt: dd465f3ac958ec3cad76d8784b82e492474370b10adcbf3df7d556da79a6d096
+sha256_inhalt: ea761d87cd1ec516b95938c2b4f59102758ada3abb6514d3a400ae7128315e57
 stand: 2026-12-01
 
 # Datenvertrag Bericht-Import, Ergänzung Version 7 (Entscheidung je Zeile)
@@ -47,7 +47,8 @@ Der Worker bestimmt anhand der **gespeicherten** Zeile, welche Entscheidungen er
 | Prüfen-Code | erlaubt |
 |---|---|
 | `ART_UNBEKANNT` | `schon_erfasst`, `nicht_buchen`, `buchen_als` |
-| `MOEGLICHERWEISE_GEDECKT`, `BETRAG_WEICHT_AB`, `DECKUNG_FEHLT` | `schon_erfasst`, `nicht_buchen`, `fehlt_buchen` |
+| `MOEGLICHERWEISE_GEDECKT`, `DECKUNG_FEHLT` | `schon_erfasst`, `nicht_buchen`, `fehlt_buchen` |
+| `BETRAG_WEICHT_AB` | `schon_erfasst`, `nicht_buchen` (Es gibt schon einen Beleg mit anderem Betrag; ein zweiter Beleg wäre eine Doppelbuchung) |
 | `OBJEKT_REF_FEHLT` | `schon_erfasst`, `nicht_buchen`, `objekt_ref_angeben` |
 | `ZEILE_MEHRDEUTIG` | `schon_erfasst`, `nicht_buchen`, `variante_waehlen` |
 | `ZUSATZBETRAG` | `schon_erfasst`, `nicht_buchen`, `zusatz_geklaert` |
@@ -58,7 +59,7 @@ Wirkung je Art (ein Commit, Bausteine und Beleg-IDs wie `buchen`, Version 6 Absc
 
 - **`schon_erfasst`:** Jeder genannte Beleg muss in den Belegen des Kontos stehen, nicht gelöscht, nicht storniert und kein Berichtbeleg (`beleg_pb_…`, `beleg_pbs_…`) sein (409 `BELEG_UNBEKANNT`), und darf in diesem Import keiner anderen Zeile zugeordnet sein (409 `BELEG_SCHON_ZUGEORDNET`). Bei Zeilen in EUR muss Σ Betrag der Belege (Cent, Beträge ohne Vorzeichen) gleich Σ |`brutto_cent`| der Zeile (bei `ZEILE_MEHRDEUTIG` aller Varianten) sein, sonst 409 `BELEG_BETRAG_ABWEICHUNG` (`soll_cent`, `ist_cent`), außer `betrag_abweichung_bestaetigt: true`. Kein Beleg, keine Tagesbewegung, kein Gebührenbeleg: Die Zeile gilt als vollständig erfasst. Index `g`, neues Paket mit der Zeile (`klasse: 'gedeckt'`, `beleg_id` = erster Beleg, `entscheidung: 'schon_erfasst'`, `entscheidung_belege`).
 - **`nicht_buchen`:** Kein Beleg. Index `g`, Paket mit `klasse: 'ohne_buchung'`, `entscheidung: 'nicht_buchen'`. Hat die Zeile (eine Variante) `brutto_cent > 0` oder `netto_cent > 0` (außer `auszahlung`, `auszahlung_zurueck`, `umrechnung`), ist `einnahme_ausnehmen_bestaetigt: true` Pflicht (sonst 400 `FORM`, `feld: einnahme_ausnehmen_bestaetigt`).
-- **`buchen_als`:** Der Plan behandelt die Zeile, als gälte für ihre Zeilenart (Regelschlüssel aus Version 6, Abschnitt 5) eine Regel mit diesem Ziel; es wird **keine** Regel gespeichert und keine in `regeln_angewandt` des Protokolls geführt. Prüfungen und Belege wie bei der Regel (Vorzeichen: sonst bleibt die Zeile offen, 409 `ZEILE_BLEIBT_OFFEN`, `pruefen_code: REGEL_VORZEICHEN`). Findet die Deckung (Version 6, Abschnitt 9.1) eine mögliche Doppelzählung (`MOEGLICHERWEISE_GEDECKT`, `BETRAG_WEICHT_AB`), bleibt die Zeile ebenfalls offen (`pruefen_code` ist dann dieser Code). Mit `deckung_bestaetigt: true` gilt die Zahlung für diese eine Zeile als „nicht gedeckt“ wie bei `fehlt_buchen`; ist sie inzwischen sicher gedeckt, wird sie nicht doppelt gebucht.
+- **`buchen_als`:** Der Plan behandelt die Zeile, als gälte für ihre Zeilenart (Regelschlüssel aus Version 6, Abschnitt 5) eine Regel mit diesem Ziel; es wird **keine** Regel gespeichert und keine in `regeln_angewandt` des Protokolls geführt. Prüfungen und Belege wie bei der Regel (Vorzeichen: sonst bleibt die Zeile offen, 409 `ZEILE_BLEIBT_OFFEN`, `pruefen_code: REGEL_VORZEICHEN`). Findet die Deckung (Version 6, Abschnitt 9.1) eine mögliche Doppelzählung (`MOEGLICHERWEISE_GEDECKT`; bei `BETRAG_WEICHT_AB` immer, auch mit `deckung_bestaetigt`), bleibt die Zeile ebenfalls offen (`pruefen_code` ist dann dieser Code). Mit `deckung_bestaetigt: true` gilt die Zahlung für diese eine Zeile als „nicht gedeckt“ wie bei `fehlt_buchen`; ist sie inzwischen sicher gedeckt, wird sie nicht doppelt gebucht.
 - **`fehlt_buchen`:** Der Worker rechnet die Deckung **neu**. Ist die Zahlung jetzt gedeckt, wird die Zeile `g` ohne Einnahmebeleg (Antwort `grund: INZWISCHEN_GEDECKT`; ein Gebührenanteil wird wie bei `buchen` gebucht). Sonst gilt die Zeile als „nicht gedeckt“ (nur diese Zeile), und der Einnahme-Sammelbeleg (Steuerfall `UNBEKANNT`) bzw. Korrekturbeleg entsteht wie bei `buchen`.
 - **`objekt_ref_angeben`:** Die Zeile wird mit dieser Kennung neu geplant (die Paketzeile bleibt unverändert, die neue trägt sie). Findet sich kein Original, bleibt die Zeile offen (409 `ZEILE_BLEIBT_OFFEN`, `pruefen_code: KORREKTUR_*`).
 - **`variante_waehlen`:** Nur die gewählte Variante wird weiter geplant (Art und Prüfen-Regeln wie bei einer eindeutigen Zeile). Die anderen Varianten stehen als `verworfen` (Liste der `variante_sha`) im Protokoll. Eine unbekannte `variante_sha` ist 409 `ENTSCHEIDUNG_NICHT_ERLAUBT`.

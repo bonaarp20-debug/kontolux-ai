@@ -375,7 +375,7 @@ async function planLaufen(c) {
   const zeilenMap = new Map(); for (const z of a.zeilen) if (!zeilenMap.has(z.z)) zeilenMap.set(z.z, z);
   eingabe.kontext.deckung = await deckungErmitteln(c, bedarf, zeilenMap, k.ix);
   eingabe.kontext.gebuehr_altbestand = a.plattform === 'stripe' ? await gebuehrAltbestand(c.fs, c.uid, bedarf.gebuehr_refs) : [];
-  if (c.zeilenEnt) for (const zz of c.zeilenEnt.deckung_ueberschreiben) { const d = eingabe.kontext.deckung[zz]; if (d && (d.ergebnis === 'moeglicherweise_gedeckt' || d.ergebnis === 'betrag_weicht_ab')) eingabe.kontext.deckung[zz] = { ergebnis: 'nicht_gedeckt', quelle: null }; } // P5b fehlt_buchen: nur für die entschiedene Zeile
+  if (c.zeilenEnt) for (const zz of c.zeilenEnt.deckung_ueberschreiben) { const d = eingabe.kontext.deckung[zz]; if (d && d.ergebnis === 'moeglicherweise_gedeckt') eingabe.kontext.deckung[zz] = { ergebnis: 'nicht_gedeckt', quelle: null }; } // P5b fehlt_buchen: nur für die entschiedene Zeile
   let plan = await planBilden(eingabe);
   const korrekturErg = new Map();
   if (plan.ok && plan.belege.some((b) => b.korrektur)) {

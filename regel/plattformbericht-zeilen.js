@@ -36,7 +36,8 @@ export function erlaubteArten(code) {
   if (code === null || code === 'ZEITRAUM_FESTGESCHRIEBEN') return [];
   const a = ['schon_erfasst', 'nicht_buchen'];
   if (code === 'ART_UNBEKANNT') a.push('buchen_als');
-  if (code === 'MOEGLICHERWEISE_GEDECKT' || code === 'BETRAG_WEICHT_AB' || code === 'DECKUNG_FEHLT') a.push('fehlt_buchen');
+  // BETRAG_WEICHT_AB gehört bewusst nicht dazu (Opus M1): Es gibt schon einen Beleg mit anderem Betrag; ein zweiter Beleg wäre eine Doppelbuchung, bei Erstattungen mit zu niedriger Umsatzsteuer. Weg: schon_erfasst (mit dem Beleg) oder nicht_buchen.
+  if (code === 'MOEGLICHERWEISE_GEDECKT' || code === 'DECKUNG_FEHLT') a.push('fehlt_buchen');
   if (code === 'OBJEKT_REF_FEHLT') a.push('objekt_ref_angeben');
   if (code === 'ZEILE_MEHRDEUTIG') a.push('variante_waehlen');
   if (code === 'ZUSATZBETRAG') a.push('zusatz_geklaert');

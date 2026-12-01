@@ -63,9 +63,11 @@ const MUTANTEN = [
   ['M26 Ausnahmen werden nicht dedupliziert (zweiter Aufruf vermerkt erneut)', Z, [['if (da.has(s) || gesehen.has(s)) continue;', '']]],
   ['M27 Ausnahme für einen Tag, der nicht zum Import gehört', Z, [["if (!(Array.isArray(alt.tage_erwartet) ? alt.tage_erwartet : []).includes(a.tag)) return fehl(c, 400, 'FORM', { feld: 'tag' });", '']]],
   ['M28 Grund nicht_betrieblich bei Summenprobe-Zeile erlaubt', ZF, [["if (x.grund === 'nicht_betrieblich' && LOKAL_OHNE_NICHT_BETRIEBLICH.includes(x.code)) return fe('FORM', 'grund');", '']]],
-  ['M29 Fehlt-buchen überschreibt auch gedeckte Zeilen', PB, [["if (d && (d.ergebnis === 'moeglicherweise_gedeckt' || d.ergebnis === 'betrag_weicht_ab')) eingabe", "if (d) eingabe"]]],
+  ['M29 Fehlt-buchen überschreibt auch gedeckte Zeilen', PB, [["if (d && d.ergebnis === 'moeglicherweise_gedeckt') eingabe", "if (d) eingabe"]]],
   ['M31 deckung_bestaetigt bei buchen_als hat keine Wirkung', Z, [['if (e.deckung_bestaetigt === true) deckung.push(a.z);', '']]],
   ['M32 Einnahme wird trotz möglicher Doppelzählung ohne Bestätigung gebucht (Deckung für buchen_als immer überschrieben)', Z, [['if (e.deckung_bestaetigt === true) deckung.push(a.z);', 'deckung.push(a.z);']]],
+  ['M33 M1: BETRAG_WEICHT_AB wird bei der Deckung überschrieben (zweiter Beleg)', PB, [["d.ergebnis === 'moeglicherweise_gedeckt') eingabe", "(d.ergebnis === 'moeglicherweise_gedeckt' || d.ergebnis === 'betrag_weicht_ab')) eingabe"]]],
+  ['M34 M1: fehlt_buchen ist bei BETRAG_WEICHT_AB erlaubt', Z, [["code === 'MOEGLICHERWEISE_GEDECKT' || code === 'DECKUNG_FEHLT') a.push", "code === 'MOEGLICHERWEISE_GEDECKT' || code === 'BETRAG_WEICHT_AB' || code === 'DECKUNG_FEHLT') a.push"]]],
 ];
 for (const [name, datei, ers] of MUTANTEN) {
   test(`Mutante ${name}: mindestens ein Test wird rot`, () => {
