@@ -1,0 +1,29 @@
+# Klärungsweg P3, Worker-Teil: Bericht (Zweig klaerung-p3-worker, Stand 01.12.2026)
+
+Nicht deployt, nicht gepusht, keine Produktionsaufrufe. Steuerkern unverändert (nur gelesen: `KATEGORIEN`).
+
+## Geändert
+
+1. **Versand-Datenquelle (K1)**: `regel/plattform.js`: `plattformSteuerAusEvent(..., opts.mitVersand)` legt aus `shipping_lines` `plattform_steuer.versand` ab (`[{satz_bp, brutto_cent, netto_cent, ust_cent}]`, nur Zahlen; nur wenn die Positionen zur Bestellsumme passen; Gratisversand und Erstattungen ohne Feld). `PLATTFORM_STEUER_SCHLUESSEL` um `versand` erweitert, neue Liste `VERSAND_SCHLUESSEL`. `worker.js` (`steuerfallFuerPlattformBeleg`): nur Shopify-Bestellung mit `shipping_lines` und nur wenn `versandFeatureAn` (Schalter `klaerungsdialog` für das Konto an, Kern nicht aus; nutzt die vom Plattform-Schalter schon gelesene Konfiguration, keine zusätzliche Anfrage im Normalfall). Signatur: deckt `plattform_daten` als Ganzes, Version bleibt 1, Altbelege ohne Feld bleiben gültig, ein nachträglich geändertes Versandfeld macht die Signatur ungültig (getestet). `regel/beleg-klaeren.js`: neue reine Funktion `versandAusPlattform`; die Vorschau liefert ohne `versand` im Aufruf `versand_vorschlag` (mit `quelle: 'plattform'`, `versand`, `ware`), nur bei gültiger Signatur und stimmigen Zahlen. Gebucht wird er nie.
+2. **Kategorie**: `angaben.kategorie` (Whitelist: Regelbesteuerung `Einnahmen 19%`/`7%`, deren Satz unter den Positionen sein muss; Kleinunternehmer `Einnahmen steuerfrei`; geprüft auch gegen die Kern-Kategorieliste, Richtung Einnahme). Schreibt `kategorie` und `steuer.kategorie`; `legacy_vorher.kategorie` und Maske nur bei gewählter Kategorie, die Rücknahme stellt sie genau wieder her; ohne Angabe Dokument und Rücknahmedaten wie bisher.
+3. **update_time**: Der Worker prüfte `update_time` schon (`beleg_geaendert`, Idempotenz davor, `PARALLELER_AUFRUF` im Commit). Neu nur: die Vorschau-Antwort liefert `update_time`. Eine Belegliste im Worker gibt es nicht; der Dialog nimmt den Wert aus der Vorschau.
+4. **Aus der Opus-Lesung (Nachtrag des Auftraggebers)**: (1) Rücknahme prüft den Schalter nicht mehr (`gemeinsamLesen(..., false)`), auch bei `kern_max aus`; ohne Rücknahmedaten 409 `nicht_geklaert`; Entscheidung: erlaubt, weil sie nur den Vorzustand herstellt. (2) `klaerungsdialog` in `KERN_ABHAENGIG`: `kern_max aus` stoppt Klärung und Vorschau (503). (3) `mischsatz_b_freigabe` mit `aktiv false` schreibt nur, wenn eine Freigabe besteht (kein `updated_at` mehr ohne Freigabe). (4) Kontenliste: `klaerungsdialog` in `FEATURES_KONTEN_NAMEN` (neue Liste `FEATURES_KLAERUNG`, Kommentar in `admin-features.js`). Vertrag `docs/klaerung-p2-vertrag.md`: Abschnitt 1, 2, 3 (update_time), Versand-Datenquelle, neu 15 (Notaus) und 16 (Kategorie).
+
+## Tests
+
+Rot-Commit zuerst (`test/klaerung-p3-worker.test.mjs`, je ein Test in `plattform-steuerfall.test.mjs` und `ui-integrationskarte.test.mjs`), dann Umsetzung. Neu: 21 Tests in der P3-Datei (Beispiel Buch 7 % + T-Shirt 19 % + Versand 19 %: Versandanteil 5,00 € in 19 %, Vorschlag 19 %: 2,86 €, 7 %: 2,14 €, Summe 5,00 €; Rückfall byte-gleich; Signatur; Kategorie; update_time; Notaus beider Richtungen; Kontenliste), 1 Webhook-Test (Versandfeld signiert, sonst Dokument gleich), 1 Freigabe-Test, 1 DATEV-Test (Zeilen mit und ohne Kategorie gleich). Handproben (sieben Mutanten: Summenprüfung, Schalterpflicht der Rücknahme, Kategorie-Maske, update_time in der Vorschau, Satzbezug der Kategorie, Negativware, Rücknahme-Kategorie) wurden von je mindestens einem Test erkannt; das ist keine automatische Mutationsprüfung.
+Angepasst (bewusst): `klaerung-p2-aktion` und `klaerung-p2-datev` liefen mit `kern_max: 'aus'`, jetzt `'schatten'` (sonst stoppt der Kern-Notaus); der Test „Rücknahme: Schalter aus = 503“ erwartet jetzt 409 `nicht_geklaert`; `integr-s3-b9-schalter` kennt die neue Namensliste.
+Volle Läufe einmal am Ende: Vorher (phase1-merge, `node --test test/*.test.mjs`): 2247 grün, 0 rot. Nachher `npm test`: 2271 grün, 0 rot (erster Lauf), zweiter DATEV-Lauf 171 grün, `test-skripte` 18 ok, `deploy-check` OK. Rot vor der Umsetzung: nur die neuen Tests (Import von `versandAusPlattform` fehlte, Datei lief nicht).
+
+## Kundenwirkung
+
+Alles hinter `klaerungsdialog` (Standard aus). Aus: kein Versandfeld, keine Kategorie, Vorschau-Antwort nur um `update_time` länger (Aufruf nur mit Schalter an möglich). Neu für Betrieb: Notaus der Klärung über `kern_max aus`; Rücknahme bleibt immer möglich; Pilotkonto per `features_konten.klaerungsdialog` möglich (Eintrag setzen, bevor der Schalter global an geht).
+
+## Nicht geprüft / Zweifel
+
+- **Echte Shopify-Nutzlast** mit `shipping_lines.tax_lines`: getestet nur mit selbstgebauten Beispielen im Format der Doku. Annahmen: `price` brutto bei `taxes_included`, `rate` als Dezimalzahl, Rabatte auf Versand über `discount_allocations` (wie bestehender Code für Positionen). Fehlende `tax_lines` am Versand ergeben Satz 0 und damit keinen Vorschlag.
+- Ob die gespeicherten Plattformpositionen bei Rabatten auf Cent zum Beleg passen, hängt am bestehenden `summe_passt` (Toleranz 1 Cent je Position); sonst kein Vorschlag.
+- DATEV mit Kategorie: nur für die vier getesteten Kombinationen mit SKR03 verglichen; SKR04 nicht eigens.
+- App-Paritätstests (Loader) und Gegenstück der Kontenliste im Zweig `klaerung-p3-dialog` nicht gelaufen. `mischsatz` und `mischsatz_b` stehen NICHT in `FEATURES_KONTEN_NAMEN`: dieselbe Lücke (kein Pilotkonto-Gate im Worker); nicht geändert.
+- Die Zeitbedingung des Commits (`PARALLELER_AUFRUF`) liefert nicht den Grund `beleg_geaendert`; der Dialog muss beide Codes behandeln.
+- Kategorie `Einnahmen 19%` auf einem Mischbeleg wählt DATEV je Satzgruppe das Konto des Satzes (getestet); Wirkung auf Altpfade (Konto des Einzelbelegs) nur über den DATEV-Test gesehen.

@@ -18,7 +18,7 @@
 // weil Vertragspartner des Endkunden die Plattform ist (OSS beim Wiederverkäufer, oss-recherche.md 3).
 // Webhooks lehnen nie ab (D7): jede Funktion hier wirft nicht nach außen; Leser liefern bei Fehlern null bzw. false.
 import { erzeugeSchicht, kodiereWert } from './firestore.js';
-import { istObjekt, CONFIG_PFAD, configBereinigen, featureAktiv } from './gemeinsam.js';
+import { istObjekt, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, FEATURE_KLAERUNGSDIALOG } from './gemeinsam.js';
 
 export const FEATURE = 'plattform';
 export const PLATTFORM_VERSION = 1;
@@ -29,9 +29,11 @@ export const FAELLE = Object.freeze(['auslandskunde', 'inland', 'land_fehlt', 'r
 export const PLATTFORM_DATEN_SCHLUESSEL = Object.freeze(['version', 'plattform', 'ref', 'fall', 'gegenpartei', 'versand_von', 'plattform_steuer',
   'waehrung', 'waehrung_kunde', 'leistung', 'bezug', 'hinweise']);
 export const GEGENPARTEI_SCHLUESSEL = Object.freeze(['land', 'land_rechnung', 'land_karte', 'land_quelle', 'ust_id', 'unternehmer']);
-export const PLATTFORM_STEUER_SCHLUESSEL = Object.freeze(['quelle', 'taxes_included', 'steuer_cent', 'saetze', 'zeilen', 'positionen', 'channel_liable', 'summe_passt']);
+export const PLATTFORM_STEUER_SCHLUESSEL = Object.freeze(['quelle', 'taxes_included', 'steuer_cent', 'saetze', 'zeilen', 'positionen', 'versand', 'channel_liable', 'summe_passt']);
 export const ZEILE_SCHLUESSEL = Object.freeze(['satz_bp', 'steuer_cent', 'titel', 'channel_liable']);
 export const POSITION_SCHLUESSEL = Object.freeze(['satz_bp', 'brutto_cent', 'netto_cent', 'ust_cent']);
+// Klärungsweg P3 (K1): Versandanteil je Satz (aus shipping_lines, nur Zahlen), gleiche Felder wie eine Position; nur bei Schalter klaerungsdialog geschrieben
+export const VERSAND_SCHLUESSEL = POSITION_SCHLUESSEL;
 export const LEISTUNG_SCHLUESSEL = Object.freeze(['datum', 'herkunft']);
 export const BEZUG_SCHLUESSEL = Object.freeze(['ref', 'beleg_id']);
 export const HINWEIS_CODES = Object.freeze(['auslandskunde', 'land_fehlt', 'land_widerspruch', 'b2b_status_unklar', 'abruf_fehlgeschlagen',
@@ -188,7 +190,9 @@ function shopifyZeile(li, inkl) {
   return inkl ? { satz_bp: satz, brutto_cent: betrag, netto_cent: betrag - ust, ust_cent: ust } : { satz_bp: satz, brutto_cent: betrag + ust, netto_cent: betrag, ust_cent: ust };
 }
 
-export function plattformSteuerAusEvent(plattform, payload, extra = {}) {
+// opts.mitVersand (nur Shopify-Bestellung, Klärungsweg P3): zusätzlich plattform_steuer.versand = Versandanteil je Satz aus shipping_lines (nur wenn die Positionen zur Summe passen; Gratisversand entfällt).
+// Ohne opts oder mit mitVersand false: Ergebnis wie bisher, Byte für Byte.
+export function plattformSteuerAusEvent(plattform, payload, extra = {}, opts = {}) {
   const p = istObjekt(payload) ? payload : {};
   try {
     if (plattform === 'shopify' && Array.isArray(p.refund_line_items)) {
@@ -215,6 +219,9 @@ export function plattformSteuerAusEvent(plattform, payload, extra = {}) {
       const zeilen = [...zm.values()].sort((a, b) => b.satz_bp - a.satz_bp);
       const roh = [...(Array.isArray(p.line_items) ? p.line_items : []), ...(Array.isArray(p.shipping_lines) ? p.shipping_lines : [])].filter(istObjekt).map((li) => shopifyZeile(li, inkl)).filter(Boolean);
       let positionen = gruppiere(roh);
+      const versand = opts && opts.mitVersand === true
+        ? gruppiere((Array.isArray(p.shipping_lines) ? p.shipping_lines : []).filter(istObjekt).map((li) => shopifyZeile(li, inkl)).filter(Boolean)).filter((x) => x.brutto_cent > 0)
+        : [];
       const gesamt = zuCent(p.total_price);
       const summe = positionen.reduce((a, x) => a + x.brutto_cent, 0);
       const summePasst = gesamt !== null && positionen.length > 0 && Math.abs(summe - gesamt) <= positionen.length;
@@ -223,6 +230,7 @@ export function plattformSteuerAusEvent(plattform, payload, extra = {}) {
       return {
         quelle: 'shopify', taxes_included: inkl, steuer_cent: zuCent(p.total_tax),
         saetze: zeilen.map((z) => z.satz_bp).filter((x) => x > 0), zeilen, positionen,
+        ...(summePasst && versand.length ? { versand } : {}),
         channel_liable: cl.length && cl.every((x) => x === false) ? false : cl.some((x) => x === true) ? true : null,
         summe_passt: summePasst,
       };
@@ -296,6 +304,7 @@ export function plattformDatenBauen({ plattform, ref = null, kunde = null, steue
       saetze: Array.isArray(steuer.saetze) ? [...new Set(steuer.saetze.filter(Number.isSafeInteger))].slice(0, 20) : null,
       zeilen: Array.isArray(steuer.zeilen) ? steuer.zeilen.slice(0, 20).map((z) => ohneLeer({ satz_bp: z.satz_bp, steuer_cent: z.steuer_cent, titel: z.titel, channel_liable: z.channel_liable })) : null,
       positionen: Array.isArray(steuer.positionen) ? steuer.positionen.slice(0, 20).map((x) => ({ satz_bp: x.satz_bp, brutto_cent: x.brutto_cent, netto_cent: x.netto_cent, ust_cent: x.ust_cent })) : null,
+      versand: Array.isArray(steuer.versand) ? steuer.versand.slice(0, 5).map((x) => ({ satz_bp: x.satz_bp, brutto_cent: x.brutto_cent, netto_cent: x.netto_cent, ust_cent: x.ust_cent })) : null,
       channel_liable: typeof steuer.channel_liable === 'boolean' ? steuer.channel_liable : null,
       summe_passt: typeof steuer.summe_passt === 'boolean' ? steuer.summe_passt : null,
     });
@@ -329,7 +338,7 @@ export function plattformAuswerten(plattform, payload, opts = {}) {
     kunde = { ...kunde, land: landCode(o.land), land_rechnung: landCode(o.land_rechnung), land_karte: landCode(o.land_karte), land_quelle: o.land ? 'original' : null,
       ust_id: ustIdBereinigen(o.ust_id), unternehmer: UNTERNEHMER_WERTE.includes(o.unternehmer) ? o.unternehmer : kunde.unternehmer };
   }
-  const steuer = opts.ohneSteuer ? null : plattformSteuerAusEvent(plattform, payload, opts.extra || {});
+  const steuer = opts.ohneSteuer ? null : plattformSteuerAusEvent(plattform, payload, opts.extra || {}, { mitVersand: opts.mitVersand === true });
   const f = plattformFall({ kunde });
   if (steuer && steuer.summe_passt === false && Array.isArray(steuer.zeilen) && steuer.zeilen.length > 1) hinweise.push('positionen_summe_abweichend');
   const wc = waehrungCode(opts.waehrung);
@@ -370,13 +379,29 @@ export async function plattformFeatureAn({ token, fetchFn, jetzt = Date.now() } 
   try {
     const fs = erzeugeSchicht({ token, fetchFn, budget: 1 });
     const d = await fs.get(CONFIG_PFAD);
-    wert = featureAktiv(configBereinigen(d ? d.daten : null), FEATURE) === true;
-    cache = { wert, bis: jetzt + CACHE_MS };
+    const cfg = configBereinigen(d ? d.daten : null);
+    wert = featureAktiv(cfg, FEATURE) === true;
+    cache = { wert, cfg, bis: jetzt + CACHE_MS };
   } catch {
     wert = false;
     cache = { wert, bis: jetzt + 5000 };
   }
   return wert;
+}
+
+// Klärungsweg P3 (K1): Soll der Shopify-Handler den Versandanteil je Satz ablegen? Nur wenn der Schalter klaerungsdialog für das Konto an ist (Kern-Notaus und Kontenliste
+// gelten wie in der Aktion beleg_klaeren, featureAktiv/configFuerKonto). Nutzt die Konfiguration, die plattformFeatureAn gerade gelesen hat (keine zusätzliche Anfrage); fail-safe: Fehler = false.
+export async function versandFeatureAn({ token, fetchFn, uid, jetzt = Date.now() } = {}) {
+  try {
+    if (!(cache && cache.bis > jetzt && cache.cfg !== undefined)) {
+      const fs = erzeugeSchicht({ token, fetchFn, budget: 1 });
+      const d = await fs.get(CONFIG_PFAD);
+      cache = { wert: featureAktiv(configBereinigen(d ? d.daten : null), FEATURE) === true, cfg: configBereinigen(d ? d.daten : null), bis: jetzt + CACHE_MS };
+    }
+    return featureAktiv(configFuerKonto(cache.cfg, uid), FEATURE_KLAERUNGSDIALOG) === true;
+  } catch {
+    return false;
+  }
 }
 
 // Original einer Erstattung über plattform_daten.ref (eine Unteranfrage). Ergebnis { beleg_id, gegenpartei } oder null.

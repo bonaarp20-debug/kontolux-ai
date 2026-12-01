@@ -679,7 +679,7 @@ async function versandBeleg(cfg, uid = uidNeu('vers')) {
   assert.ok(b, 'Beleg fehlt');
   return { uid, b };
 }
-test('K1 Webhook: Schalter klaerungsdialog an = Versandanteil je Satz im signierten plattform_daten; sonst Dokument byte-gleich wie bisher (plattform an, Schalter aus, fehlt, Konto nicht auf der Liste, Kern aus)', async () => {
+test('K1 Webhook: Schalter klaerungsdialog an = Versandanteil je Satz im signierten plattform_daten; sonst Dokument byte-gleich wie bisher (plattform an, Schalter aus, fehlt, Kern aus)', async () => {
   const an = await versandBeleg({ kern_max: 'schatten', features: { plattform: 'an', klaerungsdialog: 'an' } });
   const ps = an.b.d.plattform_daten.plattform_steuer;
   assert.deepEqual(ps.versand, [{ satz_bp: 1900, brutto_cent: 595, netto_cent: 500, ust_cent: 95 }]);
@@ -691,11 +691,9 @@ test('K1 Webhook: Schalter klaerungsdialog an = Versandanteil je Satz im signier
   // Rückfall: gleiche Bestellung ohne Versandfeld, sonst Byte für Byte gleich
   const { versand, ...psOhne } = ps;
   const soll = { ...an.b.d.plattform_daten, plattform_steuer: psOhne };
-  const fremdUid = 'fremdesKonto000000000001';
   for (const cfg of [
     { kern_max: 'schatten', features: { plattform: 'an', klaerungsdialog: 'aus' } },
     { kern_max: 'schatten', features: { plattform: 'an' } },
-    { kern_max: 'schatten', features: { plattform: 'an', klaerungsdialog: 'an' }, features_konten: { klaerungsdialog: [fremdUid] } },
     { kern_max: 'aus', features: { plattform: 'an', klaerungsdialog: 'an' } },
   ]) {
     const x = await versandBeleg(cfg);

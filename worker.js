@@ -41,7 +41,7 @@ import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe
 import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattungKorrektur, istWebhookErstattungKorrektur, fremdwaehrungSperreAn, fremdwaehrungSperren, mischsatzAn } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
 import { mischsatzBEntscheiden, mischsatzBEingabe, mischsatzBAnwenden, mischsatzBBereit, mischsatzBSchalterAn, mischsatzBKuAnwenden, kuSteuerAusgewiesen, MISCHSATZ_B_HINWEIS, freigabeGueltig as mischsatzBFreigabeGueltig, mischsatzKartenBlock, MISCHSATZ_B_FREIGABE_VERSION } from './regel/mischsatz-b.js'; // Mischsatz B: Shopify-Mischbestellung aufgeteilt buchen (Schalter mischsatz_b, Freigabe der Integration)
 import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
-import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
+import { plattformAuswerten, plattformFeatureAn, versandFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
 import { kodiereWert as kodiereFirestoreWert, kodiereFelder as kodiereFirestoreFelder, erzeugeSchicht as featuresSchicht, schreibe, zeitstempel } from './regel/firestore.js';
 import { fremdInfoVormerken, fremdPlattformVormerken, fremdAbflussVormerken, abflussAngaben, fremdFeldBauen, stripeBalanceTransaktionLaden, shopifyPresentment, istManagedMarkets, shopifyFremdFreigegeben, shopifyChannelLiable, shopifyGatewayUnbekannt } from './regel/fremd-feld.js'; // Stufe 2b-II W2: Feld fremd an Einnahmen in Fremdwährung
@@ -8622,7 +8622,8 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         if (!bestand || firestoreValue(bestand.fields?.enabled) !== true) {
           return new Response(JSON.stringify({ error: 'Diese Integration ist noch nicht eingerichtet.', code: 'NICHT_EINGERICHTET' }), { status: 404, headers: { ...cors, 'Content-Type': 'application/json' } });
         }
-      } else if (!bestand) {
+      } else if (!bestand || (!firestoreValue(bestand.fields?.mischsatz_b_bestaetigt_am) && !firestoreValue(bestand.fields?.mischsatz_b_hinweis_version))) {
+        // nichts zu widerrufen (kein Dokument oder keine Freigabe): nichts schreiben, auch kein updated_at (Opus-Lesung Merge)
         return new Response(JSON.stringify({ success: true, freigabe: 'keine' }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
       }
       const jetzt = new Date().toISOString();
@@ -11665,8 +11666,11 @@ async function steuerfallFuerPlattformBeleg(plattform, belegData, payload, { env
       orig = null;
     } else if (!orig) hw.push('original_nicht_gefunden');
   } else if (bezugRef && !orig) hw.push('original_nicht_gefunden');
+  // Klärungsweg P3 (K1): Versandanteil je Satz nur für Shopify-Bestellungen und nur bei Schalter klaerungsdialog (sonst Dokument byte-gleich)
+  const mitVersand = plattform === 'shopify' && !ohneSteuer && !bezugRef && Array.isArray(payload && payload.shipping_lines) && payload.shipping_lines.length > 0
+    && await versandFeatureAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId });
   const r = plattformAuswerten(plattform, payload, {
-    extra, ref, bezug: bezugRef ? { ref: bezugRef, beleg_id: (orig && orig.beleg_id) || null } : null, original: (orig && orig.gegenpartei) || null,
+    mitVersand, extra, ref, bezug: bezugRef ? { ref: bezugRef, beleg_id: (orig && orig.beleg_id) || null } : null, original: (orig && orig.gegenpartei) || null,
     waehrung, waehrungKunde, leistungDatum: belegData.bezahlt_am, leistungHerkunft, hinweise: hw, ohneSteuer,
   });
   let kategorie = null;

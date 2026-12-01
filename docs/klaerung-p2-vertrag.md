@@ -4,7 +4,7 @@ Stand 30.11.2026. Code: `regel/beleg-klaeren.js`, Einhängestelle `worker.js` (R
 
 ## 1. Schalter
 
-`config/features.features.klaerungsdialog` (`'an'`). Fehlt der Name, steht er auf `'aus'`, ist das Dokument nicht lesbar oder die UID nicht auf einer Kontenliste (`features_konten`, nur falls für den Namen vorhanden): HTTP 503 `{ ok: false, fehler: [{ code: 'VORUEBERGEHEND_ABGESCHALTET', grund: 'FEATURE_AUS' }] }`, nichts gelesen außer der Konfiguration, nichts geschrieben. Keine AGB-Bindung. Token, E-Mail-Bestätigung und Ratenlimit der Route `/migration` gelten unverändert.
+`config/features.features.klaerungsdialog` (`'an'`). Fehlt der Name, steht er auf `'aus'`, ist das Dokument nicht lesbar oder die UID nicht auf einer Kontenliste (`features_konten`, nur falls für den Namen vorhanden): HTTP 503 `{ ok: false, fehler: [{ code: 'VORUEBERGEHEND_ABGESCHALTET', grund: 'FEATURE_AUS' }] }`, nichts gelesen außer der Konfiguration, nichts geschrieben. Keine AGB-Bindung. Seit P3: hängt am Kern (`kern_max: 'aus'` = Klärung und Vorschau 503 `FEATURE_AUS`; `schatten` und `an` klären) und hat eine optionale Kontenliste (`features_konten.klaerungsdialog`, nur die genannten Konten; ohne Eintrag alle; leere Liste niemand). Die Rücknahme prüft keinen dieser Schalter (Abschnitt 15). Token, E-Mail-Bestätigung und Ratenlimit der Route `/migration` gelten unverändert.
 
 ## 2. Anfrage (Aufruf `POST /migration`)
 
@@ -16,7 +16,8 @@ Stand 30.11.2026. Code: `regel/beleg-klaeren.js`, Einhängestelle `worker.js` (R
   angaben: {
     rechnungsdatum: 'JJJJ-MM-TT',
     leistungsdatum?: 'JJJJ-MM-TT',      // ohne Angabe = Rechnungsdatum
-    positionen: [ { satz_bp: 1900 | 700, brutto_cent: <ganze Cent > 0>, ust_cent?: <ganze Cent>, netto_cent?: <ganze Cent> } ]  // 1 bis 3 Einträge, je Satz einer
+    positionen: [ { satz_bp: 1900 | 700, brutto_cent: <ganze Cent > 0>, ust_cent?: <ganze Cent>, netto_cent?: <ganze Cent> } ],  // 1 bis 3 Einträge, je Satz einer
+    kategorie?: 'Einnahmen 19%' | 'Einnahmen 7%' | 'Einnahmen steuerfrei'   // P3, Abschnitt 16
   },
   bestaetigt: true,                      // Pflicht (ausdrückliche Bestätigung des Nutzers), außer bei modus 'vorschau'
   modus?: 'vorschau',                    // rechnet und prüft alles, schreibt nichts
@@ -40,7 +41,7 @@ Bei `angaben.ku_einnahme: true` (K2, Abschnitt 10) entfallen `positionen` (sie s
 |---|---|---|
 | 200 | `{ ok: true, code: 'geklaert', beleg_id, steuerfall: 'A_INLAND_19' \| 'A_INLAND_7', versand_vorschlag? }` | geschrieben |
 | 200 | `{ ok: true, code: 'bereits_geklaert', beleg_id }` | dieselbe `anfrage_id` hat den Beleg schon geklärt (Netzabbruch), nichts geschrieben |
-| 200 | `{ ok: true, code: 'vorschau', vorschau: { steuerfall, positionen[{satz_bp,netto_cent,ust_cent,brutto_cent}], summe, rechnungsdatum, leistungsdatum, abweichungen_zur_plattform[], quelle_vorbelegung }, versand_vorschlag? }` | nur `modus: 'vorschau'` |
+| 200 | `{ ok: true, code: 'vorschau', beleg_id, update_time, vorschau: { steuerfall, positionen[{satz_bp,netto_cent,ust_cent,brutto_cent}], summe, rechnungsdatum, leistungsdatum, abweichungen_zur_plattform[], quelle_vorbelegung }, versand_vorschlag? }` | nur `modus: 'vorschau'` |
 | 400 | `{ ok: false, fehler: [{ code }] }` | Form: `BODY_UNGUELTIG`, `NICHT_ANGEMELDET`, `AKTION_UNBEKANNT`, `SCHLUESSEL_UNBEKANNT`, `ANFRAGE_ID_UNGUELTIG`, `BELEG_ID_UNGUELTIG`, `UPDATE_TIME_UNGUELTIG`, `MODUS_UNGUELTIG`, `BESTAETIGUNG_FEHLT`, `ANGABEN_UNGUELTIG`, `VERSAND_UNGUELTIG` |
 | 404 | `BELEG_FEHLT` | Beleg gibt es nicht unter dieser UID (fremde Belege sehen genauso aus) |
 | 409 | `PROFIL_NICHT_BESTAETIGT` | Steuerprofil nicht bestätigt |
@@ -73,6 +74,11 @@ Schalter, Profil bestätigt, Beleg im Konto, Signatur der Plattformdaten (falls 
 
 `versandVorschlag({ versand_brutto_cent, ware[] })` (exportiert, rein): verteilt den Versand anteilig nach Warenwert (brutto) auf die Sätze der Ware, Cent-Rundung nach größtem Rest (Gleichstand: höherer Satz zuerst), Summe genau; `null` bei ungültiger Eingabe. Die Aktion gibt ihn nur zurück (`versand_vorschlag`), sie bucht ihn nie; der Nutzer trägt im Dialog (P3) die bestätigten Beträge selbst in `angaben.positionen` ein. Der Worker kennt Ware und Versand getrennt nur aus der Plattform-Nutzlast, die er nicht speichert (die gespeicherten Positionen fassen Ware und Versand je Satz zusammen); darum liefert der Aufrufer `ware` mit.
 
+### P3: Datenquelle des Versands (Shopify)
+
+Der Shopify-Handler legt bei Schalter `klaerungsdialog` an (Konto auf der Kontenliste, Kern nicht aus) in `plattform_daten.plattform_steuer.versand` den Versandanteil je Satz aus `shipping_lines` ab: `[{ satz_bp, brutto_cent, netto_cent, ust_cent }]` (nur Zahlen, keine Personendaten; nur wenn die Positionen zur Bestellsumme passen; Gratisversand entfällt; nur Bestellungen, keine Erstattungen). Das Feld liegt in der signierten Struktur (die Signatur deckt `plattform_daten` als Ganzes; Version 1 bleibt, Altbelege ohne Feld bleiben gültig). Ohne Schalter wird das Feld nicht geschrieben (Dokument byte-gleich wie vorher).
+`beleg_klaeren` mit `modus: 'vorschau'` und ohne `versand` im Aufruf liefert daraus `versand_vorschlag: { vorschlag: true, positionen: [{satz_bp, brutto_cent}], quelle: 'plattform', versand: { satz_bp, brutto_cent }, ware: [{satz_bp, brutto_cent}] }`, nur wenn: Plattformdaten gültig signiert, genau ein Versandsatz (19 oder 7 %), Positionen ergeben genau den Betrag des Belegs, Versand passt in seinen Satz, die Ware liegt nicht allein im Versandsatz. Sonst fehlt das Feld (nie raten). Der Vorschlag wird nie gebucht; der Nutzer trägt die bestätigten Beträge selbst in `angaben.positionen` ein. Ein vom Aufrufer gelieferter `versand` gilt weiter und hat Vorrang (Antwort ohne `quelle`). Beispiel Buch 7 % 15,00 € + T-Shirt 19 % 20,00 € + Versand 19 % 5,00 €: Vorschlag 19 %: 2,86 €, 7 %: 2,14 €.
+
 ## 7. Nicht in P2
 
 0-%-Positionen (Kern rechnet 0 % nicht zusammen mit 19/7: `null_prozent_nicht_unterstuetzt`; K3 „eigener Beleg“ nicht gebaut, Skizze im Bericht), Fremdwährung, Ausland, Reseller, Erstattungen, Bericht-Sammelbeleg, Sammelbestätigung (P3, die Aktion klärt einen Beleg je Aufruf).
@@ -97,6 +103,7 @@ Anfrage mit `angaben: { rechnungsdatum, leistungsdatum?, ku_einnahme: true }` (o
 
 - **Zu niedrige Umsatzsteuer gegenüber der Plattform** (`abweichung_bestaetigt`): Nur mit gültig signierten Plattformpositionen. Liegt die Steuer des Nutzers in einem Satz mehr als 1 Cent unter der Plattformsteuer (zum Beispiel Plattform 34,50 € komplett zu 19 %, Nutzer 34,50 € zu 7 %), antwortet der Worker 409 `abweichung_bestaetigung_fehlt` mit `abweichungen[]` („Plattform sagt x, gerechnet y“, Cent je Satz). Erst mit `abweichung_bestaetigt: true` wird gebucht; `klaerung.abweichung_bestaetigt` und der Vermerk „abweichend von den Angaben der Plattform“ halten es fest. Höhere Steuer als die Plattform oder Gleichstand braucht keine Rückfrage. Hintergrund: Bei zu niedrigem Ausweis schuldet der Händler den gesetzlichen Satz trotzdem (BN2).
 - **Datum** (`datum_abweichung_bestaetigt`): Fällt das Rechnungs- oder Leistungsdatum in einen anderen Voranmeldungszeitraum als der Bestelltag (signiert) beziehungsweise der Zahltag, verlangt der Worker die Bestätigung (409 `datum_abweichung_bestaetigung_fehlt` mit `referenz_datum`). Derselbe Zeitraum braucht keine.
+- Die Vorschau-Antwort trägt `update_time` (Versionskennung des Belegs); der Dialog schickt sie beim Speichern als `update_time` zurück. Hat sich der Beleg dazwischen geändert: 409 `KLAERUNG_ABGELEHNT` `grund: 'beleg_geaendert'`, nichts geschrieben; eine Wiederholung derselben `anfrage_id` nach erfolgreichem Speichern ergibt weiter `bereits_geklaert` (Idempotenz vor `update_time`). Ändert sich der Beleg erst zwischen Lesen und Schreiben: 409 `PARALLELER_AUFRUF`.
 - `modus: 'vorschau'` liefert `vorschau.abweichungen_zur_plattform[]` (geprüfte Plattformwerte je Satz), `abweichung_bestaetigung_noetig`, `datum_abweichung_bestaetigung_noetig`, `referenz_datum`, `hinweis_ausland_ungeprueft`, `nur_nutzerwerte` und meldet eine Festschreibung schon als 409 `GESPERRT`; die geklärte Antwort liefert `abweichungen[]` ebenfalls mit.
 
 ## 13. Jeder offene Fall: ein benannter Ausweg (für P3)
@@ -138,3 +145,13 @@ Anfrage mit `angaben: { rechnungsdatum, leistungsdatum?, ku_einnahme: true }` (o
 | `beleg_veraendert` | Der Beleg wurde nach der Klärung bearbeitet. Die Klärung lässt sich nicht automatisch zurücknehmen. |
 | `erstattung_verknuepft` | Zu diesem Beleg gibt es eine Erstattung. Die Klärung lässt sich nicht zurücknehmen, solange die Erstattung daran hängt. |
 | `ausland`, `firmenkunde_ust_id`, `channel_liable`, `fremdwaehrung_oder_unklar`, `quelle_nicht_unterstuetzt`, `erstattung`, `keine_einnahme` | Diesen Fall rechnet Kontolux hier noch nicht (Anleitung je Fall: Abschnitt 13). |
+
+## 15. Notaus: Klärung und Rücknahme (P3, Opus-Lesung Merge)
+
+- **Klärung und Vorschau** (`beleg_klaeren`): brauchen `klaerungsdialog` an (fehlt oder nicht lesbar = aus), das Konto auf der Kontenliste (falls vorhanden) und `kern_max` nicht `aus`. Sonst 503 `VORUEBERGEHEND_ABGESCHALTET` / `FEATURE_AUS`, nichts gelesen außer der Konfiguration, nichts geschrieben.
+- **Rücknahme** (`beleg_klaerung_zuruecknehmen`): prüft den Schalter nicht, auch nicht bei `kern_max: 'aus'` oder bei einem Konto, das von der Kontenliste genommen wurde. Begründung: Sie stellt nur den gespeicherten Vorzustand her (Altfelder, Steuerteil, Schema), erzeugt keine neue Kern-Wirkung, und ein Notaus darf den Rückweg nie sperren. Sie braucht Rücknahmedaten am Beleg (`steuer.migration.klaerung`); ohne sie 409 `nicht_geklaert` (auch bei Schalter aus). Besitz (404 `BELEG_FEHLT` bei fremdem Beleg), bestätigtes Profil, Festschreibung (neu und alt), `update_time`, `beleg_veraendert`, `erstattung_verknuepft` und Audit gelten unverändert.
+- Der Widerruf der Mischsatz-B-Freigabe schreibt nur, wenn eine Freigabe besteht (sonst Antwort `keine`, kein Schreibvorgang, auch kein `updated_at`).
+
+## 16. Kategorie (P3)
+
+`angaben.kategorie` (optional): nur Namen aus der Kategorieliste des Kerns mit Richtung Einnahme, und zwar Regelbesteuerung `Einnahmen 19%` oder `Einnahmen 7%` (der Satz der Kategorie muss unter den Positionen vorkommen: sonst 409 `kategorie_passt_nicht_zum_satz`), Kleinunternehmer (`ku_einnahme`) `Einnahmen steuerfrei`. Alles andere (auch `Einnahmen steuerfrei` bei Regelbesteuerung, OSS, Kasse, Umsatzsteuer-Durchlauf, Ausgabenkategorien, freier Text) 409 `kategorie_unzulaessig`; kein Text oder leer: 400 `ANGABEN_UNGUELTIG`. Geschrieben wird `kategorie` am Beleg und `steuer.kategorie` (Fingerabdruck `legacy_hash` enthält sie). Die Rücknahmedaten (`legacy_vorher.kategorie`, null = Feld war nicht da) stellen die alte Kategorie genau wieder her; Klärungen ohne `kategorie` und ältere Marken lassen das Feld unberührt. DATEV: Der Export nimmt das Erlöskonto der Kategorie (8400/4400 bzw. 8300/4300) und tauscht es je Satzgruppe auf das Konto des Satzes (Mischbeleg); die Vorschau meldet `vorschau.kategorie`. Ohne Kategorie bleibt das Erlöskonto je Satz wie bisher.

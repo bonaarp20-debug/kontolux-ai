@@ -3,7 +3,7 @@
 // mindestens 5 Zeichen, Eintrag ins Admin-Protokoll. Das Dokument lesen alle angemeldeten Konten (Firestore-Regeln), darum steht darin weder
 // eine E-Mail-Adresse noch der Grund (beides nur im Admin-Protokoll).
 //   { lesen: true }                                                    -> aktueller Stand
-//   { kern_max?: 'aus'|'schatten'|'an', features?: { name: 'aus'|'an'|null }, features_konten?: { kasse|kasse_ki|kasse_retoure|bericht_import|bericht_import_paypal|bericht_erinnerung|bericht_import_ungeprueft: [uid, ...]|null }, grund }   null entfernt einen Eintrag
+//   { kern_max?: 'aus'|'schatten'|'an', features?: { name: 'aus'|'an'|null }, features_konten?: { kasse|kasse_ki|kasse_retoure|klaerungsdialog|bericht_import|bericht_import_paypal|bericht_erinnerung|bericht_import_ungeprueft: [uid, ...]|null }, grund }   null entfernt einen Eintrag
 //   features_konten (W3 Fix 3): schränkt eine Kassen-Funktion auf die genannten Konten ein (gemeinsam.js configFuerKonto); [] = niemand; null hebt die Einschränkung auf
 //   O18a N10: die Einträge sind Klar-UIDs ODER Hashes ('h1:…', regel/konten-hash.js); gespeichert werden nur Hashes (das Dokument ist für jedes angemeldete Konto lesbar), Klar-UIDs aus altem Bestand werden beim Schreiben ersetzt
 import { antwort, istObjekt, CONFIG_PFAD, configBereinigen, KERN_MAX_WERTE, FEATURE_WERTE, FEATURE_NAME_MUSTER, FEATURES_MAX, FEATURES_KASSE, KONTEN_MAX, FEATURES_KONTEN_NAMEN, kontoEintragOk, jetztIso, schichtFuer, regelFehler } from './gemeinsam.js';

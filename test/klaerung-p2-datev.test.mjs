@@ -13,7 +13,7 @@ const beleg = (betrag, extra = {}) => ({ typ: 'rechnung_ausgehend', betrag, betr
 
 async function klaeren(id, d, angaben) {
   const fs = fakeFirestore();
-  fs.setze('config/features', { kern_max: 'aus', features: { klaerungsdialog: 'an' } });
+  fs.setze('config/features', { kern_max: 'schatten', features: { klaerungsdialog: 'an' } });
   fs.setze(`users/${USER}/steuerprofil/aktuell`, PROFIL);
   fs.setze(`users/${USER}/dokumente/${id}`, d);
   const r = await regelBelegKlaeren({ userId: USER, aktion: 'beleg_klaeren', anfrage_id: `dv-${id}-000001`, beleg_id: id, angaben, bestaetigt: true }, {}, {}, { fetchFn: fs.fetchFn, adminToken: async () => 't', jetzt: () => '2026-11-30T10:00:00.000Z' });
@@ -69,4 +69,16 @@ test('DATEV: geklärte Mischbestellung = zwei Zeilen mit gleicher Belegnummer (j
   assert.deepEqual(betraege(a.zeilen), ['10,70', '23,80']);
   assert.equal(new Set(a.zeilen.map((z) => z.split(';')[10])).size, 1, 'gleiche Belegnummer (Feld 11)');
   assert.ok(!/mehrere Steuers/.test(a.warnung), a.warnung);
+});
+
+test('P3 Kategorie: mit Kategorie Einnahmen 19 % / 7 % geklärte Belege ergeben im DATEV-Export dieselben Buchungszeilen wie ohne Kategorie (Einzelsatz und Mischbeleg)', async () => {
+  const ang = (positionen, kategorie) => ({ rechnungsdatum: '2026-10-26', positionen, ...(kategorie ? { kategorie } : {}) });
+  const P19 = [{ satz_bp: 1900, brutto_cent: 2380 }]; const P7 = [{ satz_bp: 700, brutto_cent: 1070 }]; const PM = [...P19, ...P7];
+  for (const [betrag, pos, kat, extra] of [[23.8, P19, 'Einnahmen 19%', {}], [10.7, P7, 'Einnahmen 7%', {}], [34.5, PM, 'Einnahmen 19%', { mwst_satz: 'gemischt' }], [34.5, PM, 'Einnahmen 7%', { mwst_satz: 'gemischt' }]]) {
+    const ohne = await exportiere({ x: await klaeren('x', beleg(betrag, extra), ang(pos)) });
+    const mit = await exportiere({ x: await klaeren('x', beleg(betrag, extra), ang(pos, kat)) });
+    assert.equal(mit.status, 200);
+    assert.ok(mit.zeilen.length >= 1);
+    assert.deepEqual(mit.zeilen, ohne.zeilen, `${kat} ${betrag}`);
+  }
 });

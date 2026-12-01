@@ -32,7 +32,11 @@ export const ZURUECK_AKTION = 'beleg_klaerung_zuruecknehmen';
 const DOK_ID_MUSTER = /^[A-Za-z0-9_.-]{1,200}$/;
 const TAG = /^\d{4}-\d{2}-\d{2}$/;
 const SCHLUESSEL = ['userId', 'aktion', 'anfrage_id', 'beleg_id', 'update_time', 'angaben', 'bestaetigt', 'modus', 'versand', 'nur_nutzerwerte', 'ku_warnung_bestaetigt', 'abweichung_bestaetigt', 'datum_abweichung_bestaetigt', 'token']; // token setzt der Router bei jedem geschützten Pfad
-const ANGABEN_SCHLUESSEL = ['rechnungsdatum', 'leistungsdatum', 'positionen', 'ku_einnahme'];
+const ANGABEN_SCHLUESSEL = ['rechnungsdatum', 'leistungsdatum', 'positionen', 'ku_einnahme', 'kategorie'];
+// Klärungsweg P3: erlaubte Einnahme-Kategorien (nur Namen aus der Kategorieliste des Kerns, richtung 'einnahme'); Regelbesteuerung 19/7 %, Kleinunternehmer steuerfrei. Alles andere (auch OSS, Kasse, USt-Durchlauf) nie.
+const KATEGORIEN_REGEL = Object.freeze({ 'Einnahmen 19%': 1900, 'Einnahmen 7%': 700 });
+const KATEGORIE_KU = 'Einnahmen steuerfrei';
+const istEinnahmeKategorie = (name) => Steuerkern.KATEGORIEN.some((k) => k.name === name && k.richtung === 'einnahme');
 const POSITION_SCHLUESSEL = ['satz_bp', 'brutto_cent', 'ust_cent', 'netto_cent'];
 const CENT_MAX = 1000000000;
 // Quellen ohne Wiederverkäufer (Digistore24, CopeCart, Ablefy: eigene Frage, BM 2.2) und ohne SumUp (Kasse)
@@ -73,6 +77,23 @@ export function versandVorschlag(eingabe) {
   return { vorschlag: true, positionen: zeilen.sort((a, b) => b.satz_bp - a.satz_bp).map((z) => ({ satz_bp: z.satz_bp, brutto_cent: z.anteil })) };
 }
 
+// Klärungsweg P3 (K1): Versand und Ware aus den (geprüften) Plattformdaten. pd = plattform_daten mit gültiger Signatur, betragCent = Brutto des Belegs.
+// Ware je Satz = gespeicherte Positionen (Ware plus Versand) minus Versandanteil. Nur ein Vorschlag, wenn es etwas zu entscheiden gibt: genau ein Versandsatz (19 oder 7 %), Betrag > 0,
+// Positionen ergeben genau den Betrag des Belegs, Versand passt in seinen Satz, Ware nur in 19/7 %, und die Ware liegt nicht allein im Satz des Versands. Sonst null (nie raten).
+export function versandAusPlattform(pd, betragCent) {
+  const ps = istObjekt(pd) && istObjekt(pd.plattform_steuer) ? pd.plattform_steuer : null;
+  if (!ps || !Array.isArray(ps.positionen) || !Array.isArray(ps.versand) || ps.versand.length !== 1 || !ganz(betragCent, 1, CENT_MAX)) return null;
+  const v = ps.versand[0];
+  if (!istObjekt(v) || !ganz(v.brutto_cent, 1, CENT_MAX) || (v.satz_bp !== 1900 && v.satz_bp !== 700)) return null;
+  const pos = ps.positionen;
+  if (pos.length < 1 || pos.length > 10 || !pos.every((p) => istObjekt(p) && ganz(p.satz_bp, 0, 10000) && ganz(p.brutto_cent, 0, CENT_MAX))) return null;
+  if (new Set(pos.map((p) => p.satz_bp)).size !== pos.length || pos.reduce((a, p) => a + p.brutto_cent, 0) !== betragCent) return null;
+  const ware = pos.map((p) => ({ satz_bp: p.satz_bp, brutto_cent: p.satz_bp === v.satz_bp ? p.brutto_cent - v.brutto_cent : p.brutto_cent })).filter((w) => w.brutto_cent !== 0);
+  if (!pos.some((p) => p.satz_bp === v.satz_bp) || ware.some((w) => w.brutto_cent < 0 || (w.satz_bp !== 1900 && w.satz_bp !== 700))) return null;
+  if (ware.length === 0 || (ware.length === 1 && ware[0].satz_bp === v.satz_bp)) return null;
+  return { versand_brutto_cent: v.brutto_cent, versand_satz_bp: v.satz_bp, ware: ware.sort((a, b) => b.satz_bp - a.satz_bp) };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Eingabe (rein): Form der Anfrage. Ergebnis null oder Fehlercode (400).
 // ---------------------------------------------------------------------------------------------
@@ -91,6 +112,7 @@ export function eingabeFehler(body) {
   if (a.ku_einnahme !== undefined && (a.ku_einnahme !== true || a.positionen !== undefined)) return 'ANGABEN_UNGUELTIG'; // K2: Kleinunternehmer-Einnahme hat keine Sätze
   if (typeof a.rechnungsdatum !== 'string' || !TAG.test(a.rechnungsdatum)) return 'ANGABEN_UNGUELTIG';
   if (a.leistungsdatum !== undefined && (typeof a.leistungsdatum !== 'string' || !TAG.test(a.leistungsdatum))) return 'ANGABEN_UNGUELTIG';
+  if (a.kategorie !== undefined && (typeof a.kategorie !== 'string' || a.kategorie === '' || a.kategorie.length > 60)) return 'ANGABEN_UNGUELTIG';
   if (a.ku_einnahme === true) return versandFehler(body);
   if (!Array.isArray(a.positionen) || a.positionen.length < 1 || a.positionen.length > 3) return 'ANGABEN_UNGUELTIG';
   for (const p of a.positionen) {
@@ -193,11 +215,17 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   if (!ku && status === 'ku') return nein('status_kleinunternehmer');
   if (!ku && status !== 'regel') return nein('status_nicht_regel');
   if (ku && !vorschau && kuBestaetigt !== true) return nein('ku_warnung_bestaetigung_fehlt');
+  // Kategorie (P3): nur aus der Whitelist der Einnahme-Kategorien (nie freier Text); bei Regelbesteuerung muss der Satz der Kategorie unter den Positionen vorkommen
+  const kat = angaben.kategorie;
+  if (kat !== undefined) {
+    if (!(ku ? kat === KATEGORIE_KU : Object.prototype.hasOwnProperty.call(KATEGORIEN_REGEL, kat)) || !istEinnahmeKategorie(kat)) return nein('kategorie_unzulaessig');
+    if (!ku && !pos.some((p) => p.satz_bp === KATEGORIEN_REGEL[kat])) return nein('kategorie_passt_nicht_zum_satz');
+  }
 
   // Kern: Beträge, Zahlungen und Beleg-Art aus dem Beleg, Positionen und Daten vom Nutzer
   const kernLauf = (re2, le2) => {
     const steuerwahl = ku ? 'ku' : (sortiert.length === 1 && sortiert[0].satz_bp === 700 ? 'inland_7' : 'inland_19');
-    const ein = { ...klaerungEingabe(id, s, steuerwahl), rechnungsdatum: re2, leistungsdatum: le2 };
+    const ein = { ...klaerungEingabe(id, s, steuerwahl), rechnungsdatum: re2, leistungsdatum: le2, ...(kat !== undefined ? { kategorie: kat } : {}) };
     delete ein.leistung;
     if (!ku) { ein.positionen = kernPos; delete ein.betrag; }
     return Steuerkern.normalisiereEingabe(ein, { profil, stichtag: heute });
@@ -246,7 +274,7 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
     const nachher = wirkPerioden(neu, profil, kernOptionen);
     if ([...vorher, ...nachher].some((p) => festPerioden.includes(p))) return nein('zeitraum_festgeschrieben', { gesperrt: true });
   }
-  if (vorschau) return { code: 'vorschau', vorschau: { steuerfall: neu.steuer.steuerfall, positionen: ergebnisPos, summe: neu.steuer.summe, rechnungsdatum: re, leistungsdatum: le, abweichungen_zur_plattform: abweichungen, quelle_vorbelegung: plattformPos.length ? 'plattform' : null, nur_nutzerwerte: !!pdGrund,
+  if (vorschau) return { code: 'vorschau', vorschau: { steuerfall: neu.steuer.steuerfall, positionen: ergebnisPos, summe: neu.steuer.summe, rechnungsdatum: re, leistungsdatum: le, abweichungen_zur_plattform: abweichungen, quelle_vorbelegung: plattformPos.length ? 'plattform' : null, nur_nutzerwerte: !!pdGrund, ...(kat !== undefined ? { kategorie: kat } : {}),
     abweichung_bestaetigung_noetig: ustNiedriger, datum_abweichung_bestaetigung_noetig: datumAbweichung, ...(datumAbweichung ? { referenz_datum: referenz } : {}), ...(hinweisAusland ? { hinweis_ausland_ungeprueft: true } : {}), ...(ku ? { ku_einnahme: true, warnung_14c: KU_WARNUNG } : {}) } };
   if (ustNiedriger && abweichungBestaetigt !== true) return nein('abweichung_bestaetigung_fehlt', { abweichungen });
   if (datumAbweichung && datumAbweichungBestaetigt !== true) return nein('datum_abweichung_bestaetigung_fehlt', { referenz_datum: referenz });
@@ -261,13 +289,13 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   };
   const alt = Steuerkern.kassenbelegAltfelder(steuerOhne);
   const buchungstext = [...textOhneOffenHinweis(d.buchungstext), ku ? `Von dir bestätigt am ${datumText(heute)}: als Kleinunternehmer-Einnahme gebucht. ${KU_WARNUNG}` : vermerk(heute, ergebnisPos), ...(abweichungen.length ? ['abweichend von den Angaben der Plattform'] : []), ...(pdGrund ? ['Beträge von dir eingegeben'] : [])].join(' · ');
-  const neuLegacy = { mwst_satz: alt.mwst_satz, betrag_netto: alt.betrag_netto, datum: re };
+  const neuLegacy = { mwst_satz: alt.mwst_satz, betrag_netto: alt.betrag_netto, datum: re, ...(kat !== undefined ? { kategorie: kat } : {}) };
   const dNeu = { ...d, ...neuLegacy };
   delete dNeu.ust_unklar;
   const klaerung = {
     art: KLAERUNG_ART, steuerwahl: steuerOhne.steuerfall, ...(pdGrund ? { nur_nutzerwerte: true, pd_grund: pdGrund } : {}), ...(ku ? { ku_einnahme: true } : {}), am: zeit, vorher: s.unbekannt_grund || null, anfrage_id: anfrageId || null, quelle: g.quelle, bestaetigt_von_nutzer: true,
     quelle_vorbelegung: plattformPos.length ? 'plattform' : null, abweichungen, ...(ustNiedriger ? { abweichung_bestaetigt: true } : {}), ...(datumAbweichung ? { datum_abweichung_bestaetigt: true, referenz_datum: referenz } : {}), ...(hinweisAusland ? { hinweis_ausland_ungeprueft: true } : {}),
-    legacy_vorher: { mwst_satz: vorherWert('mwst_satz'), betrag_netto: vorherWert('betrag_netto'), datum: vorherWert('datum'), ust_unklar: vorherWert('ust_unklar'), buchungstext: vorherWert('buchungstext') },
+    legacy_vorher: { mwst_satz: vorherWert('mwst_satz'), betrag_netto: vorherWert('betrag_netto'), datum: vorherWert('datum'), ust_unklar: vorherWert('ust_unklar'), buchungstext: vorherWert('buchungstext'), ...(kat !== undefined ? { kategorie: vorherWert('kategorie') } : {}) },
     vorher_schema_version: d.schema_version === 2 ? 2 : 1,
     ...(gespeichert ? { vorher_steuer: gespeichert } : {}),
   };
@@ -280,7 +308,7 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
     if (!gelesen || gelesen.quelle !== 'v2' || !gelesen.beleg || gelesen.beleg.steuer.steuerfall !== steuer.steuerfall) return nein('drift_gegenprobe');
   } catch { return nein('drift_gegenprobe'); }
   const felder = { steuer, schema_version: 2, ...neuLegacy, buchungstext };
-  const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'buchungstext', ...('ust_unklar' in d ? ['ust_unklar'] : [])];
+  const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'buchungstext', ...(kat !== undefined ? ['kategorie'] : []), ...('ust_unklar' in d ? ['ust_unklar'] : [])];
   let write;
   try { write = schreibe.aendern(dokPfad(uid, id), felder, maske, { updateTime: dok.updateTime }); } catch { return nein('kern_fehler'); }
   return { code: 'geklaert', write, sperrDok: dok, steuerfall: steuer.steuerfall, saetze: ergebnisPos.map((p) => p.satz_bp), abweichungen: abweichungen.length, abweichungenListe: abweichungen, ku, pdGrund, hinweisAusland };
@@ -320,8 +348,9 @@ export function ruecknahmeBauen(uid, id, dok, kontext) {
   }
   const lv = k.legacy_vorher;
   const felder = {};
-  const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'buchungstext', 'ust_unklar']; // Felder ohne Wert in 'felder' werden gelöscht
-  for (const f of ['mwst_satz', 'betrag_netto', 'datum', 'buchungstext', 'ust_unklar']) if (lv[f] !== null && lv[f] !== undefined) felder[f] = lv[f];
+  const mitKategorie = Object.prototype.hasOwnProperty.call(lv, 'kategorie'); // nur Klärungen mit gewählter Kategorie (P3) stellen sie wieder her; ältere Marken lassen sie unberührt
+  const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'buchungstext', 'ust_unklar', ...(mitKategorie ? ['kategorie'] : [])]; // Felder ohne Wert in 'felder' werden gelöscht
+  for (const f of ['mwst_satz', 'betrag_netto', 'datum', 'buchungstext', 'ust_unklar', ...(mitKategorie ? ['kategorie'] : [])]) if (lv[f] !== null && lv[f] !== undefined) felder[f] = lv[f];
   if (vorher) felder.steuer = vorher;
   if (k.vorher_schema_version === 2) felder.schema_version = 2;
   let write;
@@ -338,12 +367,13 @@ async function sperrenLaden(fs, uid) {
 }
 const altGesperrt = (e, id, dok, altFest) => !altFest || altMonateSperren([{ id, write: e.write, code: e.code }], [id], () => dok, altFest)[0].write;
 
-async function gemeinsamLesen(body, deps, cors) {
+// schalterPflicht false: nur die Rücknahme (Notaus sperrt den Rückweg nie, Vertrag Abschnitt 15). Besitz, Profil und Beleg werden trotzdem geprüft.
+async function gemeinsamLesen(body, deps, cors, schalterPflicht = true) {
   const uid = body.userId;
   const fs = await schichtFuer(deps);
   const docs = await fs.batchGet([aktuellPfad(uid), CONFIG_PFAD, kopfPfad(uid), dokPfad(uid, body.beleg_id)]);
   const config = configFuerKonto(configBereinigen(docs.get(CONFIG_PFAD)?.daten), uid);
-  if (featureAktiv(config, FEATURE_KLAERUNGSDIALOG) !== true) return { antwort: featureAusAntwort(cors) }; // fail-closed: fehlt, 'aus' oder nicht lesbar = 503
+  if (schalterPflicht && featureAktiv(config, FEATURE_KLAERUNGSDIALOG) !== true) return { antwort: featureAusAntwort(cors) }; // fail-closed: fehlt, 'aus' oder nicht lesbar = 503
   const profil = docs.get(aktuellPfad(uid))?.daten;
   if (!profilBereit(profil)) return { antwort: fehlerAntwort(409, 'PROFIL_NICHT_BESTAETIGT', cors) };
   const dok = docs.get(dokPfad(uid, body.beleg_id));
@@ -370,7 +400,7 @@ export async function regelBelegKlaerungZuruecknehmen(body, env, cors = {}, deps
   const id = body.beleg_id;
   const zeit = jetztIso(deps);
   try {
-    const l = await gemeinsamLesen(body, deps, cors);
+    const l = await gemeinsamLesen(body, deps, cors, false);
     if (l.antwort) return l.antwort;
     const kontext = { profil: l.profil, festPerioden: [], updateTimeErwartet: typeof body.update_time === 'string' ? body.update_time : null };
     let e = ruecknahmeBauen(uid, id, l.dok, kontext);
@@ -420,7 +450,13 @@ export async function regelBelegKlaeren(body, env, cors = {}, deps = {}) {
     const kontext = { profil, zeit, anfrage_id: body.anfrage_id, festPerioden: [], kernOptionen: undefined, pdGrund, updateTimeErwartet: typeof body.update_time === 'string' ? body.update_time : null, vorschau,
       nurNutzerwerte: body.nur_nutzerwerte === true, kuBestaetigt: body.ku_warnung_bestaetigt === true, abweichungBestaetigt: body.abweichung_bestaetigt === true, datumAbweichungBestaetigt: body.datum_abweichung_bestaetigt === true };
     let e = klaerungBauen(uid, id, dok, body.angaben, kontext);
-    const versand = body.versand ? versandVorschlag({ versand_brutto_cent: body.versand.brutto_cent, ware: body.versand.ware }) : null;
+    let versand = body.versand ? versandVorschlag({ versand_brutto_cent: body.versand.brutto_cent, ware: body.versand.ware }) : null;
+    // K1 (P3): ohne Zutun des Aufrufers aus den signierten Plattformdaten (nur Vorschau, nur ein Vorschlag, nie gebucht)
+    if (!body.versand && vorschau && !pdGrund && istObjekt(dok.daten.plattform_daten)) {
+      const va = versandAusPlattform(dok.daten.plattform_daten, Steuerkern.euroZuCent(Number(dok.daten.betrag)));
+      const vv = va ? versandVorschlag({ versand_brutto_cent: va.versand_brutto_cent, ware: va.ware }) : null;
+      if (vv) versand = { ...vv, quelle: 'plattform', versand: { satz_bp: va.versand_satz_bp, brutto_cent: va.versand_brutto_cent }, ware: va.ware };
+    }
     if (e.code === 'geklaert' || e.code === 'vorschau') {
       const sp = await sperrenLaden(fs, uid);
       kontext.festPerioden = sp.festPerioden;
@@ -429,7 +465,7 @@ export async function regelBelegKlaeren(body, env, cors = {}, deps = {}) {
     }
     if (e.code === 'abgelehnt' || e.code === 'fehlt') return abgelehntAntwort(e, cors);
     if (e.code === 'bereits_geklaert') return antwort({ ok: true, code: 'bereits_geklaert', beleg_id: id }, 200, cors);
-    if (e.code === 'vorschau') return antwort({ ok: true, code: 'vorschau', beleg_id: id, vorschau: e.vorschau, ...(versand ? { versand_vorschlag: versand } : {}) }, 200, cors);
+    if (e.code === 'vorschau') return antwort({ ok: true, code: 'vorschau', beleg_id: id, update_time: dok.updateTime, vorschau: e.vorschau, ...(versand ? { versand_vorschlag: versand } : {}) }, 200, cors);
     const audit = await auditSchreibvorgaenge(uid, docs.get(kopfPfad(uid)), {
       aktion: 'beleg_klaeren', ziel: body.anfrage_id, vorher: { steuer: istObjekt(dok.daten.steuer) ? dok.daten.steuer : null, mwst_satz: dok.daten.mwst_satz ?? null }, nachher: { beleg_id: id }, zeit,
       details: { weg: 'beleg_klaeren', beleg_id: id, steuerfall: e.steuerfall, saetze: e.saetze, abweichungen: e.abweichungen, ...(e.ku ? { ku_einnahme: true } : {}), ...(e.pdGrund ? { nur_nutzerwerte: true } : {}) },

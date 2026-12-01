@@ -8,7 +8,7 @@ import { regelBelegKlaeren, regelBelegKlaerungZuruecknehmen, versandAusPlattform
 import { plattformDatenSignieren } from '../regel/plattform-signatur.js';
 import { plattformAuswerten, plattformSteuerAusEvent, PLATTFORM_STEUER_SCHLUESSEL, VERSAND_SCHLUESSEL } from '../regel/plattform.js';
 import { steuerGueltig } from '../regel/drift.js';
-import { featureAktiv, configBereinigen } from '../regel/gemeinsam.js';
+import { featureAktiv, configBereinigen, configFuerKonto, FEATURES_KONTEN_NAMEN } from '../regel/gemeinsam.js';
 import { fakeFirestore } from './regel-fake-firestore.mjs';
 
 const UID = 'nutzerKlaerenP3W0000000001';
@@ -354,7 +354,7 @@ test('Notaus: ohne Rücknahmedaten bleibt es 409 nicht_geklaert (auch bei Schalt
   assert.equal((await zurueck('f1')).status, 404, 'fremder Beleg sieht aus wie fehlend');
   const alt = await zurueck('b1', { update_time: '2020-01-01T00:00:00.000000Z' });
   assert.equal(alt.status, 409); assert.equal(grund(alt), 'beleg_geaendert');
-  fs.setze(`users/${UID}/festschreibung/2026-Q4`, { status: 'festgeschrieben' });
+  fs.setze(`users/${UID}/festschreibung/ust-2026-Q4`, { status: 'festgeschrieben' });
   const stand = ohneAudit(fs, 'b1');
   const fest = await zurueck('b1');
   assert.equal(fest.status, 409); assert.equal(fest.json.fehler[0].code, 'GESPERRT');
@@ -388,4 +388,28 @@ test('Kern-Notaus: kern_max aus stoppt Klärung und Vorschau (503, nichts geschr
   const r = await zurueck('b1');
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(ohneAudit(fs, 'b1'), v0);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 5. Kontenliste für klaerungsdialog (Pilotkonto-Gate)
+// ═══════════════════════════════════════════════════════════════════════════════
+test('Kontenliste: features_konten.klaerungsdialog gilt nur für das genannte Konto; ohne Eintrag alle; Name fehlt = aus; Rücknahme bleibt für jedes Konto offen', async () => {
+  assert.ok(FEATURES_KONTEN_NAMEN.includes('klaerungsdialog'));
+  const cfg = (liste) => configBereinigen({ kern_max: 'schatten', features: { klaerungsdialog: 'an' }, ...(liste === undefined ? {} : { features_konten: { klaerungsdialog: liste } }) });
+  assert.equal(featureAktiv(configFuerKonto(cfg([UID]), UID), 'klaerungsdialog'), true);
+  assert.equal(featureAktiv(configFuerKonto(cfg([UID]), FREMD), 'klaerungsdialog'), false);
+  assert.equal(featureAktiv(configFuerKonto(cfg([]), UID), 'klaerungsdialog'), false, 'leere Liste = niemand');
+  assert.equal(featureAktiv(configFuerKonto(cfg(undefined), FREMD), 'klaerungsdialog'), true, 'ohne Eintrag: alle (wie bisher)');
+  assert.equal(featureAktiv(configFuerKonto(configBereinigen({ kern_max: 'schatten', features: {}, features_konten: { klaerungsdialog: [UID] } }), UID), 'klaerungsdialog'), false, 'Name fehlt = aus');
+  // Aktion: Konto auf der Liste klärt, Konto nicht auf der Liste 503
+  const auf = umgebung({ b1: BELEG(34.5) });
+  auf.fs.setze('config/features', { kern_max: 'schatten', features: { klaerungsdialog: 'an' }, features_konten: { klaerungsdialog: [UID] } });
+  assert.equal((await auf.rufe('b1', ANG())).json.code, 'geklaert');
+  const nicht = umgebung({ b1: BELEG(34.5) });
+  nicht.fs.setze('config/features', { kern_max: 'schatten', features: { klaerungsdialog: 'an' }, features_konten: { klaerungsdialog: [FREMD] } });
+  const r = await nicht.rufe('b1', ANG());
+  assert.equal(r.status, 503); assert.equal(r.json.fehler[0].grund, 'FEATURE_AUS');
+  // Rücknahme eines geklärten Belegs läuft auch, wenn das Konto von der Liste genommen wurde
+  auf.fs.setze('config/features', { kern_max: 'schatten', features: { klaerungsdialog: 'an' }, features_konten: { klaerungsdialog: [FREMD] } });
+  assert.equal((await auf.zurueck('b1')).json.code, 'zurueckgenommen');
 });

@@ -22,7 +22,7 @@ const BELEG_A = (extra = {}) => ({ typ: 'rechnung_ausgehend', betrag: 34.5, betr
 const ANG = (extra = {}) => ({ rechnungsdatum: '2026-10-26', positionen: [{ satz_bp: 1900, brutto_cent: 2380, ust_cent: 380 }, { satz_bp: 700, brutto_cent: 1070, ust_cent: 70 }], ...extra });
 let n = 0;
 const ENV = { PLATTFORM_DATEN_HMAC_KEY: 'k'.repeat(40) };
-function umgebung(belege, { features = { klaerungsdialog: 'an' }, kern = 'aus', profil = PROFIL, fremd = {}, fest = [], altfest = [] } = {}) {
+function umgebung(belege, { features = { klaerungsdialog: 'an' }, kern = 'schatten', profil = PROFIL, fremd = {}, fest = [], altfest = [] } = {}) {
   const fs = fakeFirestore();
   if (features) fs.setze('config/features', { kern_max: kern, features });
   if (profil) fs.setze(`users/${UID}/steuerprofil/aktuell`, profil);
@@ -323,9 +323,10 @@ test('Rücknahme: Umstellungsbeleg (v2 mit UNBEKANNT-Steuerteil) und v2 mit alte
   }
 });
 
-test('Rücknahme: Schalter aus = 503; nie geklärter Beleg und schon zurückgenommener Beleg = 409 nicht_geklaert (nichts geschrieben); fremder Beleg 404', async () => {
+test('Rücknahme: Schalter aus sperrt den Rückweg nicht (ohne Rücknahmedaten 409 nicht_geklaert, Notaus-Tests in klaerung-p3-worker.test.mjs); nie geklärter Beleg und schon zurückgenommener Beleg = 409 nicht_geklaert (nichts geschrieben); fremder Beleg 404', async () => {
   const aus = umgebung({ b1: BELEG_A() }, { features: { klaerungsdialog: 'aus' } });
-  assert.equal((await aus.zurueck('b1')).status, 503);
+  const nichtGeklaert = await aus.zurueck('b1');
+  assert.equal(nichtGeklaert.status, 409); assert.equal(grund(nichtGeklaert), 'nicht_geklaert');
   const { fs, rufe, zurueck } = umgebung({ b1: BELEG_A() }, { fremd: { f1: BELEG_A() } });
   const vorher = ohneAudit(fs, 'b1');
   let r = await zurueck('b1');
