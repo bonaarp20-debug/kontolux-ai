@@ -320,7 +320,7 @@ test('ZUSATZBETRAG: ohne die genaue Spaltenliste abgelehnt; mit ihr wird die Zei
   const pp = zeile({ ref: 'PAYPAL_TEST_0501', brutto: 1000, gebuehr: -50, zusatz: { 'sales tax': '1.00', tip: '0.00' }, bezug_ref: 'PAYPAL_TEST_0501' }, 'paypal');
   const { fs } = await importMit([pp], { plattform: 'paypal', steuerart: 'STEUERFREI_LAUT_ANBIETER' });
   const v = await post(fs, basis('zeile_vorschau', { plattform: 'paypal', import_id: IMP_PP, z: pp.z }));
-  assert.equal(v.status, 200, JSON.stringify(v.j)); assert.equal(v.j.pruefen_code, 'ZUSATZBETRAG'); assert.deepEqual(v.j.zusatz_spalten, ['sales tax']); assert.ok(v.j.erlaubt.includes('zusatz_geklaert'));
+  assert.equal(v.status, 200, JSON.stringify(v.j)); assert.equal(v.j.pruefen_code, 'ZUSATZBETRAG'); assert.deepEqual(v.j.zusatz_spalten, ['sales tax']); assert.deepEqual(v.j.zusatz_werte, { 'sales tax': '1.00' }); assert.ok(v.j.erlaubt.includes('zusatz_geklaert'));
   const bp = (o) => basis('zeile_entscheiden', { plattform: 'paypal', import_id: IMP_PP, z: pp.z, ...o });
   const best = { gebuehr_steuerart: { wert: 'STEUERFREI_LAUT_ANBIETER', hinweis_version: '2026-11-1', gebuehr_summe_cent: 50 }, einnahme_fehlt: true };
   const falsch = await post(fs, bp({ entscheidung: { art: 'zusatz_geklaert', spalten: ['tip'], bestaetigt: true }, bestaetigungen: best }));
@@ -514,4 +514,17 @@ test('S1: schon_erfasst prüft die Richtung: eine Erstattung oder Gebühr gehör
   assert.equal(b.status, 409); assert.equal(b.j.fehler[0].code, 'BELEG_RICHTUNG'); assert.equal(abbild(fs), vor);
   assert.equal((await entscheide(fs, erst.z, { art: 'schon_erfasst', beleg_ids: ['beleg_eingang_0001'], bestaetigt: true })).status, 200);
   assert.equal((await entscheide(fs, einn.z, { art: 'schon_erfasst', beleg_ids: ['beleg_ausgang_0001'], bestaetigt: true })).status, 200);
+});
+
+test('S8: Zeile mit Index f (EUR-Zeile mit Fremdwährung, Gebühr schon gebucht) meldet gebuehr_schon_gebucht; schon_erfasst darauf bucht die Gebühr nicht noch einmal', async () => {
+  const f = zeile({ ref: 'txn_TEST_0950', brutto: 5000, gebuehr: -150, bezug_ref: 'pi_TEST_0950', fremd: { waehrung: 'USD', betrag_cent: 5400 } });
+  const fs = welt({ config: CONFIG, steuerart: 'UNKLAR' });
+  const r0 = await post(fs, anfrage('buchen', [f], { bestaetigungen: BEST(150) })); assert.equal(r0.status, 200, JSON.stringify(r0.j));
+  assert.deepEqual(r0.j.belege.map((b) => b.bericht_art), ['gebuehr']); assert.ok(indexZ(fs, f.z).endsWith(':f'));
+  const v = await vorschau(fs, f.z); assert.equal(v.j.gebuehr_schon_gebucht, true); assert.equal(v.j.pruefen_code, 'FREMDWAEHRUNG'); assert.deepEqual(v.j.erlaubt.slice().sort(), ['nicht_buchen', 'schon_erfasst']);
+  fs.setze(P.beleg('beleg_manuell_0950'), ERFASST(50));
+  const n0 = berichtBelege(fs).length;
+  const r = await entscheide(fs, f.z, { art: 'schon_erfasst', beleg_ids: ['beleg_manuell_0950'], bestaetigt: true });
+  assert.equal(r.status, 200, JSON.stringify(r.j)); assert.deepEqual(r.j.belege, []); assert.equal(berichtBelege(fs).length, n0, 'keine zweite Gebühr');
+  assert.ok(indexZ(fs, f.z).endsWith(':g'));
 });

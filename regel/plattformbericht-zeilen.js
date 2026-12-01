@@ -210,7 +210,8 @@ export async function aktionZeileVorschau(c, w) {
   const kopf = {
     ...basis, pruefen_code: p.code, erlaubt: p.erlaubt, zeile: zeileAnzeige(zeigen[0].zeile),
     ...(p.rows.length > 1 ? { varianten: zeigen.map((r) => ({ variante_sha: r.variante_sha, ...zeileAnzeige(r.zeile) })) } : {}),
-    ...(zusatz.length ? { zusatz_spalten: zusatz } : {}), entscheidung_vorhanden: null,
+    ...(zusatz.length ? { zusatz_spalten: zusatz, zusatz_werte: Object.fromEntries(zusatz.map((n) => [n, String(p.rows[0].zeile.zusatz[n]).slice(0, 40)])) } : {}),
+    ...(p.zustand === 'f' ? { gebuehr_schon_gebucht: true } : {}), entscheidung_vorhanden: null,
   };
   if (!a.entscheidung) return { antwort: antwort(kopf, 200, c.cors) };
   const aufbau = await entscheidungAufbauen(c, p);
