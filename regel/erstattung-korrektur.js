@@ -166,12 +166,17 @@ async function fruehereErstattungen(fs, uid, origId, selbstId) {
   const alle = l.filter((t) => String(t.pfad).startsWith(`users/${uid}/dokumente/`) && String(t.pfad).split('/').pop() !== selbstId && t.daten.typ === 'rechnung_eingehend' && nichtGeloescht(t.daten))
     .map((t) => ({ id: String(t.pfad).split('/').pop(), daten: t.daten }));
   // B15 M1: ein zurückgezogener Berichtsbeleg (beleg_pb_ mit Storno-Gegenbeleg beleg_pbs_) zählt nicht als frühere Erstattung (Duplikat und Summe über dem Original), sonst bleibt die Neu-Buchung hängen
-  const bb = alle.filter((f) => /^beleg_pb_[0-9a-f]{32}$/.test(f.id));
-  if (!bb.length || typeof fs.batchGet !== 'function') return alle;
-  const sids = await Promise.all(bb.map(async (f) => 'beleg_pbs_' + (await sha256Hex([uid, f.id, 'storno'].join('|'))).slice(0, 32)));
-  const docs = await fs.batchGet(sids.map((i) => `users/${uid}/dokumente/${i}`));
-  const weg = new Set(bb.filter((f, n) => docs.get(`users/${uid}/dokumente/${sids[n]}`)).map((f) => f.id));
+  const weg = await stornierteBerichtIds(fs, uid, alle.map((f) => f.id));
   return weg.size ? alle.filter((f) => !weg.has(f.id)) : alle;
+}
+
+// B15: IDs aus ids (beleg_pb_...), zu denen ein lebender Storno-Gegenbeleg beleg_pbs_ besteht (ein als gelöscht markierter Gegenbeleg zählt nicht: das Original gilt wieder). Eine Sammelabfrage.
+export async function stornierteBerichtIds(fs, uid, ids) {
+  const bb = [...new Set(ids)].filter((id) => /^beleg_pb_[0-9a-f]{32}$/.test(id));
+  if (!bb.length || typeof fs.batchGet !== 'function') return new Set();
+  const sids = await Promise.all(bb.map(async (id) => 'beleg_pbs_' + (await sha256Hex([uid, id, 'storno'].join('|'))).slice(0, 32)));
+  const docs = await fs.batchGet(sids.map((i) => `users/${uid}/dokumente/${i}`));
+  return new Set(bb.filter((id, n) => { const d = docs.get(`users/${uid}/dokumente/${sids[n]}`); return d && !(istObjekt(d.daten) && d.daten.deleted === true); }));
 }
 
 // AV-M2: dieselbe Erstattung (gleiche plattform_ref) darf nicht zweimal die Umsatzsteuer mindern. Hat ein anderer Beleg mit derselben Referenz und derselben Art schon einen Bezug zu einem Original (ursprung_id
@@ -216,8 +221,11 @@ export function duplikatEntscheid(einstufung, modus) {
 export async function doppelteErstattungMitRef(fs, uid, { ref, quelle, art, betragCent, tag }, selbstId) {
   if (typeof ref !== 'string' || !ref) return null; // Einstufung (null = kein Verdacht)
   const l = await fs.runQuery(`users/${uid}`, abfrage('plattform_ref', ref, 20));
-  const andere = l.filter((t) => String(t.pfad).startsWith(`users/${uid}/dokumente/`) && String(t.pfad).split('/').pop() !== selbstId && istObjekt(t.daten) && t.daten.typ === 'rechnung_eingehend' && nichtGeloescht(t.daten)
-    && (typeof t.daten.ursprung_id === 'string' || (istObjekt(t.daten.steuer) && t.daten.steuer.beleg_art === 'gutschrift_erteilt'))).map((t) => t.daten);
+  const kand = l.filter((t) => String(t.pfad).startsWith(`users/${uid}/dokumente/`) && String(t.pfad).split('/').pop() !== selbstId && istObjekt(t.daten) && t.daten.typ === 'rechnung_eingehend' && nichtGeloescht(t.daten)
+    && (typeof t.daten.ursprung_id === 'string' || (istObjekt(t.daten.steuer) && t.daten.steuer.beleg_art === 'gutschrift_erteilt')));
+  // B15 S-1: ein zurückgezogener Berichts-Korrekturbeleg (Storno-Gegenbeleg vorhanden) zählt nicht als frühere Erstattung mit dieser Referenz, sonst scheitert die manuelle Zuordnung ohne Ausweg
+  const weg = await stornierteBerichtIds(fs, uid, kand.map((t) => String(t.pfad).split('/').pop()));
+  const andere = kand.filter((t) => !weg.has(String(t.pfad).split('/').pop())).map((t) => t.daten);
   return einstufungDuplikat(ref, quelle, andere, { art, betragCent, tag });
 }
 

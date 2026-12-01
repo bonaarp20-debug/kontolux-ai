@@ -8,7 +8,7 @@ import { zeile, anfrage, welt, deps, ENV, UID, TAG, P, importIdOrakel, anfrageId
 
 const IMP = importIdOrakel({});
 const post = async (fs, body) => { const r = await regelPlattformbericht(structuredClone(body), ENV, {}, deps(fs, {})); return { status: r.status, j: await r.json() }; };
-const ORIG = { typ: 'rechnung_ausgehend', betrag: 119, betrag_netto: 100, mwst_satz: '19', kategorie: 'Einnahmen 19%', bezahlt: true, bezahlt_am: '2026-10-10', quelle: 'stripe_webhook', rechnungsnr: '', absender: 'Kunde', createdAt: '2026-10-10T09:00:00Z' };
+const ORIG = { typ: 'rechnung_ausgehend', betrag: 119, betrag_netto: 100, mwst_satz: '19', kategorie: 'Einnahmen 19%', bezahlt: true, bezahlt_am: '2026-10-10', quelle: 'stripe_webhook', rechnungsnr: '', absender: 'Kunde', createdAt: '2026-10-10T09:00:00Z', plattform_ref: 'stripe:pi_TEST_0001' };
 const verkauf = (o = {}) => zeile({ ref: 'txn_TEST_0001', brutto: 11900, gebuehr: -1190, bezug_ref: 'pi_TEST_0001', auszahlung_ref: 'po_TEST_0001', ...o });
 const basis = (aktion, o = {}) => ({ aktion, anfrage_id: anfrageId('TEST_nr'), userId: UID, token: 'TESTTOKEN', plattform: 'stripe', konto_ref: 'standard', ...o });
 const zieh = () => basis('zurueckziehen', { import_id: IMP, tag: TAG, grund: 'Falsche Datei gewählt' });
@@ -54,7 +54,7 @@ test('M-B: Neu-Zyklus mit zwei Teilen: nach Teil 2 ist der Tag wieder gebucht un
   assert.deepEqual(proto(fs).tage_gebucht, [TAG]); assert.equal(proto(fs).status, 'gebucht'); assert.equal((await post(fs, zieh())).j.ergebnis, 'zurueckgezogen');
 });
 test('S-1: Erstattung re_X per Bericht gebucht und zurückgezogen: die manuelle Zuordnung derselben Erstattung ist kein Duplikat mehr', async () => {
-  const fs = welt({ steuerart: 'UNKLAR' }); fs.setze(P.beleg('beleg_webhook_TEST_0001'), { ...ORIG, plattform_ref: 'stripe:pi_TEST_0001' });
+  const fs = welt({ steuerart: 'UNKLAR' }); fs.setze(P.beleg('beleg_webhook_TEST_0001'), ORIG);
   const er = zeile({ ref: 'txn_TEST_0002', brutto: -2000, art: 'erstattung', art_roh: 'refund', objekt_ref: 're_TEST_0001', bezug_ref: 'pi_TEST_0001', auszahlung_ref: 'po_TEST_0001', zeit: '2026-10-14T15:40:02Z' });
   const b = anfrage('buchen', [verkauf(), er], { bestaetigungen: { gebuehr_steuerart: best.gebuehr_steuerart, erstattung_tag: true } });
   const r = await post(fs, b); assert.equal(r.j.ergebnis, 'gebucht', JSON.stringify(r.j));
@@ -62,4 +62,22 @@ test('S-1: Erstattung re_X per Bericht gebucht und zurückgezogen: die manuelle 
   const ein = async () => doppelteErstattungMitRef(await schichtFuer(deps(fs, {})), UID, { ref: 'stripe:re_TEST_0001', quelle: 'stripe_webhook', art: 'erstattung', betragCent: 2000, tag: TAG }, 'webhook_x');
   assert.notEqual(await ein(), null, 'vor dem Rückzug ein Duplikat');
   assert.equal((await post(fs, zieh())).j.ergebnis, 'zurueckgezogen'); assert.equal(await ein(), null, 'nach dem Rückzug kein Duplikat');
+});
+
+// ---- S-2: zwei Imports am selben Tag, einer wird zurückgezogen (Generationswechsel durch fremden Import) ----
+const SHA_B = 'b'.repeat(64);
+const rb = () => zeile({ ref: 'txn_TEST_0004', brutto: -11900, gebuehr: -1500, art: 'rueckbuchung', art_roh: 'dispute', objekt_ref: 'dp_TEST_0001', bezug_ref: 'pi_TEST_0001', zeit: '2026-10-14T16:00:00Z' });
+const IMP_B = importIdOrakel({ datei_sha256: SHA_B });
+test('S-2: zwei Imports am selben Tag; A wird zurückgezogen und neu gebucht: B bleibt unberührt und ist weiter zurückziehbar; der Nachtrag von B nach dem Generationswechsel geht', async () => {
+  const fs = welt0();
+  const a = await post(fs, mk([verkauf({ ref: 'txn_TEST_0011', bezug_ref: 'pi_TEST_0011' })], 1, 1)); assert.equal(a.j.ergebnis, 'gebucht', JSON.stringify(a.j));
+  const zl = [verkauf(), rb()];
+  const erw = (await post(welt0(), anfrage('vorschau', zl, { datei_sha256: SHA_B }))).j.gebuehr_erwartet.summe_cent;
+  const bB = anfrage('buchen', zl, { datei_sha256: SHA_B, bestaetigungen: { gebuehr_steuerart: { wert: 'UNKLAR', hinweis_version: '2026-11-1', gebuehr_summe_cent: erw }, einnahme_fehlt: true, rueckbuchungen: [{ z: rb().z, bestritten: null }] } });
+  const b = await post(fs, bB); assert.equal(b.status, 200, JSON.stringify(b.j));
+  assert.equal((await post(fs, zieh())).j.ergebnis, 'zurueckgezogen', 'A zurückgezogen');
+  const a2 = await post(fs, mk([verkauf({ ref: 'txn_TEST_0011', bezug_ref: 'pi_TEST_0011' })], 1, 1)); assert.equal(a2.status, 200, 'A neu gebucht: ' + JSON.stringify(a2.j));
+  const n = await post(fs, basis('nachtrag', { import_id: IMP_B, tag: TAG, z: rb().z, bestritten: false })); assert.equal(n.status, 200, JSON.stringify(n.j));
+  const zb = await post(fs, { ...zieh(), import_id: IMP_B }); assert.equal(zb.status, 200, JSON.stringify(zb.j)); assert.equal(zb.j.ergebnis, 'zurueckgezogen');
+  assert.equal(proto(fs).tage_zurueckgezogen.length, 0, 'A bleibt gebucht');
 });

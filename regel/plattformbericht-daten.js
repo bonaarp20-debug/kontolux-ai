@@ -207,7 +207,7 @@ export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilen
     original_archiv: original.modus, original_sha256: original.original_sha256,
     ...(original.modus === 'kontolux' ? { archiv_sha256: original.archiv_sha256, archiv_pfad: original.archiv_pfad } : { original_archiv_bestaetigt_am: p0.original_archiv_bestaetigt_am || zeit }),
     tage_erwartet: sortiert(a.tage_erwartet), tage_gebucht: sortiert(mengeMit(p0.tage_gebucht, tageFertig && !ausgenommen ? [a.tag] : [])),
-    tage_ausgenommen: sortiert(mengeMit(p0.tage_ausgenommen, ausgenommen ? [a.tag] : [])), tage_zurueckgezogen: (Array.isArray(p0.tage_zurueckgezogen) ? p0.tage_zurueckgezogen : []).filter((t) => !(tageFertig && !ausgenommen && t === a.tag)), teile_gebucht: teileMap,
+    tage_ausgenommen: sortiert(mengeMit(p0.tage_ausgenommen, ausgenommen ? [a.tag] : [])), tage_zurueckgezogen: (Array.isArray(p0.tage_zurueckgezogen) ? p0.tage_zurueckgezogen : []).filter((t) => !((tageFertig || neuPakete.length > 0) && !ausgenommen && t === a.tag)), teile_gebucht: teileMap,
     nachtraege: Array.isArray(p0.nachtraege) ? p0.nachtraege : [], offene_rueckbuchungen: offene,
     paket_ids: mengeMit(p0.paket_ids, neuPakete), beleg_ids: mengeMit(p0.beleg_ids, neuBelege),
     spalten: a.spalten, zusatz_version: a.zusatz_version, werte_nachgefiltert: (Number.isSafeInteger(p0.werte_nachgefiltert) ? p0.werte_nachgefiltert : 0) + nachgefiltert,

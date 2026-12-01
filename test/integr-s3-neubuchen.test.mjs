@@ -45,7 +45,8 @@ for (const art of ['UNKLAR', 'STEUERFREI_LAUT_ANBIETER', 'DE_UST_AUSGEWIESEN', '
 }
 test('Zurückziehen und neu buchen mit Erstattung: Einnahme und Korrekturbeleg kommen wieder, Auswertung gleich einem einmal gebuchten Konto', async () => {
   const zl = [verkauf(), erstattung()]; const b = () => anfrage('buchen', zl, { bestaetigungen: { ...bestaetigung('UNKLAR', 1190), erstattung_tag: true, einnahme_fehlt: true } });
-  const frisch = welt0(); const r0 = await post(frisch, b()); assert.equal(r0.status, 200, JSON.stringify(r0.j));
+  const frisch = welt0(); const r0 = await post(frisch, b()); assert.equal(r0.status, 200, JSON.stringify(r0.j)); assert.equal(r0.j.ergebnis, 'gebucht', JSON.stringify(r0.j));
+  const kb = (f) => f.pfade(`users/${UID}/dokumente/beleg_pb_`).filter((p) => f.lies(p).bericht_art === 'korrektur'); assert.equal(kb(frisch).length, 1, 'Korrekturbeleg der Erstattung vorhanden');
   const fs = welt0(); await post(fs, b()); assert.equal((await post(fs, zieh())).status, 200);
   const r = await post(fs, b()); assert.equal(r.status, 200, JSON.stringify(r.j)); assert.notEqual(r.j.fehler?.[0]?.code, 'BELEG_VORHANDEN');  assert.equal(auswertung(fs), auswertung(frisch));
 });
@@ -54,7 +55,7 @@ test('Zurückziehen und neu buchen mit Rückbuchung (bestritten nein): Korrektur
   const zl = [verkauf(), rb]; const erw = (await post(welt0(), anfrage('vorschau', zl, {}))).j.gebuehr_erwartet.summe_cent; const b = () => anfrage('buchen', zl, { bestaetigungen: { ...bestaetigung('UNKLAR', erw), einnahme_fehlt: true, rueckbuchungen: [{ z: rb.z, bestritten: false }] } });
   const frisch = welt0(); const r0 = await post(frisch, b()); assert.equal(r0.status, 200, JSON.stringify(r0.j));
   const fs = welt0(); await post(fs, b()); const z = await post(fs, zieh());
-  if (z.status !== 200) { assert.equal(z.j.grund, 'kern_kann_nicht_spiegeln'); return; } // Rückbuchung ohne Original ist ohnehin nicht zurückziehbar: dann gilt die Sperre unverändert
+  assert.equal(z.status, 200, JSON.stringify(z.j)); // B15 S-2: kein stilles Überspringen mehr
   const r = await post(fs, b()); assert.equal(r.status, 200, JSON.stringify(r.j)); assert.equal(auswertung(fs), auswertung(frisch));
 });
 test('Konto ohne Rückzug: Beleg-IDs byte-gleich zum bisherigen Schema (Generation 0); die Generation ändert nur Belege nach einem Rückzug', async () => {
@@ -76,8 +77,8 @@ test('Nachtrag nach einem Rückzug: dieselbe Beleg-ID wie bei einer Buchung mit 
   const rb = zeile({ ref: 'txn_TEST_0004', brutto: -11900, gebuehr: -1500, art: 'rueckbuchung', art_roh: 'dispute', objekt_ref: 'dp_TEST_0001', bezug_ref: 'pi_TEST_0001', zeit: '2026-10-14T16:00:00Z' });
   const zl = [verkauf(), rb]; const erw = (await post(welt0(), anfrage('vorschau', zl, {}))).j.gebuehr_erwartet.summe_cent;
   const mit = (antwort) => () => anfrage('buchen', zl, { bestaetigungen: { ...bestaetigung('UNKLAR', erw), einnahme_fehlt: true, ...(antwort === undefined ? {} : { rueckbuchungen: [{ z: rb.z, bestritten: antwort }] }) } });
-  const zyklus = async (antwort) => { const fs = welt0(); await post(fs, mit(null)()); const z = await post(fs, zieh()); if (z.status !== 200) return { fs, uebersprungen: true }; const r = await post(fs, mit(antwort)()); return { fs, r }; };
-  const a = await zyklus(null); if (a.uebersprungen) return; // Rückbuchung ist ohne Original nicht zurückziehbar: Sperre gilt unverändert
+  const zyklus = async (antwort) => { const fs = welt0(); await post(fs, mit(null)()); const z = await post(fs, zieh()); assert.equal(z.status, 200, JSON.stringify(z.j)); const r = await post(fs, mit(antwort)()); return { fs, r }; };
+  const a = await zyklus(null);
   const n = await post(a.fs, basis('nachtrag', { import_id: IMP, tag: TAG, z: rb.z, bestritten: false })); assert.equal(n.status, 200, JSON.stringify(n.j));
   const b = await zyklus(false); assert.equal(b.r.status, 200, JSON.stringify(b.r.j));
   const idsA = belegIds(a.fs).filter((i) => !belegIds(welt0()).includes(i)); const kn = (fs) => fs.pfade(`users/${UID}/dokumente/beleg_pb_`).filter((p) => fs.lies(p).bericht_art === 'korrektur').map((p) => p.split('/').pop());

@@ -86,3 +86,14 @@ test('P5a-Quertest: Klärung eines Bericht-Sammelbelegs zählt beim Zurückziehe
   const k2 = await klaere(fs, neuId, ANG); assert.equal(k2.status, 200, JSON.stringify(k2.j));
   assert.equal(auswertung(fs), soll, 'wie ein Konto, das einmal gebucht und geklärt hat');
 });
+
+test('Reste M-A: Klärung eines Bericht-Belegs, dessen Tag erst zur Hälfte gebucht ist (Teil 1 von 2), und eines Belegs der Generation 1 nach Rückzug und Neu-Buchen', async () => {
+  const fs = einrichten(welt({ config: CONFIG, steuerart: 'UNKLAR' }));
+  const z = [zeile({ ref: 'txn_TEST_0101', brutto: 2380, gebuehr: -30, bezug_ref: 'pi_TEST_0101', land: DE }), zeile({ ref: 'txn_TEST_0102', brutto: 1070, gebuehr: -20, bezug_ref: 'pi_TEST_0102', zeit: '2026-10-14T10:12:44Z', land: DE })];
+  const teil1 = () => post(fs)(anfrage('buchen', z, { tag: TAG, tage_erwartet: [TAG], zeitraum: { von: TAG, bis: TAG }, extra: { teil: 1, teile: 2 }, bestaetigungen: { gebuehr_steuerart: { wert: 'UNKLAR', hinweis_version: '2026-11-1', gebuehr_summe_cent: 50 }, einnahme_fehlt: true } }));
+  const b = await teil1(); assert.equal(b.status, 200, JSON.stringify(b.j)); const id = b.j.belege.find((x) => x.bericht_art === 'einnahme').beleg_id;
+  const k = await klaere(fs, id, ANG); assert.equal(k.status, 200, JSON.stringify(k.j));
+  assert.equal((await zieh(fs)).j.ergebnis, 'zurueckgezogen', 'Rückzug trotz Klärung und halb gebuchtem Tag');
+  const b2 = await teil1(); assert.equal(b2.status, 200, JSON.stringify(b2.j)); const id2 = b2.j.belege.find((x) => x.bericht_art === 'einnahme').beleg_id; assert.notEqual(id2, id, 'Generation 1');
+  const k2 = await klaere(fs, id2, ANG); assert.equal(k2.status, 200, JSON.stringify(k2.j));
+});

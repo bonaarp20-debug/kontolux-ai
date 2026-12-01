@@ -18,8 +18,8 @@ import { auditKette, kopfPfad } from './audit.js';
 import { profilBereit, v2Entscheiden, wirkPerioden } from './schreibweg-v2.js';
 import { effektiverKernModus } from './kern-modus.js';
 import { legacyHash, steuerGueltig } from './drift.js';
-import { originalFinden, korrekturBauen } from './erstattung-korrektur.js';
-import { planBilden, deckungBenoetigt, importId as importIdBilden, stornoBelegId, UNTERANFRAGEN_MAX } from './plattformbericht-plan.js';
+import { originalFinden, korrekturBauen, stornierteBerichtIds } from './erstattung-korrektur.js';
+import { planBilden, deckungBenoetigt, importId as importIdBilden, UNTERANFRAGEN_MAX } from './plattformbericht-plan.js';
 import { anfrageFormPruefen } from './plattformbericht-form.js';
 import { PROFILE_V6, UNGEPRUEFT_FASSUNGEN } from './plattformbericht-profile-v6-daten.js';
 import { paketSignieren, belegSignieren, schluesselVorhanden } from './plattformbericht-signatur.js';
@@ -157,11 +157,7 @@ async function abfrageIn(fs, uid, feld, werte) {
 const idVon = (d) => String(d.pfad).split('/').pop();
 // B15 M1: Ein zurückgezogener Berichtsbeleg (beleg_pb_ mit Storno-Gegenbeleg beleg_pbs_) deckt nichts mehr; sonst bliebe nach dem Zurückziehen jede Erstattung "schon gedeckt" und der Tag nicht neu buchbar.
 async function ohneZurueckgezogene(fs, uid, liste) {
-  const k = liste.filter((d) => /^beleg_pb_[0-9a-f]{32}$/.test(idVon(d)));
-  if (!k.length) return liste;
-  const sids = await Promise.all(k.map((d) => stornoBelegId({ uid, beleg_id: idVon(d) })));
-  const docs = await fs.batchGet(sids.map((i) => PF.beleg(uid, i)));
-  const weg = new Set(k.filter((d, n) => docs.get(PF.beleg(uid, sids[n]))).map(idVon));
+  const weg = await stornierteBerichtIds(fs, uid, liste.map(idVon));
   return weg.size ? liste.filter((d) => !weg.has(idVon(d))) : liste;
 }
 
@@ -470,12 +466,19 @@ async function buchen(c) {
   // Nichts zu schreiben
   if (!plan.schreibt && !plan.ausgenommen) {
     const gebucht = alt && alt.status === 'gebucht';
-    return { antwort: antwort({
+    // B15 Reste M-A: ein Teil, der nichts Neues enthält (alles schon durch einen anderen Import gebucht) und auf nichts wartet, gilt als erledigt; sonst bliebe ein Tag mit mehreren Teilen für immer unfertig. Nur das Protokoll wird fortgeschrieben.
+    const teilNr = Number.isInteger(a.teil) ? a.teil : 1;
+    const vermerken = Boolean(alt && k.protokollDok) && tagGebucht && (Number.isInteger(a.teile) ? a.teile : 1) > 1 && !((istObjekt(alt.teile_gebucht) && Array.isArray(alt.teile_gebucht[a.tag]) ? alt.teile_gebucht[a.tag] : []).includes(teilNr)) && !(alt.tage_gebucht || []).includes(a.tag);
+    let vermerkt = null;
+    if (vermerken) vermerkt = protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu: [], neuBelege: [], neuPakete: [], tagGebucht, ausgenommen: false, zeit, nachgefiltert: 0, original: a.original, ungeprueftHinweisVersion: c.ungeprueftHinweisVersion });
+    const nz = {
       ok: true, ...profilAntwort(c), ergebnis: 'nichts_zu_buchen', ...(gebucht ? { grund: 'IMPORT_SCHON_GEBUCHT' } : {}), import_id: importIdWert, tag: a.tag, teil: a.teil, teile: a.teile, pakete: [], belege: [],
       zeilen: { neu: 0, schon_gebucht: plan.zeilen.schon_gebucht, offen: plan.zeilen.offen, pruefen: plan.zeilen.pruefen }, gebuehren_offen: gebuehrenOffenAnreichern(plan, k),
       offene_rueckbuchungen: plan.offene_rueckbuchungen, hinweise: plan.hinweise, auszahlungen: [],
-      protokoll: { status: alt ? alt.status : 'teilweise', tage_gebucht: alt && Array.isArray(alt.tage_gebucht) ? alt.tage_gebucht.length : 0, tage_erwartet: a.tage_erwartet.length },
-    }, 200, cors) };
+      protokoll: { status: vermerkt ? vermerkt.status : (alt ? alt.status : 'teilweise'), tage_gebucht: vermerkt ? vermerkt.tage_gebucht.length : (alt && Array.isArray(alt.tage_gebucht) ? alt.tage_gebucht.length : 0), tage_erwartet: a.tage_erwartet.length },
+    };
+    if (!vermerkt) return { antwort: antwort(nz, 200, cors) };
+    return { writes: [schreibe.setzen(PF.protokoll(uid, importIdWert), vermerkt, { updateTime: k.protokollDok.updateTime })], warteMs: 0, erfolg: () => antwort(nz, 200, cors) };
   }
   // Pakete signieren, Belege bauen
   const writes = [];
