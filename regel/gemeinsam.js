@@ -57,7 +57,7 @@ export const FEATURES_MAX = 40;
 // Diese Funktionen hängen am Kern und gehen bei kern_max 'aus' mit aus
 // KASSE-P1b: auch das Kassenbuch (Tagesabschluss-Belege sind reine Kern-Belege v2, ohne Kern gäbe es keine Wirkung)
 // Stufe 2b-II (W6): auch fremdwaehrung (Umrechnung und Kursdifferenz sind Kern-Wirkungen K5 bis K8). ust_kurse (Kurstabelle) hängt nicht am Kern: sie hat keine Zahlenwirkung.
-const KERN_ABHAENGIG = ['migration', 'festschreibung', 'kasse', 'erstattung_korrektur', 'fremdwaehrung', 'bericht_import', 'bericht_import_paypal']; // Stufe 2b-I: der Korrekturbeleg ist ein Kern-Beleg v2, kern_max 'aus' schaltet ihn mit ab
+const KERN_ABHAENGIG = ['migration', 'festschreibung', 'kasse', 'erstattung_korrektur', 'fremdwaehrung', 'bericht_import', 'bericht_import_paypal', 'bericht_import_ungeprueft']; // Stufe 2b-I: der Korrekturbeleg ist ein Kern-Beleg v2, kern_max 'aus' schaltet ihn mit ab
 // Standard ohne lesbare Konfiguration: Schreibwege auf Belege und Perioden bleiben aus (tot geschaltet bis zur Freigabe,
 // migration-rollout.md 6.1 Schritt 3). Das Steuerprofil ist eine Nutzerangabe ohne Belegwirkung und bleibt an.
 const FEATURE_STANDARD = { steuerprofil: true, migration: false, festschreibung: false };
@@ -206,7 +206,9 @@ export const FEATURES_KASSE = Object.freeze(['kasse', 'kasse_ki', FEATURE_KASSE_
 // läuft nur, wenn zusätzlich bericht_import an ist, regel/plattformbericht-erinnerung.js). PayPal: bericht_import_paypal ist Pflicht für vorschau und buchen mit plattform paypal (sonst
 // PAYPAL_NUR_LESEN). Pilotkonten: features_konten wirkt auch für diese Namen (eigene Liste statt Erweiterung von FEATURES_KASSE, damit die Paritätsprüfung der Kassen-Liste mit dem Lader
 // der App unberührt bleibt; die App trägt die Namen bei B12 selbst ein).
-export const FEATURES_BERICHT = Object.freeze(['bericht_import', 'bericht_import_paypal', 'bericht_erinnerung']);
+// Version 6: bericht_import_ungeprueft (Standard aus) schaltet die fünf ungeprüften Profile (Shopify, Mollie, SumUp, Digistore24, CopeCart) frei, zusätzlich zu bericht_import; ohne ihn lehnt der Endpunkt sie mit FORM (feld plattform) ab.
+// Hängt am Kern (KERN_ABHAENGIG). Auch mit dem Schalter braucht jede Aktion die gespeicherte Bestätigung des Nutzers (UNGEPRUEFT_NICHT_BESTAETIGT).
+export const FEATURES_BERICHT = Object.freeze(['bericht_import', 'bericht_import_paypal', 'bericht_erinnerung', 'bericht_import_ungeprueft']);
 export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT]);
 // Mindestfassung der Nutzungsbedingungen für den Berichtsimport (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS und Kassenbuch). Datenvertrag 7.1 Schritt 4: FAIL-CLOSED:
 // null (leer) schaltet nichts frei, der Endpunkt antwortet 403 AGB_FASSUNG. Die Paid-Start-Fassung bestimmen Jona und B2 (Frage O5); sie wird hier an EINER Stelle gesetzt.

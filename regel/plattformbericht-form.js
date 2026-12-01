@@ -8,12 +8,15 @@
 // Fehler haben die Form { code, feld?, zeile? }: feld ist ein Name (nie ein Wert), zeile der Index. Keine Beträge, keine Werte in Fehlern.
 import { POSITIVLISTE } from './plattformbericht-positivliste-daten.js';
 import { NEGATIVLISTE } from './plattformbericht-negativliste-daten.js';
+import { PLATTFORMEN_V6, PROFIL_V6_NACH_ID, POSITIVLISTE_V6_PROFILE, UNGEPRUEFT_FASSUNGEN } from './plattformbericht-profile-v6-daten.js';
 
 export const ZEILEN_MAX = 2000;
 export const TAGE_MAX = 400;
 export const AUSZAHLUNGEN_MAX = 50;
 export const ZUSATZ_VERSIONEN = Object.freeze([1]); // bekannte Versionen der Positivliste (aktuelle und unmittelbar vorige; Version 1 ist die erste)
 export const PLATTFORMEN = Object.freeze({ stripe: 'stripe_payout_itemized', paypal: 'paypal_aktivitaet' });
+// Version 6: mit der Freigabe (opts.ungeprueft, Schalter bericht_import_ungeprueft) kennt die Formprüfung zusätzlich die fünf ungeprüften Profile; ohne sie bleibt es bei Stripe und PayPal (FORM, feld plattform).
+export const PLATTFORMEN_ALLE = Object.freeze({ ...PLATTFORMEN, ...PLATTFORMEN_V6 });
 export const PARSER_CODES = Object.freeze(['STATUS_FEHLT', 'STATUS_UNBEKANNT', 'WAEHRUNG_STELLEN', 'SALDO_ABWEICHUNG', 'OBJEKT_REF_FEHLT', 'ZEILE_MEHRDEUTIG', 'ART_UNBEKANNT']);
 export const ARTEN = Object.freeze(['verkauf', 'erstattung', 'gebuehr', 'rueckbuchung', 'rueckbuchung_zurueck', 'umrechnung', 'auszahlung', 'auszahlung_zurueck', 'sonstiges']);
 export const REGEL_ZIELE = Object.freeze(['gebuehr', 'auszahlung', 'verkauf', 'erstattung', 'umrechnung', 'ohne_wirkung']);
@@ -132,7 +135,8 @@ const SALDO_WIRKUNG = ['debit', 'credit', 'memo'];
 // ctx: { profil_id, zusatz_version }. Ergebnis { ok: true, zeilen (Kopien, mit WAEHRUNG_STELLEN ergänzt), werte_nachgefiltert } oder { ok: false, fehler }.
 export function zeilenFormPruefen(zeilen, ctx) {
   if (!Array.isArray(zeilen)) return { ok: false, fehler: fe('FORM', 'zeilen') };
-  const spalten = POSITIVLISTE.profile[ctx && ctx.profil_id] ? POSITIVLISTE.profile[ctx.profil_id].spalten : null;
+  const profilListe = POSITIVLISTE.profile[ctx && ctx.profil_id] ?? (ctx && ctx.ungeprueft === true && Object.hasOwn(POSITIVLISTE_V6_PROFILE, ctx.profil_id) ? POSITIVLISTE_V6_PROFILE[ctx.profil_id] : null);
+  const spalten = profilListe ? profilListe.spalten : null;
   const maxSchluessel = POSITIVLISTE.max_schluessel;
   const aus = [];
   let nachgefiltert = 0;
@@ -209,7 +213,7 @@ export function zeilenFormPruefen(zeilen, ctx) {
 
 // ── Anfragen ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 const BASIS = ['userId', 'token', 'anfrage_id', 'aktion']; // userId und token setzt der Router aus dem geprüften Token
-const VORSCHAU = ['plattform', 'konto_ref', 'profil_id', 'profil_version', 'datei_sha256', 'datei_groesse', 'tag', 'teil', 'teile', 'zeilen', 'summen_app', 'zeitzone_datei', 'auszahlungen', 'zusatz_version', 'spalten', 'saldo_vor_cent'];
+const VORSCHAU = ['plattform', 'konto_ref', 'profil_id', 'profil_version', 'datei_sha256', 'datei_groesse', 'tag', 'teil', 'teile', 'zeilen', 'summen_app', 'zeitzone_datei', 'auszahlungen', 'zusatz_version', 'spalten', 'saldo_vor_cent', 'pruefstufe', 'kopf_quelle'];
 const BUCHEN = [...VORSCHAU, 'original', 'tage_erwartet', 'zeitraum', 'tage_ausnehmen', 'bestaetigungen', 'zeilen_gesamt', 'app_version', 'kern_version'];
 const FELDER = {
   vorschau: VORSCHAU,
@@ -218,7 +222,7 @@ const FELDER = {
   auszahlung_bank: ['plattform', 'konto_ref', 'auszahlung_ref', 'bank', 'zugeordnet_durch', 'nutzer_bestaetigt'],
   monat_vollstaendig: ['plattform', 'konto_ref', 'monat', 'vollstaendig', 'import_ids', 'offene_punkte_bestaetigt'],
   zurueckziehen: ['plattform', 'konto_ref', 'import_id', 'tag', 'grund'],
-  einstellungen: ['plattform', 'original_archiv', 'hinweis_version', 'erinnerung_mail', 'erinnerung_hinweis_version', 'erinnerung_hinweis_gesehen', 'ku_13b_hinweis_bestaetigt', 'ku_13b_hinweis_version',
+  einstellungen: ['plattform', 'original_archiv', 'hinweis_version', 'erinnerung_mail', 'erinnerung_hinweis_version', 'erinnerung_hinweis_gesehen', 'ku_13b_hinweis_bestaetigt', 'ku_13b_hinweis_version', 'ungeprueft_hinweis_bestaetigt', 'ungeprueft_hinweis_version',
     'regeln_setzen', 'regeln_loeschen', 'konto_ref_liste'],
 };
 export const AKTIONEN = Object.freeze(Object.keys(FELDER));
@@ -231,7 +235,7 @@ const PFLICHT = {
   zurueckziehen: ['plattform', 'import_id', 'tag'],
   einstellungen: [],
 };
-const PLATTFORM_FELDER = ['original_archiv', 'hinweis_version', 'ku_13b_hinweis_bestaetigt', 'ku_13b_hinweis_version', 'regeln_setzen', 'regeln_loeschen', 'konto_ref_liste'];
+const PLATTFORM_FELDER = ['original_archiv', 'hinweis_version', 'ku_13b_hinweis_bestaetigt', 'ku_13b_hinweis_version', 'ungeprueft_hinweis_bestaetigt', 'ungeprueft_hinweis_version', 'regeln_setzen', 'regeln_loeschen', 'konto_ref_liste'];
 const KONTO_FELDER = ['erinnerung_mail', 'erinnerung_hinweis_version', 'erinnerung_hinweis_gesehen'];
 
 const text = (s, max) => typeof s === 'string' && s.length >= 1 && s.length <= max;
@@ -296,18 +300,21 @@ function originalPruefen(o) {
   if (o.archiv_groesse !== undefined && (!ganz(o.archiv_groesse) || o.archiv_groesse < 0)) return fe('FORM', 'original');
   return null;
 }
-function regelPruefen(r, plattform) {
+function regelPruefen(r, plattform, tab = PLATTFORMEN) {
   if (!istObj(r)) return false;
   if (nurSchluessel(r, ['regel_id', 'ziel', 'art_roh', 'vorzeichen', 'profil_id', 'profil_version']) !== undefined) return false;
   return typeof r.regel_id === 'string' && /^[0-9a-f]{24}$/.test(r.regel_id) && REGEL_ZIELE.includes(r.ziel) && typeof r.art_roh === 'string' && r.art_roh.length <= 60 && /^[a-z0-9 _./:-]*$/.test(r.art_roh)
-    && ['+', '-', '0'].includes(r.vorzeichen) && r.profil_id === PLATTFORMEN[plattform] && ganz(r.profil_version) && r.profil_version >= 1;
+    && ['+', '-', '0'].includes(r.vorzeichen) && r.profil_id === tab[plattform] && ganz(r.profil_version) && r.profil_version >= 1
+    // Version 6, M2: Wiederverkäufer (Digistore24, CopeCart): keine Regel mit Ziel verkauf oder erstattung (kein Einnahme- oder Korrekturbeleg, bis die Verknüpfung mit der Gutschrift gebaut ist)
+    && !(Object.hasOwn(PROFIL_V6_NACH_ID, r.profil_id) && PROFIL_V6_NACH_ID[r.profil_id].wiederverkaeufer === true && (r.ziel === 'verkauf' || r.ziel === 'erstattung'));
 }
 
 /**
  * Prüft eine Anfrage vollständig (Positivliste der Felder, Typen, Zeilen). Ergebnis { ok: true, aktion, anfrage (bereinigte Kopie: Zeilen mit WAEHRUNG_STELLEN, Standardwerte),
  * werte_nachgefiltert } oder { ok: false, fehler: { code, feld?, zeile? } }. Der Router hat userId und token gesetzt.
  */
-export function anfrageFormPruefen(body) {
+export function anfrageFormPruefen(body, opts = {}) {
+  const tab = opts && opts.ungeprueft === true ? PLATTFORMEN_ALLE : PLATTFORMEN; // Version 6: Freigabe der fünf ungeprüften Profile (Schalter, Standard aus)
   if (!istObj(body)) return { ok: false, fehler: fe('FORM', 'body') };
   const aktion = body.aktion;
   if (typeof aktion !== 'string' || !Object.hasOwn(FELDER, aktion)) return { ok: false, fehler: fe('AKTION_UNBEKANNT') };
@@ -319,15 +326,26 @@ export function anfrageFormPruefen(body) {
   for (const f of PFLICHT[aktion]) if (body[f] === undefined || body[f] === null) return nein(fe('FORM', f));
   const a = { ...body };
   if (aktion !== 'einstellungen') {
-    if (typeof a.plattform !== 'string' || !Object.hasOwn(PLATTFORMEN, a.plattform)) return nein(fe('FORM', 'plattform'));
+    if (typeof a.plattform !== 'string' || !Object.hasOwn(tab, a.plattform)) return nein(fe('FORM', 'plattform'));
     if (a.konto_ref === undefined) a.konto_ref = 'standard';
     if (typeof a.konto_ref !== 'string' || !KONTO_REF.test(a.konto_ref)) return nein(fe('FORM', 'konto_ref'));
   }
   let nachgefiltert = 0;
   if (aktion === 'vorschau' || aktion === 'buchen') {
     if (!Array.isArray(a.zeilen) || a.zeilen.length > ZEILEN_MAX) return nein(fe('FORM', 'zeilen'));
-    if (a.profil_id !== PLATTFORMEN[a.plattform]) return nein(fe('FORM', 'profil_id'));
+    if (a.profil_id !== tab[a.plattform]) return nein(fe('FORM', 'profil_id'));
     if (!ganz(a.profil_version) || a.profil_version < 1) return nein(fe('FORM', 'profil_version'));
+    // Version 6 (Vertrag 4.9, 7.1): der Worker hält die Prüfstufe und die Kopfherkunft je Profil; die Anfrage muss sie wiederholen (Abweichung ist FORM, kein stilles Annehmen).
+    // Stripe und PayPal: kein Feld nötig (v5); pruefstufe 'geprueft' ist erlaubt, 'ungeprueft' und kopf_quelle sind es nicht.
+    const v6 = Object.hasOwn(PROFIL_V6_NACH_ID, a.profil_id) ? PROFIL_V6_NACH_ID[a.profil_id] : null;
+    if (v6) {
+      if (a.pruefstufe !== v6.pruefstufe) return nein(fe('FORM', 'pruefstufe'));
+      if (a.kopf_quelle !== v6.kopf_quelle) return nein(fe('FORM', 'kopf_quelle'));
+      if (a.profil_version !== v6.profil_version) return nein(fe('FORM', 'profil_version'));
+    } else {
+      if (a.pruefstufe !== undefined && a.pruefstufe !== 'geprueft') return nein(fe('FORM', 'pruefstufe'));
+      if (a.kopf_quelle !== undefined) return nein(fe('FORM', 'kopf_quelle'));
+    }
     if (typeof a.datei_sha256 !== 'string' || !HEX64.test(a.datei_sha256)) return nein(fe('FORM', 'datei_sha256'));
     if (!ganz(a.datei_groesse) || a.datei_groesse < 0) return nein(fe('FORM', 'datei_groesse'));
     if (!istTag(a.tag)) return nein(fe('FORM', 'tag'));
@@ -353,7 +371,7 @@ export function anfrageFormPruefen(body) {
       if (!text(a.app_version, 40)) return nein(fe('FORM', 'app_version'));
       if (!text(a.kern_version, 40)) return nein(fe('FORM', 'kern_version'));
     }
-    const z = zeilenFormPruefen(a.zeilen, { profil_id: a.profil_id, zusatz_version: a.zusatz_version });
+    const z = zeilenFormPruefen(a.zeilen, { profil_id: a.profil_id, zusatz_version: a.zusatz_version, ungeprueft: opts && opts.ungeprueft === true });
     if (!z.ok) return nein(z.fehler);
     a.zeilen = z.zeilen;
     nachgefiltert = z.werte_nachgefiltert;
@@ -388,8 +406,8 @@ export function anfrageFormPruefen(body) {
     const gesetzt = FELDER.einstellungen.filter((f) => f !== 'plattform' && body[f] !== undefined);
     if (!gesetzt.length) return nein(fe('FORM', 'einstellungen'));
     if (gesetzt.some((f) => PLATTFORM_FELDER.includes(f))) {
-      if (typeof a.plattform !== 'string' || !Object.hasOwn(PLATTFORMEN, a.plattform)) return nein(fe('FORM', 'plattform'));
-    } else if (a.plattform !== undefined && (typeof a.plattform !== 'string' || !Object.hasOwn(PLATTFORMEN, a.plattform))) return nein(fe('FORM', 'plattform'));
+      if (typeof a.plattform !== 'string' || !Object.hasOwn(tab, a.plattform)) return nein(fe('FORM', 'plattform'));
+    } else if (a.plattform !== undefined && (typeof a.plattform !== 'string' || !Object.hasOwn(tab, a.plattform))) return nein(fe('FORM', 'plattform'));
     if (a.original_archiv !== undefined) {
       if (a.original_archiv !== 'kontolux' && a.original_archiv !== 'selbst') return nein(fe('FORM', 'original_archiv'));
       if (!text(a.hinweis_version, 40)) return nein(fe('FORM', 'hinweis_version'));
@@ -398,13 +416,19 @@ export function anfrageFormPruefen(body) {
       if (a.ku_13b_hinweis_bestaetigt !== true) return nein(fe('FORM', 'ku_13b_hinweis_bestaetigt'));
       if (!text(a.ku_13b_hinweis_version, 40)) return nein(fe('FORM', 'ku_13b_hinweis_version'));
     } else if (a.ku_13b_hinweis_version !== undefined) return nein(fe('FORM', 'ku_13b_hinweis_version'));
+    // Version 6: Opt-in für ungeprüfte Profile (nur true, nur Fassungen aus der festen Liste, nur für die fünf Plattformen)
+    if (a.ungeprueft_hinweis_bestaetigt !== undefined) {
+      if (a.ungeprueft_hinweis_bestaetigt !== true) return nein(fe('FORM', 'ungeprueft_hinweis_bestaetigt'));
+      if (typeof a.ungeprueft_hinweis_version !== 'string' || !UNGEPRUEFT_FASSUNGEN.includes(a.ungeprueft_hinweis_version)) return nein(fe('FORM', 'ungeprueft_hinweis_version'));
+      if (!Object.hasOwn(PLATTFORMEN_V6, a.plattform)) return nein(fe('FORM', 'ungeprueft_hinweis_bestaetigt'));
+    } else if (a.ungeprueft_hinweis_version !== undefined) return nein(fe('FORM', 'ungeprueft_hinweis_version'));
     if (a.erinnerung_mail !== undefined && typeof a.erinnerung_mail !== 'boolean') return nein(fe('FORM', 'erinnerung_mail'));
     if (a.erinnerung_hinweis_version !== undefined && (typeof a.erinnerung_hinweis_version !== 'string' || a.erinnerung_hinweis_version.length > 40 || !Object.hasOwn(ERINNERUNG_FASSUNGEN, a.erinnerung_hinweis_version))) return nein(fe('FORM', 'erinnerung_hinweis_version'));
     if (a.erinnerung_mail === true && a.erinnerung_hinweis_version === undefined) return nein(fe('FORM', 'erinnerung_hinweis_version'));
     if (a.erinnerung_mail === undefined && a.erinnerung_hinweis_version !== undefined) return nein(fe('FORM', 'erinnerung_hinweis_version')); // ohne Schalter wirkungslos
     if (a.erinnerung_hinweis_gesehen !== undefined && a.erinnerung_hinweis_gesehen !== true) return nein(fe('FORM', 'erinnerung_hinweis_gesehen'));
     if (a.regeln_setzen !== undefined && (!Array.isArray(a.regeln_setzen) || a.regeln_setzen.length > 50)) return nein(fe('FORM', 'regeln_setzen'));
-    if (a.regeln_setzen !== undefined) for (const r of a.regeln_setzen) if (!regelPruefen(r, a.plattform)) return nein(istObj(r) && nurSchluessel(r, ['regel_id', 'ziel', 'art_roh', 'vorzeichen', 'profil_id', 'profil_version']) !== undefined ? unbekannt('regeln_setzen') : fe('FORM', 'regeln_setzen'));
+    if (a.regeln_setzen !== undefined) for (const r of a.regeln_setzen) if (!regelPruefen(r, a.plattform, tab)) return nein(istObj(r) && nurSchluessel(r, ['regel_id', 'ziel', 'art_roh', 'vorzeichen', 'profil_id', 'profil_version']) !== undefined ? unbekannt('regeln_setzen') : fe('FORM', 'regeln_setzen'));
     if (a.regeln_loeschen !== undefined && (!Array.isArray(a.regeln_loeschen) || a.regeln_loeschen.length > 50 || a.regeln_loeschen.some((x) => typeof x !== 'string' || !/^[0-9a-f]{24}$/.test(x)))) return nein(fe('FORM', 'regeln_loeschen'));
     if (a.konto_ref_liste !== undefined && (!Array.isArray(a.konto_ref_liste) || a.konto_ref_liste.length < 1 || a.konto_ref_liste.length > 5 || a.konto_ref_liste.some((x) => typeof x !== 'string' || !KONTO_REF.test(x)))) return nein(fe('FORM', 'konto_ref_liste'));
   }

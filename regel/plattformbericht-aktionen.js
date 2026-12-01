@@ -13,7 +13,8 @@ import { belegSignieren, belegSigPruefen } from './plattformbericht-signatur.js'
 import { berichtBelegPruefen } from './beleg-echtheit.js';
 import { belegZaehlerPfad } from './integr-fundament.js';
 import { PF, PLATTFORM_NAMEN, indexSchreiben, tagesbewegungSchreiben, protokollStatus, auszahlungsStatus } from './plattformbericht-daten.js';
-import { ERINNERUNG_FASSUNGEN, PLATTFORM_FELDER_EINSTELLUNGEN } from './plattformbericht-form.js';
+import { ERINNERUNG_FASSUNGEN, PLATTFORM_FELDER_EINSTELLUNGEN, PLATTFORMEN_ALLE } from './plattformbericht-form.js';
+import { PROFILE_V6 } from './plattformbericht-profile-v6-daten.js';
 
 const WIDERRUF_FELDER = ['userId', 'token', 'anfrage_id', 'aktion', 'erinnerung_mail', 'erinnerung_hinweis_version', 'erinnerung_hinweis_gesehen'];
 // Ein reiner Widerruf der Erinnerungsmail (erinnerung_mail: false, sonst höchstens die Fassung und "gesehen") hängt nie an Schalter, Steuerprofil, AGB-Fassung oder bestätigter Adresse.
@@ -184,7 +185,8 @@ export async function aktionZurueckziehen(c, w) {
     const kategorie = typeof steuer.kategorie === 'string' ? steuer.kategorie : null;
     const legacy = { typ: lf.typ, betrag: lf.betrag, betrag_netto: lf.betrag_netto, mwst_satz: lf.mwst_satz, datum: lf.datum, bezahlt: lf.bezahlt, bezahlt_am: lf.bezahlt_am, ...(kategorie ? { kategorie } : {}), ...(lf.ust_unklar === true ? { ust_unklar: true } : {}), quelle, createdAt: zeit };
     steuer.migration = { flags: [], hinweise: [], legacy_hash: legacyHash(legacy) };
-    const bericht = { import_id: a.import_id, storno_von: o.id, paket_ids: [], zeilen_anzahl: o.daten.bericht.zeilen_anzahl, sha256: o.daten.bericht.sha256 };
+    // Version 6: der Storno-Gegenbeleg erbt die Kennzeichnung des Originals (ungeprüftes Profil: pruefstufe, zu_pruefen)
+    const bericht = { import_id: a.import_id, storno_von: o.id, paket_ids: [], zeilen_anzahl: o.daten.bericht.zeilen_anzahl, sha256: o.daten.bericht.sha256, ...(o.daten.bericht.pruefstufe === 'ungeprueft' ? { pruefstufe: 'ungeprueft', zu_pruefen: true } : {}) };
     const sig = await belegSignieren(env, uid, sid, bericht);
     if (!sig) return fehl(c, 503, 'SCHLUESSEL_FEHLT');
     const dok = {
@@ -316,8 +318,11 @@ export async function aktionMonatVollstaendig(c) {
 // (2) nur Fassungen aus der festen Liste (Form); (3) Widerruf löscht den Zeitpunkt, Fassung und Merker bleiben; (4) true nur mit bestätigter Adresse (deps.emailBestaetigt, sonst 403
 // EMAIL_NICHT_BESTAETIGT); (5) keine Vorbelegung: "gesehen" schreibt nur erinnerung_hinweis_gesehen_am; (6) Audit mit Weg (popup oder schalter, aus der Fassung), ohne Adresse und Beträge.
 export const PROFIL_VERSIONEN = Object.freeze({ stripe_payout_itemized: 1, paypal_aktivitaet: 1 }); // aktuelle profil_version je Profil (Daten; eingefroren bis zum ersten Deploy, Vertrag 4.8 Nr. 4)
+// Version 6: die Profilversion der fünf ungeprüften Profile steht in den Daten (Abschnitt 4.9); aktuelleProfilVersion fragt beide Tabellen.
+const PROFIL_VERSIONEN_V6 = Object.freeze(Object.fromEntries(Object.values(PROFILE_V6).map((d) => [d.profil_id, d.profil_version])));
+export const aktuelleProfilVersion = (plattform) => { const id = Object.hasOwn(PLATTFORMEN_ALLE, plattform) ? PLATTFORMEN_ALLE[plattform] : null; return id === null ? undefined : (PROFIL_VERSIONEN[id] ?? PROFIL_VERSIONEN_V6[id]); };
 export const REGELN_MAX = 300;
-const HILFSFELDER = ['plattform', 'hinweis_version', 'ku_13b_hinweis_version', 'erinnerung_hinweis_version'];
+const HILFSFELDER = ['plattform', 'hinweis_version', 'ku_13b_hinweis_version', 'ungeprueft_hinweis_version', 'erinnerung_hinweis_version'];
 const vorzeichenNetto = { '+': 1, '-': -1, 0: 0, '0': 0 };
 
 export async function aktionEinstellungen(c) {
@@ -362,10 +367,11 @@ export async function aktionEinstellungen(c) {
     const felder = {}; const gesetztPlattform = [];
     if (a.original_archiv !== undefined) { Object.assign(felder, { original_archiv: a.original_archiv, original_archiv_gewaehlt_am: ts, original_archiv_hinweis_version: a.hinweis_version }); gesetztPlattform.push('original_archiv'); }
     if (a.ku_13b_hinweis_bestaetigt === true) { Object.assign(felder, { ku_13b_hinweis_bestaetigt_am: ts, ku_13b_hinweis_version: a.ku_13b_hinweis_version }); gesetztPlattform.push('ku_13b_hinweis_bestaetigt'); }
+    if (a.ungeprueft_hinweis_bestaetigt === true) { Object.assign(felder, { ungeprueft_hinweis_bestaetigt_am: ts, ungeprueft_hinweis_version: a.ungeprueft_hinweis_version }); gesetztPlattform.push('ungeprueft_hinweis_bestaetigt'); } // Version 6: Opt-in für ungeprüfte Profile (Server-Zeit, Fassung aus der festen Liste)
     if (a.konto_ref_liste !== undefined) { felder.konto_ref_liste = [...a.konto_ref_liste]; gesetztPlattform.push('konto_ref_liste'); }
     let regelAudit = null;
     if (a.regeln_setzen !== undefined || a.regeln_loeschen !== undefined) {
-      const aktuell = PROFIL_VERSIONEN[`${a.plattform === 'paypal' ? 'paypal_aktivitaet' : 'stripe_payout_itemized'}`];
+      const aktuell = aktuelleProfilVersion(a.plattform);
       const regeln = {}; let entfernt = 0;
       for (const [id, r] of Object.entries(istObjekt(sa && sa.regeln) ? sa.regeln : {})) { if (istObjekt(r) && r.profil_version === aktuell) regeln[id] = r; else entfernt++; } // fremde profil_version: entfernen (mit Audit)
       const geloescht = [];
