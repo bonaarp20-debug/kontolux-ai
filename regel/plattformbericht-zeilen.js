@@ -56,7 +56,7 @@ function summenAus(zeilen) {
   for (const z of zeilen) { const k = `${z.art}|${z.waehrung}`; const s = (m[k] ||= { n: 0, brutto_cent: 0, gebuehr_cent: 0, netto_cent: 0 }); s.n += 1; s.brutto_cent += z.brutto_cent; s.gebuehr_cent += z.gebuehr_cent; s.netto_cent += z.netto_cent; }
   return m;
 }
-const ohneZeit = (w) => { const { am, verworfen, einnahme_ausgenommen, betrag_abweichung_bestaetigt, ...rest } = w; void am; void verworfen; void einnahme_ausgenommen; void betrag_abweichung_bestaetigt; return rest; };
+const ohneZeit = (w) => { const { am, tag, verworfen, einnahme_ausgenommen, betrag_abweichung_bestaetigt, ...rest } = w; void am; void tag; void verworfen; void einnahme_ausgenommen; void betrag_abweichung_bestaetigt; return rest; };
 const gleich = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // Gemeinsame Vorbereitung von zeile_vorschau und zeile_entscheiden. Ergebnis { antwort } oder { k, alt, z16, zustand, rows, text, code, erlaubt, vorhanden, c2 }
@@ -70,11 +70,13 @@ async function vorbereiten(c, w) {
   const z16 = a.z.slice(0, 16);
   const m = /^(\d+):([gopfw])$/.exec(k.ix.zeilen[z16] || '');
   if (!m) return fehl(c, 404, 'ZEILE_UNBEKANNT');
-  const ents = istObjekt(alt.entscheidungen) ? alt.entscheidungen : {};
+  // S5: Entscheidungen eines Tages, dessen Zeile nicht mehr im Index steht (Tag zurückgezogen), sind überholt: sie zählen nicht mehr (Belegzuordnung, Grenze) und werden beim nächsten Schreiben entfernt
+  const alle = istObjekt(alt.entscheidungen) ? alt.entscheidungen : {}; const ents = {}; const ueberholt = [];
+  for (const [k16, v] of Object.entries(alle)) { if (istObjekt(v) && v.tag === a.tag && !/^\d+:[go]$/.test(k.ix.zeilen[k16] || '')) ueberholt.push(k16); else ents[k16] = v; }
   const vorhanden = Object.hasOwn(ents, z16) && istObjekt(ents[z16]) ? ents[z16] : null;
   const zustand = m[2];
   if (zustand === 'o') return fehl(c, 409, 'ZEILE_NICHT_OFFEN');
-  if (zustand === 'g') return { zustand, k, alt, z16, vorhanden, ents };
+  if (zustand === 'g') return { zustand, k, alt, z16, vorhanden, ents, ueberholt };
   const paketEintrag = k.ix.pakete[Number(m[1])];
   if (!paketEintrag || paketEintrag.quelle_ref !== a.import_id || paketEintrag.herkunft !== 'bericht') return fehl(c, 404, 'ZEILE_UNBEKANNT');
   const paketDok = await fs.get(PF.paket(uid, paketEintrag.id));
@@ -88,7 +90,7 @@ async function vorbereiten(c, w) {
   if (!gelesen.length || gelesen.some((g) => g.zeile.tag !== a.tag)) return fehl(c, 404, 'ZEILE_UNBEKANNT');
   const code = typeof gelesen[0].zeile.pruefen === 'string' ? gelesen[0].zeile.pruefen : null;
   const varianten = await Promise.all(gelesen.map(async (g) => ({ variante_sha: await sha32(g.text), zeile: g.zeile })));
-  return { zustand, k, alt, z16, vorhanden, ents, rows: varianten, code, erlaubt: erlaubteArten(code) };
+  return { zustand, k, alt, z16, vorhanden, ents, ueberholt, rows: varianten, code, erlaubt: erlaubteArten(code) };
 }
 
 // Prüfung der Entscheidung gegen die Zeile; ergänzt p.zusatz um die Planeingaben. Ergebnis { antwort } oder { zeilenEnt, replay }
@@ -97,7 +99,7 @@ async function entscheidungAufbauen(c, p) {
   if (!p.erlaubt.includes(e.art)) return fehl(c, 409, 'ENTSCHEIDUNG_NICHT_ERLAUBT', { erlaubt: p.erlaubt, pruefen_code: p.code });
   const alle = p.rows.map((r) => wiederherstellen(r.zeile));
   const normal = entscheidungNormal(e);
-  const wert = { ...normal, am: c.zeit };
+  const wert = { ...normal, am: c.zeit, tag: a.tag };
   const plan = { art: e.art };
   const regeln = {}; const regelIds = []; let replay = alle; const deckung = [];
   const profilId = p.alt.profil_id;
@@ -159,7 +161,7 @@ async function entscheidungAufbauen(c, p) {
     }
     default: return fehl(c, 400, 'FORM', { feld: 'art' });
   }
-  return { zeilenEnt: { regeln, regel_ids: regelIds, plan: { [a.z]: plan }, deckung_ueberschreiben: deckung, protokoll: { z16: p.z16, wert } }, replay };
+  return { zeilenEnt: { regeln, regel_ids: regelIds, plan: { [a.z]: plan }, deckung_ueberschreiben: deckung, protokoll: { z16: p.z16, wert, entfernen: p.ueberholt } }, replay };
 }
 
 // Der Plan der einen Zeile über die Bausteine von `buchen` (Hilfsanfrage c2). Ergebnis { antwort } oder { c2, plan, zp, wirkung }

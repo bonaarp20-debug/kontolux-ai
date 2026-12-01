@@ -215,7 +215,7 @@ export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilen
     erstellt_am: p0.erstellt_am || zeitstempel(zeit), aktualisiert_am: zeitstempel(zeit),
   };
   // Klärungsweg P5b (Vertrag v7): Entscheidungen je Zeile und bewusst ausgenommene Zeilen bleiben bei jedem späteren Aufruf erhalten; ohne sie (v6) kein neues Feld
-  if (istObjekt(p0.entscheidungen) || entscheidung) p.entscheidungen = { ...(istObjekt(p0.entscheidungen) ? p0.entscheidungen : {}), ...(entscheidung ? { [entscheidung.z16]: entscheidung.wert } : {}) };
+  if (istObjekt(p0.entscheidungen) || entscheidung) { p.entscheidungen = { ...(istObjekt(p0.entscheidungen) ? p0.entscheidungen : {}), ...(entscheidung ? { [entscheidung.z16]: entscheidung.wert } : {}) }; for (const k16 of (entscheidung && entscheidung.entfernen) || []) if (k16 !== (entscheidung && entscheidung.z16)) delete p.entscheidungen[k16]; }
   if (Array.isArray(p0.zeilen_ausgenommen)) p.zeilen_ausgenommen = p0.zeilen_ausgenommen;
   p.status = protokollStatus(p);
   return p;

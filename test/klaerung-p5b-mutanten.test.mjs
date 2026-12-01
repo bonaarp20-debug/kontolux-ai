@@ -56,7 +56,7 @@ const MUTANTEN = [
   ['M19 Originaldatei wird bei der Entscheidung erneut verlangt (Archivprüfung)', PB, [["const arch = c.zeilenEnt ? null : await archivPruefen(c, k, importIdWert);", 'const arch = await archivPruefen(c, k, importIdWert);']]],
   ['M20 Aktionen gelten auch ohne Schalter', FO, [["const zeilenAktion = opts && opts.zeilen === true &&", 'const zeilenAktion = true &&']]],
   ['M21 Entscheidung ohne Bestätigung des Nutzers wird angenommen', ZF, [["if (streng && e.bestaetigt !== true) return fe('FORM', 'bestaetigt');", '']]],
-  ['M22 Protokoll verliert frühere Entscheidungen bei einem späteren Aufruf', DA, [["if (istObjekt(p0.entscheidungen) || entscheidung) p.entscheidungen = { ...(istObjekt(p0.entscheidungen) ? p0.entscheidungen : {}),", "if (istObjekt(p0.entscheidungen) || entscheidung) p.entscheidungen = { ..."]]],
+  ['M22 Protokoll verliert frühere Entscheidungen bei einem späteren Aufruf', DA, [["p.entscheidungen = { ...(istObjekt(p0.entscheidungen) ? p0.entscheidungen : {}),", "p.entscheidungen = { ..."]]],
   ['M23 Zeile trägt keinen Vermerk der Entscheidung', PL, [["if (c.ent) { o.entscheidung = c.ent.art;", "if (false) { o.entscheidung = c.ent.art;"]]],
   ['M24 Entscheidung schon_erfasst bucht trotzdem (Plan überspringt die Sonderbehandlung nicht)', PL, [["if (ent && (ent.art === 'schon_erfasst' || ent.art === 'nicht_buchen')) {", "if (false) {"]]],
   ['M25 Zusatzbetrag bleibt auch nach der Klärung unter Prüfen', PL, [["&& !(ent && ent.art === 'zusatz_geklaert')) return pr('ZUSATZBETRAG')", ") return pr('ZUSATZBETRAG')"]]],
@@ -66,6 +66,7 @@ const MUTANTEN = [
   ['M29 Fehlt-buchen überschreibt auch gedeckte Zeilen', PB, [["if (d && d.ergebnis === 'moeglicherweise_gedeckt') eingabe", "if (d) eingabe"]]],
   ['M31 deckung_bestaetigt bei buchen_als hat keine Wirkung', Z, [['if (e.deckung_bestaetigt === true) deckung.push(a.z);', '']]],
   ['M32 Einnahme wird trotz möglicher Doppelzählung ohne Bestätigung gebucht (Deckung für buchen_als immer überschrieben)', Z, [['if (e.deckung_bestaetigt === true) deckung.push(a.z);', 'deckung.push(a.z);']]],
+  ['M35 S5: überholte Entscheidungen blockieren weiter die Belegzuordnung', Z, [["v.tag === a.tag && !/^\\d+:[go]$/", "false && !/^\\d+:[go]$/"]]],
   ['M33 M1: BETRAG_WEICHT_AB wird bei der Deckung überschrieben (zweiter Beleg)', PB, [["d.ergebnis === 'moeglicherweise_gedeckt') eingabe", "(d.ergebnis === 'moeglicherweise_gedeckt' || d.ergebnis === 'betrag_weicht_ab')) eingabe"]]],
   ['M34 M1: fehlt_buchen ist bei BETRAG_WEICHT_AB erlaubt', Z, [["code === 'MOEGLICHERWEISE_GEDECKT' || code === 'DECKUNG_FEHLT') a.push", "code === 'MOEGLICHERWEISE_GEDECKT' || code === 'BETRAG_WEICHT_AB' || code === 'DECKUNG_FEHLT') a.push"]]],
 ];

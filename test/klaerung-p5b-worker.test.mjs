@@ -467,3 +467,28 @@ test('M1: BETRAG_WEICHT_AB (Betrag weicht vom vorhandenen Beleg ab) wird nie mit
   if (ev.j.pruefen_code === 'BETRAG_WEICHT_AB') assert.ok(!ev.j.erlaubt.includes('fehlt_buchen'));
   assert.equal(abbild(fs), vor); assert.equal(abbild(w.fs), vor2);
 });
+
+test('M3: Entscheiden, Tag zurückziehen, neu importieren, noch einmal entscheiden: neuer Beleg mit anderer ID (Generation des Tages), kein BELEG_VORHANDEN; Rückzug nimmt auch ihn mit', async () => {
+  const z = unbekannt(); const { fs } = await importMit([z], { steuerart: 'DE_UST_AUSGEWIESEN' });
+  const e = { art: 'buchen_als', ziel: 'gebuehr', bestaetigt: true }; const best = BEST(500, 'DE_UST_AUSGEWIESEN');
+  const r1 = await entscheide(fs, z.z, e, { bestaetigungen: best }); assert.equal(r1.status, 200, JSON.stringify(r1.j));
+  assert.equal((await post(fs, basis('zurueckziehen'))).status, 200);
+  const neu = await post(fs, anfrage('buchen', [z], { anfrage_id: 'TEST_p5b_neu_0001' })); assert.equal(neu.status, 200, JSON.stringify(neu.j));
+  assert.ok(indexZ(fs, z.z).endsWith(':p'), 'Zeile steht wieder unter Prüfen');
+  const r2 = await entscheide(fs, z.z, e, { bestaetigungen: best });
+  assert.equal(r2.status, 200, JSON.stringify(r2.j)); assert.notEqual(r2.j.belege[0].beleg_id, r1.j.belege[0].beleg_id);
+  const zz = await post(fs, basis('zurueckziehen')); assert.equal(zz.status, 200, JSON.stringify(zz.j)); assert.equal(zz.j.storno_belege.length, 1);
+});
+
+test('S5: Entscheidungen eines zurückgezogenen Tages sind überholt: ein Beleg darf danach wieder verwendet werden, die Einträge verschwinden beim nächsten Schreiben', async () => {
+  const z = einnahmeUnbekannt(); const z2 = unbekannt(); const { fs } = await importMit([z, z2]);
+  fs.setze(P.beleg('beleg_manuell_0001'), ERFASST(20));
+  const ok = { art: 'schon_erfasst', beleg_ids: ['beleg_manuell_0001'], bestaetigt: true };
+  assert.equal((await entscheide(fs, z.z, ok)).status, 200);
+  assert.equal((await post(fs, basis('zurueckziehen'))).status, 200);
+  assert.equal((await post(fs, anfrage('buchen', [z, z2], { anfrage_id: 'TEST_p5b_neu_0002' }))).status, 200);
+  const w = fs.lies(P.protokoll(IMP)); assert.ok(w.entscheidungen[z.z.slice(0, 16)], 'noch da, aber überholt');
+  const r = await entscheide(fs, z2.z, { ...ok, betrag_abweichung_bestaetigt: true }); // gleicher Beleg, andere Zeile: erlaubt, weil die erste Entscheidung mit dem Tag zurückgezogen wurde
+  assert.equal(r.status, 200, JSON.stringify(r.j));
+  assert.deepEqual(Object.keys(fs.lies(P.protokoll(IMP)).entscheidungen), [z2.z.slice(0, 16)]);
+});
