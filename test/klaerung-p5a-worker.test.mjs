@@ -8,8 +8,10 @@ import { regelPlattformbericht } from '../regel/plattformbericht.js';
 import { regelBelegKlaeren, regelBelegKlaerungZuruecknehmen } from '../regel/beleg-klaeren.js';
 import { regelKlaerungBeleg } from '../regel/klaerung-beleg.js';
 import { berichtBelegPruefen } from '../regel/beleg-echtheit.js';
-import { belegSigPruefen } from '../regel/plattformbericht-signatur.js';
+import { belegSigPruefen, paketSignieren } from '../regel/plattformbericht-signatur.js';
+import { sha256Hex } from '../regel/gemeinsam.js';
 import { kernOptionenFuer } from '../regel/gemeinsam.js';
+import { stornoBelegId } from '../regel/plattformbericht-plan.js';
 import { zeile, anfrage, welt, deps, ENV, UID, TAG, P, CONFIG_AN, PROFIL_REGEL, PROFIL_KU, importIdOrakel, anfrageId } from './integr-s3-b9-helfer.mjs';
 
 const CONFIG = { ...CONFIG_AN, features: { ...CONFIG_AN.features, klaerungsdialog: 'an' } };
@@ -20,6 +22,8 @@ const DE = { code: 'DE', quelle: 'karte' };
 const z19 = (o = {}) => zeile({ ref: 'txn_TEST_0101', brutto: 2380, gebuehr: -30, bezug_ref: 'pi_TEST_0101', auszahlung_ref: 'po_TEST_0101', land: DE, ...o });
 const z7 = (o = {}) => zeile({ ref: 'txn_TEST_0102', brutto: 1070, gebuehr: -20, bezug_ref: 'pi_TEST_0102', auszahlung_ref: 'po_TEST_0101', zeit: '2026-10-14T10:12:44Z', land: DE, ...o });
 const ORIG = { typ: 'rechnung_ausgehend', betrag: 119, betrag_netto: 100, mwst_satz: '19', kategorie: 'Einnahmen 19%', bezahlt: true, bezahlt_am: '2026-10-10', quelle: 'stripe_webhook', rechnungsnr: '', absender: 'Kunde', createdAt: '2026-10-10T09:00:00.000Z' };
+const PROFIL_2019 = { ...PROFIL_REGEL, status_verlauf: [{ gueltig_ab: '2019-01-01', status: 'regel', grund: 'beginn' }], versteuerung_verlauf: [{ gueltig_ab: '2019-01-01', art: 'soll' }], voranmeldung_verlauf: [{ gueltig_ab: '2019-01-01', zeitraum: 'quartal', quelle: 'elster_bestaetigt' }] };
+const stornoVon = (id) => stornoBelegId({ uid: UID, beleg_id: id });
 const rufPlattform = async (fs, body, o = {}) => { const r = await regelPlattformbericht(structuredClone(body), o.env ?? ENV, {}, deps(fs, o.deps || {})); return { status: r.status, j: await r.json() }; };
 
 // Bericht mit zwei Verkäufen, die der Webhook nicht kennt: ein Einnahme-Sammelbeleg (34,50 €, UNBEKANNT, gesperrt), dazu ein Gebührenbeleg
@@ -190,7 +194,7 @@ test('Datum: Rechnungs- und Leistungsdatum müssen der Zahltag des Berichts sein
 
 test('Satzliste am Tag: im zweiten Halbjahr 2020 galten 16 und 5 Prozent: abgelehnt', async () => {
   const tag = '2020-10-14';
-  const { fs, id } = await gebucht({ tag, zeilen: [z19({ tag, zeit: `${tag}T09:12:44Z` }), z7({ tag, zeit: `${tag}T10:12:44Z` })] });
+  const { fs, id } = await gebucht({ tag, profil: PROFIL_2019, zeilen: [z19({ tag, zeit: `${tag}T09:12:44Z` }), z7({ tag, zeit: `${tag}T10:12:44Z` })] });
   const vorher = abbild(fs);
   const r = await klaere(fs, id, { rechnungsdatum: tag, positionen: [{ satz_bp: 1900, brutto_cent: 2380 }, { satz_bp: 700, brutto_cent: 1070 }] });
   assert.equal(r.status, 409, JSON.stringify(r.j));
@@ -257,6 +261,7 @@ test('Idempotenz und updateTime: dieselbe anfrage_id ergibt bereits_geklaert (ei
 
 test('Besitz, Schalter, Profil: fremde Beleg-ID 404; Schalter fehlt oder aus 503; kein bestätigtes Profil 409', async () => {
   const { fs, id } = await gebucht();
+  fs.setze('users/FREMDERNUTZER0000000001/steuerprofil/aktuell', PROFIL_REGEL);
   const fremd = await regelBelegKlaeren({ userId: 'FREMDERNUTZER0000000001', aktion: 'beleg_klaeren', anfrage_id: anfrageId('TEST_fr'), beleg_id: id, angaben: ANG(), bestaetigt: true }, ENV, {}, deps(fs));
   assert.equal(fremd.status, 404);
   for (const features of [{ ...CONFIG.features, klaerungsdialog: 'aus' }, (({ klaerungsdialog, ...rest }) => rest)(CONFIG.features)]) {
@@ -306,24 +311,47 @@ test('Echtheit: ohne gültige Signatur, nicht im Protokoll, mit verändertem Pak
     if (wie === 'bericht') fs.setze(P.beleg(id), { ...d, bericht: { ...d.bericht, zeilen_anzahl: 7 } });
     if (wie === 'protokoll') fs.setze(P.protokoll(IMP), { ...fs.lies(P.protokoll(IMP)), beleg_ids: [] });
     if (wie === 'paket') { const pid = d.bericht.paket_ids[0]; const p = fs.lies(P.paket(pid)); fs.setze(P.paket(pid), { ...p, zeilen: p.zeilen.replace('"brutto_cent":2380', '"brutto_cent":2000') }); }
+    if (wie === 'paket_ref') { const pid = d.bericht.paket_ids[0]; const p = fs.lies(P.paket(pid)); fs.setze(P.paket(pid), { ...p, zeilen: p.zeilen.replace('txn_TEST_0101', 'txn_TEST_9999') }); } // Summen bleiben gleich: nur die Prüfsumme fällt auf
     if (wie === 'paket_fehlt') fs.docs.delete(P.paket(d.bericht.paket_ids[0]));
-    if (wie === 'quelle') fs.setze(P.beleg(id), { ...d, quelle: 'stripe_webhook' });
+    if (wie === 'quelle') fs.setze(P.beleg(id), { ...d, quelle: 'plattformbericht_paypal' });
     const vorher = abbild(fs);
     const r = await klaere(fs, id, ANG());
     assert.equal(r.status, 409, wie + JSON.stringify(r.j));
     assert.equal(abbild(fs), vorher, wie);
     return r.j;
   };
-  for (const wie of ['sig', 'bericht', 'protokoll', 'paket', 'paket_fehlt']) {
+  for (const wie of ['sig', 'bericht', 'protokoll', 'paket', 'paket_ref', 'paket_fehlt']) {
     const j = await f(wie);
     assert.ok(['beleg_gesperrt', 'bericht_nicht_pruefbar'].includes(j.grund) || j.fehler[0].code === 'GESPERRT', wie + JSON.stringify(j));
   }
-  assert.ok(['beleg_gesperrt', 'quelle_nicht_unterstuetzt'].includes((await f('quelle')).grund) || true);
+  const q = await f('quelle');
+  assert.ok(['beleg_gesperrt', 'bericht_nicht_pruefbar'].includes(q.grund) || q.fehler[0].code === 'GESPERRT', JSON.stringify(q));
   // Schlüssel fehlt im Worker: fail-closed 503
   const { fs, id } = await gebucht();
   const r = await klaere(fs, id, ANG(), {}, { env: { ...ENV, PLATTFORMBERICHT_HMAC_KEY: undefined } });
   assert.equal(r.status, 503, JSON.stringify(r.j));
   assert.equal(r.j.fehler[0].code, 'PLATTFORM_SCHLUESSEL_FEHLT');
+});
+
+test('Echtheit der Pakete: neu berechnete Prüfsumme mit gültiger Signatur, aber andere Beträge oder andere Zahl der Zeilen: abgelehnt; richtige Prüfsumme mit falscher Signatur: abgelehnt', async () => {
+  const neuSigniert = async (wie) => {
+    const { fs, id } = await gebucht();
+    const pid = fs.lies(P.beleg(id)).bericht.paket_ids[0];
+    const p = fs.lies(P.paket(pid));
+    const erste = p.zeilen.split('\n').filter(Boolean)[0];
+    const zeilen = wie === 'zeile_weg' ? p.zeilen.split('\n').filter(Boolean).slice(1).join('\n') + '\n'
+      : wie === 'zusatzzeile' ? p.zeilen + erste.replace('"brutto_cent":2380', '"brutto_cent":0').replace('txn_TEST_0101', 'txn_TEST_0103') + '\n'
+      : p.zeilen.replace('"brutto_cent":2380', '"brutto_cent":2300');
+    const sha = await sha256Hex(zeilen);
+    const sig = wie === 'sig' ? p.sig : await paketSignieren(ENV, UID, pid, sha);
+    fs.setze(P.paket(pid), { ...p, zeilen: wie === 'sig' ? p.zeilen.replace('"brutto_cent":2380', '"brutto_cent":2380') : zeilen, sha256: wie === 'sig' ? await sha256Hex(p.zeilen) : sha, sig: wie === 'sig' ? { ...p.sig, mac: 'A'.repeat(43) } : sig });
+    const vorher = abbild(fs);
+    const r = await klaere(fs, id, ANG());
+    assert.equal(r.status, 409, wie + JSON.stringify(r.j));
+    assert.equal(r.j.grund, 'bericht_nicht_pruefbar', wie);
+    assert.equal(abbild(fs), vorher, wie);
+  };
+  for (const wie of ['betrag', 'zeile_weg', 'zusatzzeile', 'sig']) await neuSigniert(wie);
 });
 
 test('Nicht der Sammelbeleg: Gebührenbeleg (UNBEKANNT, gesperrt) und Korrekturbeleg bleiben gesperrt und werden nicht geklärt', async () => {
@@ -336,8 +364,24 @@ test('Nicht der Sammelbeleg: Gebührenbeleg (UNBEKANNT, gesperrt) und Korrekturb
   assert.equal(abbild(fs), vorher);
 });
 
+test('Jeder andere gesperrte Beleg bleibt gesperrt (Ausnahme gilt nur für den echten Sammelbeleg): Webhook-Beleg, Kassenbeleg, Beleg mit beleg_pb_-Namen ohne Bericht', async () => {
+  const web = { typ: 'rechnung_ausgehend', betrag: 34.5, betrag_netto: 34.5, mwst_satz: 'gemischt', bezahlt: true, bezahlt_am: TAG, quelle: 'shopify_webhook', plattform_ref: 'shopify:1', buchungstext: 'Shopify 1', createdAt: '2026-10-14T09:00:00.000Z' };
+  const { fs } = await gebucht();
+  fs.setze(P.beleg('web_gesperrt'), { ...web, gesperrt: true, gesperrt_durch: ['ust-2026-Q4'] });
+  fs.setze(P.beleg('kasse_x1'), { ...web, quelle: 'kasse', gesperrt: true, gesperrt_durch: ['kasse'] });
+  fs.setze(P.beleg('beleg_pb_' + 'a'.repeat(32)), { ...web, quelle: 'plattformbericht_stripe', bericht_art: 'einnahme', gesperrt: true, gesperrt_durch: ['plattformbericht'], bericht: { import_id: IMP, paket_ids: ['x'], zeilen_anzahl: 1, sha256: 'x' }, bericht_sig: 'v1.' + 'A'.repeat(43) });
+  const vorher = abbild(fs);
+  for (const id of ['web_gesperrt', 'kasse_x1', 'beleg_pb_' + 'a'.repeat(32)]) {
+    const r = await klaere(fs, id, ANG());
+    assert.equal(r.status, 409, id + JSON.stringify(r.j));
+    assert.equal(r.j.fehler[0].code === 'GESPERRT' || r.j.grund === 'bericht_nicht_pruefbar', true, id + JSON.stringify(r.j));
+    assert.equal(abbild(fs), vorher, id);
+  }
+});
+
 test('Sammelklärung (klaerung_beleg) schreibt Berichtbelege weiterhin nie: Ergebnis gesperrt, nichts geändert', async () => {
   const { fs, id } = await gebucht();
+  fs.setze('config/features', { ...CONFIG, features: { ...CONFIG.features, migration: 'an' } });
   const vorher = abbild(fs);
   const r = await regelKlaerungBeleg({ userId: UID, aktion: 'klaerung_beleg', anfrage_id: anfrageId('TEST_sa'), beleg_ids: [id], antwort: { steuerwahl: 'inland_19' } }, ENV, {}, deps(fs));
   assert.equal(r.status, 200);
@@ -350,13 +394,13 @@ test('Sammelklärung (klaerung_beleg) schreibt Berichtbelege weiterhin nie: Erge
 
 test('Rücknahme: stellt den Sammelbeleg Byte für Byte her (UNBEKANNT, gesperrt, ust_unklar, Altfelder, Text); danach lässt sich erneut klären', async () => {
   const { fs, id } = await gebucht();
-  const vorher = JSON.stringify(fs.lies(P.beleg(id)));
+  const vorher = fs.lies(P.beleg(id));
   const k = await klaere(fs, id, ANG());
   assert.equal(k.status, 200, JSON.stringify(k.j));
   const z = await zurueck(fs, id);
   assert.equal(z.status, 200, JSON.stringify(z.j));
   assert.equal(z.j.code, 'zurueckgenommen');
-  assert.equal(JSON.stringify(fs.lies(P.beleg(id))), vorher);
+  assert.deepEqual(fs.lies(P.beleg(id)), vorher);
   const wieder = await klaere(fs, id, { rechnungsdatum: TAG, positionen: [{ satz_bp: 1900, brutto_cent: 3450 }] });
   assert.equal(wieder.status, 200, JSON.stringify(wieder.j));
   assert.equal(fs.lies(P.beleg(id)).steuer.steuerfall, 'A_INLAND_19');
@@ -386,13 +430,30 @@ test('Klären, dann den Tag zurückziehen: Gegenbeleg spiegelt die Sätze, der K
   assert.equal(z.status, 200, JSON.stringify(z.j));
   assert.equal(z.j.ergebnis, 'zurueckgezogen');
   assert.equal(auswertung(fs), auswertung(ohne), 'Kennzahlen, Dashboard, EÜR, Hinweise, Warnungen wie ohne den Import');
-  const sid = z.j.storno_belege[0];
+  const sid = await stornoVon(id);
+  assert.ok(z.j.storno_belege.includes(sid));
   const s = fs.lies(P.beleg(sid)).steuer;
   assert.equal(s.steuerfall, 'A_INLAND_19');
   assert.deepEqual(s.positionen.map((p) => [p.satz_bp, p.netto_cent, p.ust_cent]), [[1900, -2000, -380], [700, -1000, -70]]);
   assert.deepEqual(K.berichtStornoPaarIds(belegDocs(fs).map((b) => ({ id: b.id, schema_version: 2, steuer: b.steuer }))).filter((x) => x === id || x === sid).sort(), [id, sid].sort());
   const ws = wirkungen(fs).filter((w) => w.beleg_id === id || w.beleg_id === sid);
   assert.deepEqual(ws, [], 'das Paar hat keine Wirkung (Kz 81/86, EÜR)');
+});
+
+test('Kleinunternehmer: klären, dann den Tag zurückziehen: das Paar hebt sich auf, Auswertung gleich der ohne Import; nach der Rücknahme der Klärung geht der Rückzug wie vor der Klärung', async () => {
+  const ohne = welt({ config: CONFIG, profil: PROFIL_KU, steuerart: 'UNKLAR' }); ohne.setze(P.beleg('beleg_webhook_TEST_0001'), ORIG);
+  const a = await gebucht({ profil: PROFIL_KU });
+  assert.equal((await klaere(a.fs, a.id, { rechnungsdatum: TAG, ku_einnahme: true }, { ku_warnung_bestaetigt: true })).status, 200);
+  assert.equal((await zieh(a.fs)).status, 200);
+  assert.equal(auswertung(a.fs, PROFIL_KU), auswertung(ohne, PROFIL_KU));
+  const b = await gebucht();
+  assert.equal((await klaere(b.fs, b.id, ANG())).status, 200);
+  assert.equal((await zurueck(b.fs, b.id)).status, 200);
+  const z = await zieh(b.fs);
+  assert.equal(z.status, 200, JSON.stringify(z.j));
+  const sid = await stornoVon(b.id);
+  assert.equal(b.fs.lies(P.beleg(sid)).steuer.steuerfall, 'UNBEKANNT', 'Gegenbeleg spiegelt den Zustand des Originals');
+  assert.deepEqual(wirkungen(b.fs).filter((w) => w.beleg_id === b.id || w.beleg_id === sid), []);
 });
 
 test('Erst zurückziehen, dann klären: abgelehnt (bericht_zurueckgezogen); der Gegenbeleg stünde sonst mit anderem Steuerfall da und das Paar fiele auseinander', async () => {
@@ -411,6 +472,21 @@ test('Erst zurückziehen, dann klären: abgelehnt (bericht_zurueckgezogen); der 
   fs.setze(P.protokoll(IMP), { ...p, tage_zurueckgezogen: [] });
   const r2 = await klaere(fs, id, ANG());
   assert.equal(r2.status, 409); assert.equal(r2.j.grund, 'bericht_zurueckgezogen');
+});
+
+test('Vermerk „Tag zurückgezogen“ im Protokoll genügt allein: Klärung und Rücknahme abgelehnt', async () => {
+  const { fs, id } = await gebucht();
+  await klaere(fs, id, ANG());
+  const p = fs.lies(P.protokoll(IMP));
+  fs.setze(P.protokoll(IMP), { ...p, tage_zurueckgezogen: [TAG] });
+  const vorher = abbild(fs);
+  const r = await zurueck(fs, id);
+  assert.equal(r.status, 409); assert.equal(r.j.grund, 'bericht_zurueckgezogen');
+  const g = await gebucht();
+  g.fs.setze(P.protokoll(IMP), { ...g.fs.lies(P.protokoll(IMP)), tage_zurueckgezogen: [TAG] });
+  const r2 = await klaere(g.fs, g.id, ANG());
+  assert.equal(r2.status, 409); assert.equal(r2.j.grund, 'bericht_zurueckgezogen');
+  assert.equal(abbild(fs), vorher);
 });
 
 test('Rücknahme der Klärung nach dem Rückzug: abgelehnt (bericht_zurueckgezogen), das Paar bleibt gleich', async () => {
@@ -456,7 +532,7 @@ test('Gegenprobe gegenprobeRueckzug: ein geklärter Sammelbeleg mit seinem Gegen
   const { fs, id } = await gebucht();
   await klaere(fs, id, ANG());
   const z = await zieh(fs);
-  const sid = z.j.storno_belege[0];
+  const sid = await stornoVon(id);
   const orig = { id, daten: fs.lies(P.beleg(id)) };
   const st = { id: sid, daten: fs.lies(P.beleg(sid)) };
   const probe = gegenprobeRueckzug({ originale: [orig], stornos: [st], profil: PROFIL_REGEL, kernOpt: OPT });
