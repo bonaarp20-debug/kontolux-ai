@@ -146,6 +146,18 @@ test('Entscheidung, die der Code nicht erlaubt: 409 ENTSCHEIDUNG_NICHT_ERLAUBT m
   assert.equal(abbild(fs), vor);
 });
 
+test('Zeile mit offener Rückbuchung (Index o) lässt sich nicht entscheiden (nachtrag ist der Weg); Protokoll, dessen Kennung nicht zu seinen Daten passt: 404 IMPORT_UNBEKANNT', async () => {
+  const rb = zeile({ ref: 'txn_TEST_0004', brutto: -11900, gebuehr: -1500, art: 'rueckbuchung', art_roh: 'dispute', objekt_ref: 'dp_TEST_0001', bezug_ref: 'pi_TEST_0001', zeit: '2026-10-14T16:00:00Z' });
+  const fs = welt({ config: CONFIG, steuerart: 'UNKLAR' }); fs.setze(P.beleg('beleg_webhook_TEST_0001'), ORIG());
+  const r0 = await post(fs, anfrage('buchen', [rb], { bestaetigungen: BEST(1500) })); assert.equal(r0.status, 200, JSON.stringify(r0.j));
+  assert.ok(indexZ(fs, rb.z).endsWith(':o'));
+  const r = await entscheide(fs, rb.z, { art: 'nicht_buchen', grund: 'fremde_zeile', bestaetigt: true, einnahme_ausnehmen_bestaetigt: true });
+  assert.equal(r.status, 409); assert.equal(r.j.fehler[0].code, 'ZEILE_NICHT_OFFEN');
+  const z = unbekannt(); const w = await importMit([z]);
+  w.fs.setze(P.protokoll(IMP), { ...w.fs.lies(P.protokoll(IMP)), datei_sha256: 'b'.repeat(64) });
+  const r2 = await entscheide(w.fs, z.z, { art: 'nicht_buchen', grund: 'fremde_zeile', bestaetigt: true }); assert.equal(r2.status, 404); assert.equal(r2.j.fehler[0].code, 'IMPORT_UNBEKANNT');
+});
+
 // ── ART_UNBEKANNT ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 test('ART_UNBEKANNT, buchen_als gebuehr: ein Gebührenbeleg nur für diese Zeile, Index g, Protokoll entscheidungen, Tagesbewegung, Audit ohne Beträge, Zähler; keine Regel gespeichert; Beleg echt', async () => {
@@ -169,11 +181,13 @@ test('ART_UNBEKANNT, buchen_als gebuehr: ein Gebührenbeleg nur für diese Zeile
   assert.equal(fs.lies(P.status('stripe')).regeln, undefined);
   assert.equal(fs.lies(P.tb(id)).richtung, 'ausgabe');
   assert.equal(fs.lies(P.zaehler('2026-11')).anzahl, 1);
-  const audit = [...fs.docs.entries()].filter(([k]) => k.includes('/audit_v2/') && k !== P.audit).map(([, v]) => JSON.stringify(v)).join('\n');
-  assert.ok(audit.includes('bericht_zeile_entscheidung'), 'Audit-Aktion');
-  assert.ok(!/"cent"|500|brutto|betrag/i.test(audit.split('bericht_zeile_entscheidung')[1] || ''), 'keine Beträge im Audit');
+  const eintraege = [...fs.docs.keys()].filter((k) => /\/audit_v2\/e\d+$/.test(k)).map((k) => fs.lies(k));
+  const ae = eintraege.find((x) => x.aktion === 'bericht_zeile_entscheidung');
+  assert.ok(ae, 'Audit-Aktion');
+  assert.deepEqual(Object.keys(ae.details).sort(), ['ausgenommen', 'belege', 'entscheidung', 'import_id', 'pakete', 'plattform', 'regeln', 'tag', 'z', 'zeilen'], 'nur IDs, Tage, Zähler');
   // Zusammenspiel Kern: Vorsteuer Kz 66 aus der ausgewiesenen Umsatzsteuer
-  assert.ok(kz(wirkungen(fs), '66').length >= 1, 'Gebühr mit ausgewiesener Umsatzsteuer wirkt in Kz 66');
+  const q4 = K.auswertungFuerJahr(K.belegeFuerKern(belegDocs(fs), PROFIL_REGEL, OPT).belege, PROFIL_REGEL, 2026, OPT).ustva.find((u) => u.periode === '2026-Q4');
+  assert.equal(q4.kennzahlen['66'], 80, 'Vorsteuer aus 5,00 € brutto (19 %) steht in Kz 66');
   const paket = [...fs.docs.keys()].filter((k) => k.includes('/plattformpakete/')).sort();
   assert.equal(paket.length, 2, 'altes Paket bleibt, neues Paket für die Entscheidung');
 });
@@ -213,7 +227,7 @@ test('schon_erfasst: Index g, kein Beleg, keine Tagesbewegung, Paket klasse gede
   assert.equal(r.status, 200, JSON.stringify(r.j)); assert.equal(r.j.ergebnis, 'erledigt'); assert.deepEqual(r.j.belege, []);
   assert.equal(berichtBelege(fs).length, berichtVorher); assert.equal([...fs.docs.keys()].filter((k) => k.includes('/tagesbuchungen/')).length, tbVorher);
   assert.ok(indexZ(fs, z.z).endsWith(':g'));
-  const pk = [...fs.docs.entries()].filter(([k]) => k.includes('/plattformpakete/')).map(([, v]) => v).map((v) => v.zeilen).join('');
+  const pk = [...fs.docs.keys()].filter((k) => k.includes('/plattformpakete/')).map((k) => fs.lies(k).zeilen).join('');
   const zeilenNeu = pk.split('\n').filter(Boolean).map((t) => JSON.parse(t)).filter((x) => x.z === z.z && x.klasse === 'gedeckt');
   assert.equal(zeilenNeu.length, 1); assert.equal(zeilenNeu[0].beleg_id, 'beleg_manuell_0001'); assert.equal(zeilenNeu[0].entscheidung, 'schon_erfasst');
   // dasselbe noch einmal: idempotent; ein anderer Beleg für dieselbe Zeile: ZEILE_SCHON_ENTSCHIEDEN; derselbe Beleg für eine zweite Zeile: BELEG_SCHON_ZUGEORDNET
@@ -238,14 +252,14 @@ test('nicht_buchen: Zeile ohne Einnahme mit Grund genügt; Zeile mit positivem B
   const gebuehr = unbekannt(); const einn = einnahmeUnbekannt(); const { fs } = await importMit([gebuehr, einn]);
   const vor = abbild(fs);
   const o1 = await entscheide(fs, einn.z, { art: 'nicht_buchen', grund: 'nicht_betrieblich', bestaetigt: true });
-  assert.equal(o1.status, 400, JSON.stringify(o1.j)); assert.equal(o1.j.fehler[0].code, 'FORM'); assert.equal(o1.j.fehler[0].feld, 'einnahme_ausnehmen_bestaetigt');
+  assert.equal(o1.status, 400, JSON.stringify(o1.j)); assert.equal(o1.j.fehler[0].code, 'FORM'); assert.equal(o1.j.feld, 'einnahme_ausnehmen_bestaetigt');
   assert.equal(abbild(fs), vor);
   const r = await entscheide(fs, gebuehr.z, { art: 'nicht_buchen', grund: 'sonstiges', grund_text: 'Zeile gehört zu einem privaten Konto', bestaetigt: true });
   assert.equal(r.status, 200, JSON.stringify(r.j)); assert.equal(r.j.ergebnis, 'erledigt'); assert.ok(indexZ(fs, gebuehr.z).endsWith(':g'));
   assert.equal(berichtBelege(fs).length, 0);
   const e = fs.lies(P.protokoll(IMP)).entscheidungen[gebuehr.z.slice(0, 16)];
   assert.deepEqual([e.art, e.grund, e.grund_text], ['nicht_buchen', 'sonstiges', 'Zeile gehört zu einem privaten Konto']);
-  const audit = [...fs.docs.entries()].filter(([k]) => k.includes('/audit_v2/')).map(([, v]) => JSON.stringify(v)).join('\n');
+  const audit = [...fs.docs.keys()].filter((k) => k.includes('/audit_v2/')).map((k) => JSON.stringify(fs.lies(k))).join('\n');
   assert.ok(!audit.includes('privaten Konto'), 'kein Freitext im Audit');
   const r2 = await entscheide(fs, einn.z, { art: 'nicht_buchen', grund: 'nicht_betrieblich', bestaetigt: true, einnahme_ausnehmen_bestaetigt: true });
   assert.equal(r2.status, 200, JSON.stringify(r2.j));
@@ -390,9 +404,10 @@ test('zeilen_ausnehmen: vermerkt Ausnahmen im Protokoll (Tag, Zeilennummer, Code
   const p = fs.lies(P.protokoll(IMP));
   assert.deepEqual(p.zeilen_ausgenommen.map((x) => [x.tag, x.zeile_nr, x.code, x.grund]), [[TAG, 7, 'SUMMENPROBE_ZEILE', 'datei_fehlerhaft'], [TAG, 12, 'BETRAG_UNLESBAR', 'sonstiges']]);
   const r2 = await a(gut); assert.equal(r2.status, 200); assert.equal(r2.j.ergebnis, 'nichts_zu_buchen'); assert.equal(fs.lies(P.protokoll(IMP)).zeilen_ausgenommen.length, 2);
-  const audit = [...fs.docs.entries()].filter(([k]) => k.includes('/audit_v2/')).map(([, v]) => JSON.stringify(v)).join('\n');
+  const audit = [...fs.docs.keys()].filter((k) => k.includes('/audit_v2/')).map((k) => JSON.stringify(fs.lies(k))).join('\n');
   assert.ok(audit.includes('bericht_zeilen_ausgenommen')); assert.ok(!audit.includes('im Original leer'));
   assert.equal((await a(gut, { import_id: 'c'.repeat(32) })).status, 404);
+  const fremderTag = await a(gut, { tag: '2026-10-20' }); assert.equal(fremderTag.status, 400); assert.equal(fremderTag.j.feld, 'tag');
   for (const schlecht of [[{ zeile_nr: 0, code: 'SUMMENPROBE_ZEILE', grund: 'datei_fehlerhaft', bestaetigt: true }], [{ zeile_nr: 3, code: 'VERKAUF', grund: 'datei_fehlerhaft', bestaetigt: true }], [{ zeile_nr: 3, code: 'SUMMENPROBE_ZEILE', grund: 'datei_fehlerhaft' }], [{ zeile_nr: 3, code: 'SUMMENPROBE_ZEILE', grund: 'nicht_betrieblich', bestaetigt: true }], []]) {
     const x = await a(schlecht); assert.equal(x.status, 400, JSON.stringify(schlecht)); assert.equal(x.j.fehler[0].code, 'FORM');
   }

@@ -321,6 +321,8 @@ export async function planBilden(e, sammler = null) {
 
   // 2. Regeln für ART_UNBEKANNT früh auflösen (Vertrag 5): Grenze der Korrekturzeilen und Budget zählen die Art NACH der Regel (AW M-B6-2)
   const regeln = istObj(ctx.regeln) ? ctx.regeln : {};
+  // Klärungsweg P5b (Vertrag v7): Entscheidungen je Zeile (Schlüssel z). Ohne das Feld (v6) ändert sich nichts.
+  const entscheidungen = istObj(ctx.entscheidungen) ? ctx.entscheidungen : null;
   const istUnbekannt = (z) => z.art === 'sonstiges' || z.pruefen === 'ART_UNBEKANNT';
   const regelCache = new Map();
   for (const z of rohZeilen) {
@@ -402,6 +404,9 @@ export async function planBilden(e, sammler = null) {
   const klassifiziere = (z) => {
     const c = { z, prior: prior(z), pruefen: null, pruefenS: 'p', main: null, mainDeckung: null, fee: null, partialFremd: false, art: z.art, regel: null, deckungGezaehlt: false };
     const pr = (code, s = 'p') => { c.pruefen = code; c.pruefenS = s; return c; };
+    const ent = entscheidungen !== null && Object.hasOwn(entscheidungen, z.z) && istObj(entscheidungen[z.z]) ? entscheidungen[z.z] : null;
+    c.ent = ent;
+    if (ent && (ent.art === 'schon_erfasst' || ent.art === 'nicht_buchen')) { c.main = ent.art === 'schon_erfasst' ? 'erfasst' : 'nicht_gebucht'; return c; } // von dir entschieden: keine Buchung (P5b)
     if (mehrdeutig.has(z)) return pr('ZEILE_MEHRDEUTIG');
     if (z.pruefen && z.pruefen !== 'ART_UNBEKANNT') return pr(z.pruefen);
     let art = z.art;
@@ -416,7 +421,7 @@ export async function planBilden(e, sammler = null) {
     }
     c.art = art;
     if (steuerEinbehalt(z)) return pr('GEBUEHR_MIT_STEUER');
-    if (zusatzBetrag(z, e.profil_id)) return pr('ZUSATZBETRAG'); // PayPal-Gebühren-/Steuerspalten ungleich 0 (nach einer Regel für ART_UNBEKANNT, hinter Parser-Codes und GEBUEHR_MIT_STEUER)
+    if (zusatzBetrag(z, e.profil_id) && !(ent && ent.art === 'zusatz_geklaert')) return pr('ZUSATZBETRAG'); // PayPal-Gebühren-/Steuerspalten ungleich 0 (nach einer Regel für ART_UNBEKANNT, hinter Parser-Codes und GEBUEHR_MIT_STEUER)
     switch (art) {
       case 'auszahlung': case 'auszahlung_zurueck':
         if (z.gebuehr_cent !== 0) return pr('AUSZAHLUNG_MIT_GEBUEHR');
@@ -564,12 +569,15 @@ export async function planBilden(e, sammler = null) {
     else if (c.main === 'auszahlung') { c.klasse = 'ohne_buchung'; c.klasse_plan = 'auszahlung'; c.s = 'g'; }
     else if (c.main === 'umrechnung') { c.klasse = 'ohne_buchung'; c.klasse_plan = 'umrechnung'; c.s = 'g'; }
     else if (c.main === 'ohne_wirkung') { c.klasse = 'ohne_buchung'; c.klasse_plan = 'ohne_wirkung'; c.s = 'g'; }
+    else if (c.main === 'erfasst') { c.klasse = 'gedeckt'; c.klasse_plan = 'gedeckt'; c.s = 'g'; }
+    else if (c.main === 'nicht_gebucht') { c.klasse = 'ohne_buchung'; c.klasse_plan = 'ohne_wirkung'; c.s = 'g'; }
     else if (c.main === 'gebuehr') { c.klasse = c.fee && c.fee.gedeckt ? 'gedeckt' : 'gebucht'; c.klasse_plan = c.fee && c.fee.gedeckt ? 'gedeckt' : 'gebuehr'; c.s = 'g'; }
     else { c.klasse = 'pruefen'; c.klasse_plan = 'pruefen'; c.pruefen = 'ART_UNBEKANNT'; c.s = 'p'; }
     // Zuordnung der Belege zur Zeile (beleg_id = Beleg, der die Zeile bucht, bei gedeckt der deckende Beleg; Gebührenteil zusätzlich gebuehr_beleg_id)
     c.beleg_id = c.hauptBeleg || (c.main === 'gedeckt' ? (c.mainDeckung && c.mainDeckung.beleg_id) || null : c.feeBeleg || null);
     if (c.main === 'gebuehr' && c.feeBeleg) c.beleg_id = c.feeBeleg;
     c.gebuehr_beleg_id = c.feeBeleg || null;
+    if (c.main === 'erfasst') { c.beleg_id = Array.isArray(c.ent.beleg_ids) && c.ent.beleg_ids.length ? c.ent.beleg_ids[0] : null; c.gebuehr_beleg_id = null; }
   }
   void gebucht;
 
@@ -580,6 +588,7 @@ export async function planBilden(e, sammler = null) {
     const o = { ...z, klasse: c.klasse, beleg_id: c.beleg_id ?? null, herkunft: 'bericht' };
     if (c.gebuehr_beleg_id) o.gebuehr_beleg_id = c.gebuehr_beleg_id;
     if (c.pruefen) o.pruefen = c.pruefen; else delete o.pruefen;
+    if (c.ent) { o.entscheidung = c.ent.art; if (c.main === 'erfasst' && Array.isArray(c.ent.beleg_ids)) o.entscheidung_belege = [...c.ent.beleg_ids]; } // P5b: die Zeile trägt, dass der Nutzer entschieden hat
     return { c, o, text: kanonisch(o) + '\n' };
   }).sort((a, b) => vergleiche(a.o.z, b.o.z) || vergleiche(a.text, b.text));
   const start = ganz(ctx.paket_zaehler_start) && ctx.paket_zaehler_start >= 1 ? ctx.paket_zaehler_start : 1;

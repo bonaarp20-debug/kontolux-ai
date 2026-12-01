@@ -171,7 +171,7 @@ const addiereSummen = (alt, neu) => {
  * Neues Protokoll bzw. Fortschreibung nach einem gebuchten Tag. alt: gelesenes Protokoll (daten) oder null. a: bereinigte Anfrage. plan: Plan des Tages. neuBelege/neuPakete: IDs.
  * tagGebucht: der Tag zählt für den Status (keine wartende Zeile). ausgenommen: der Tag wurde bewusst nicht gebucht (nur bei festgeschriebenem Zeitraum).
  */
-export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu, neuBelege, neuPakete, tagGebucht, ausgenommen, zeit, nachgefiltert, original, ungeprueftHinweisVersion }) {
+export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu, neuBelege, neuPakete, tagGebucht, ausgenommen, zeit, nachgefiltert, original, ungeprueftHinweisVersion, entscheidung = null }) {
   const p0 = istObjekt(alt) ? alt : {};
   const v6 = Object.hasOwn(PROFIL_V6_NACH_ID, a.profil_id) ? PROFIL_V6_NACH_ID[a.profil_id] : null; // ungeprüftes Profil der Version 6
   const summen = {}; const klassen = {};
@@ -210,6 +210,9 @@ export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilen
     app_version: a.app_version, kern_version: a.kern_version,
     erstellt_am: p0.erstellt_am || zeitstempel(zeit), aktualisiert_am: zeitstempel(zeit),
   };
+  // Klärungsweg P5b (Vertrag v7): Entscheidungen je Zeile und bewusst ausgenommene Zeilen bleiben bei jedem späteren Aufruf erhalten; ohne sie (v6) kein neues Feld
+  if (istObjekt(p0.entscheidungen) || entscheidung) p.entscheidungen = { ...(istObjekt(p0.entscheidungen) ? p0.entscheidungen : {}), ...(entscheidung ? { [entscheidung.z16]: entscheidung.wert } : {}) };
+  if (Array.isArray(p0.zeilen_ausgenommen)) p.zeilen_ausgenommen = p0.zeilen_ausgenommen;
   p.status = protokollStatus(p);
   return p;
 }

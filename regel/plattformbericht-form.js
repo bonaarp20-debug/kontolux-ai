@@ -9,6 +9,7 @@
 import { POSITIVLISTE } from './plattformbericht-positivliste-daten.js';
 import { NEGATIVLISTE } from './plattformbericht-negativliste-daten.js';
 import { PLATTFORMEN_V6, PROFIL_V6_NACH_ID, POSITIVLISTE_V6_PROFILE, UNGEPRUEFT_FASSUNGEN } from './plattformbericht-profile-v6-daten.js';
+import { AKTIONEN_ZEILEN, FELDER_ZEILEN_AKTIONEN, PFLICHT_ZEILEN_AKTIONEN, zeilenAnfragePruefen } from './plattformbericht-zeilen-form.js';
 
 export const ZEILEN_MAX = 2000;
 export const TAGE_MAX = 400;
@@ -317,13 +318,15 @@ export function anfrageFormPruefen(body, opts = {}) {
   const tab = opts && opts.ungeprueft === true ? PLATTFORMEN_ALLE : PLATTFORMEN; // Version 6: Freigabe der fünf ungeprüften Profile (Schalter, Standard aus)
   if (!istObj(body)) return { ok: false, fehler: fe('FORM', 'body') };
   const aktion = body.aktion;
-  if (typeof aktion !== 'string' || !Object.hasOwn(FELDER, aktion)) return { ok: false, fehler: fe('AKTION_UNBEKANNT') };
-  const schluessel = [...BASIS, ...FELDER[aktion]];
+  // Klärungsweg P5b (Vertrag v7): die Aktionen zeile_vorschau, zeile_entscheiden und zeilen_ausnehmen gibt es nur bei eingeschaltetem Schalter bericht_zeilen_entscheiden (opts.zeilen); sonst AKTION_UNBEKANNT wie in v6
+  const zeilenAktion = opts && opts.zeilen === true && typeof aktion === 'string' && AKTIONEN_ZEILEN.includes(aktion);
+  if (typeof aktion !== 'string' || (!Object.hasOwn(FELDER, aktion) && !zeilenAktion)) return { ok: false, fehler: fe('AKTION_UNBEKANNT') };
+  const schluessel = [...BASIS, ...(zeilenAktion ? FELDER_ZEILEN_AKTIONEN[aktion] : FELDER[aktion])];
   const fremd = nurSchluessel(body, schluessel);
   if (fremd !== undefined) return { ok: false, fehler: unbekannt(feldName(fremd)) };
   const nein = (fehler) => ({ ok: false, fehler });
   if (typeof body.anfrage_id !== 'string' || !ANFRAGE_ID.test(body.anfrage_id)) return nein(fe('FORM', 'anfrage_id'));
-  for (const f of PFLICHT[aktion]) if (body[f] === undefined || body[f] === null) return nein(fe('FORM', f));
+  for (const f of (zeilenAktion ? PFLICHT_ZEILEN_AKTIONEN[aktion] : PFLICHT[aktion])) if (body[f] === undefined || body[f] === null) return nein(fe('FORM', f));
   const a = { ...body };
   if (aktion !== 'einstellungen') {
     if (typeof a.plattform !== 'string' || !Object.hasOwn(tab, a.plattform)) return nein(fe('FORM', 'plattform'));
@@ -375,6 +378,9 @@ export function anfrageFormPruefen(body, opts = {}) {
     if (!z.ok) return nein(z.fehler);
     a.zeilen = z.zeilen;
     nachgefiltert = z.werte_nachgefiltert;
+  } else if (zeilenAktion) {
+    const f = zeilenAnfragePruefen(aktion, a, { HEX32, istTag, bestaetigungenPruefen });
+    if (f) return nein(f);
   } else if (aktion === 'nachtrag') {
     if (typeof a.import_id !== 'string' || !HEX32.test(a.import_id)) return nein(fe('FORM', 'import_id'));
     if (!istTag(a.tag)) return nein(fe('FORM', 'tag'));
