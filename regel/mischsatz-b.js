@@ -10,7 +10,7 @@
 // Reine Funktionen bis auf die zwei Leser am Ende (fail-closed). Kein Import aus worker.js. Nichts hier wirft nach außen.
 import * as Steuerkern from '../steuerkern/index.js';
 import { erzeugeSchicht } from './firestore.js';
-import { istObjekt, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv } from './gemeinsam.js';
+import { istObjekt, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, FEATURE_MISCHSATZ } from './gemeinsam.js';
 import { effektiverKernModus, envModus } from './kern-modus.js';
 import { profilBereit } from './schreibweg-v2.js';
 import { zuCent, waehrungCode, kundenlandAusEvent } from './plattform.js';
@@ -214,4 +214,43 @@ export async function mischsatzBBereit({ env, token, fetchFn, uid }) {
     const roh = docs.get(pp) ? docs.get(pp).daten : null;
     return profilBereit(istObjekt(roh) && Array.isArray(roh.status_verlauf) ? roh : null);
   } catch { return false; }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Oberfläche der Integrationskarte (Paket 4b): Zustand für POST /webhook-settings action 'get' (fail-closed: jeder Fehler = kein Block)
+// ---------------------------------------------------------------------------------------------
+// Zustand der Freigabe einer Integration: 'gueltig' (aktuelle Fassung), 'veraltet' (etwas gespeichert, aber nicht gültig) oder 'keine'.
+export function freigabeStand(bestaetigtAm, version) {
+  if (freigabeGueltig(bestaetigtAm, version)) return 'gueltig';
+  return (bestaetigtAm !== undefined && bestaetigtAm !== null && bestaetigtAm !== '') || (version !== undefined && version !== null && version !== '') ? 'veraltet' : 'keine';
+}
+// Beide Schalter mit EINER Lesung von config/features (fehlt, nicht lesbar, ungleich 'an' = aus).
+export async function mischsatzSchalterStand({ token, fetchFn, uid }) {
+  try {
+    const fs = erzeugeSchicht({ token, fetchFn, budget: 1 });
+    const d = await fs.get(CONFIG_PFAD);
+    const c = configFuerKonto(configBereinigen(d ? d.daten : null), uid);
+    return { a: featureAktiv(c, FEATURE_MISCHSATZ) === true, b: featureAktiv(c, FEATURE_MISCHSATZ_B) === true };
+  } catch { return { a: false, b: false }; }
+}
+// Block `mischsatz` der Antwort von action 'get'. null = nichts anzeigen (kein Schalter an, andere Plattform). Mollie: nur Variante A (B gilt nur für Shopify). Shopify mit Schalter B:
+// Stand der Freigabe, aktuelle Fassung (die App legt ihren Text darauf fest) und satzModus: 'plattform' nur, wenn Variante B wirklich greifen kann (Freigabe gültig UND Kern-Modus an
+// UND bestätigtes Profil UND Feature plattform), sonst 'integration' (ein Satz je Integration, Mischbestellungen bleiben offen). plattformAn: async () => boolean, vom Aufrufer.
+export async function mischsatzKartenBlock({ env, token, fetchFn, uid, plattform, felder, plattformAn }) {
+  try {
+    if (plattform !== 'shopify' && plattform !== 'mollie') return null;
+    const s = await mischsatzSchalterStand({ token, fetchFn, uid });
+    if (plattform === 'mollie') return s.a ? { aSchalterAn: true, bSchalterAn: false } : null;
+    const f = istObjekt(felder) ? felder : {};
+    // Gebucht wird Variante A und B nur im Zweig 'Shopify, Euro, Integrationssatz ungleich keine' (worker.js handleShopifyWebhook), und B nur, wenn A an ist (Gegenlesung M1):
+    // sonst wirken beide nicht, die Karte zeigt nichts (nie "aufgeteilt nach Sätzen", wenn der eine Integrationssatz gilt).
+    if (f.mwstSetting === 'keine' || !s.a) return null;
+    if (!s.b) return { aSchalterAn: true, bSchalterAn: false };
+    const freigabe = freigabeStand(f.bestaetigtAm, f.version);
+    let satzModus = 'integration';
+    if (freigabe === 'gueltig') {
+      try { if (await mischsatzBBereit({ env, token, fetchFn, uid }) && await plattformAn()) satzModus = 'plattform'; } catch { satzModus = 'integration'; }
+    }
+    return { aSchalterAn: true, bSchalterAn: true, freigabe, freigabeVersion: MISCHSATZ_B_FREIGABE_VERSION, satzModus };
+  } catch { return null; }
 }
