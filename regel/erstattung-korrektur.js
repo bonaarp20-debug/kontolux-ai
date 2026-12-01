@@ -26,6 +26,7 @@
 import * as Steuerkern from '../steuerkern/index.js';
 import { erzeugeSchicht, kodiereFelder, dekodiereFelder, schreibe } from './firestore.js';
 import { legacyHash, steuerGueltig } from './drift.js';
+import { sha256Hex } from './gemeinsam.js';
 import {
   istObjekt, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, listeAlle, kernOptionenFuerKontoLaden,
   FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG_SPERRE, FEATURE_MISCHSATZ, FEATURE_FREMDWAEHRUNG, FEATURES_AGB_ERSTATTUNG,
@@ -162,8 +163,15 @@ export async function originalFinden(fs, uid, info, quelle, weitereIds = []) {
 // Frühere Erstattungen zu diesem Original ({ id, daten }). Eine Unteranfrage.
 async function fruehereErstattungen(fs, uid, origId, selbstId) {
   const l = await fs.runQuery(`users/${uid}`, abfrage('ursprung_id', origId, 100));
-  return l.filter((t) => String(t.pfad).startsWith(`users/${uid}/dokumente/`) && String(t.pfad).split('/').pop() !== selbstId && t.daten.typ === 'rechnung_eingehend' && nichtGeloescht(t.daten))
+  const alle = l.filter((t) => String(t.pfad).startsWith(`users/${uid}/dokumente/`) && String(t.pfad).split('/').pop() !== selbstId && t.daten.typ === 'rechnung_eingehend' && nichtGeloescht(t.daten))
     .map((t) => ({ id: String(t.pfad).split('/').pop(), daten: t.daten }));
+  // B15 M1: ein zurückgezogener Berichtsbeleg (beleg_pb_ mit Storno-Gegenbeleg beleg_pbs_) zählt nicht als frühere Erstattung (Duplikat und Summe über dem Original), sonst bleibt die Neu-Buchung hängen
+  const bb = alle.filter((f) => /^beleg_pb_[0-9a-f]{32}$/.test(f.id));
+  if (!bb.length || typeof fs.batchGet !== 'function') return alle;
+  const sids = await Promise.all(bb.map(async (f) => 'beleg_pbs_' + (await sha256Hex([uid, f.id, 'storno'].join('|'))).slice(0, 32)));
+  const docs = await fs.batchGet(sids.map((i) => `users/${uid}/dokumente/${i}`));
+  const weg = new Set(bb.filter((f, n) => docs.get(`users/${uid}/dokumente/${sids[n]}`)).map((f) => f.id));
+  return weg.size ? alle.filter((f) => !weg.has(f.id)) : alle;
 }
 
 // AV-M2: dieselbe Erstattung (gleiche plattform_ref) darf nicht zweimal die Umsatzsteuer mindern. Hat ein anderer Beleg mit derselben Referenz und derselben Art schon einen Bezug zu einem Original (ursprung_id
@@ -208,8 +216,17 @@ export function duplikatEntscheid(einstufung, modus) {
 export async function doppelteErstattungMitRef(fs, uid, { ref, quelle, art, betragCent, tag }, selbstId) {
   if (typeof ref !== 'string' || !ref) return null; // Einstufung (null = kein Verdacht)
   const l = await fs.runQuery(`users/${uid}`, abfrage('plattform_ref', ref, 20));
-  const andere = l.filter((t) => String(t.pfad).startsWith(`users/${uid}/dokumente/`) && String(t.pfad).split('/').pop() !== selbstId && istObjekt(t.daten) && t.daten.typ === 'rechnung_eingehend' && nichtGeloescht(t.daten)
-    && (typeof t.daten.ursprung_id === 'string' || (istObjekt(t.daten.steuer) && t.daten.steuer.beleg_art === 'gutschrift_erteilt'))).map((t) => t.daten);
+  const kandidaten = l.filter((t) => String(t.pfad).startsWith(`users/${uid}/dokumente/`) && String(t.pfad).split('/').pop() !== selbstId && istObjekt(t.daten) && t.daten.typ === 'rechnung_eingehend' && nichtGeloescht(t.daten)
+    && (typeof t.daten.ursprung_id === 'string' || (istObjekt(t.daten.steuer) && t.daten.steuer.beleg_art === 'gutschrift_erteilt')));
+  // B15 M1: ein zurückgezogener Berichtsbeleg (beleg_pb_ mit Storno-Gegenbeleg) ist kein Duplikat mehr; sonst ließe sich ein zurückgezogener Tag nicht neu buchen
+  const bb = kandidaten.filter((t) => /^beleg_pb_[0-9a-f]{32}$/.test(String(t.pfad).split('/').pop()));
+  const weg = new Set();
+  if (bb.length && typeof fs.batchGet === 'function') {
+    const sids = await Promise.all(bb.map(async (t) => 'beleg_pbs_' + (await sha256Hex([uid, String(t.pfad).split('/').pop(), 'storno'].join('|'))).slice(0, 32)));
+    const docs = await fs.batchGet(sids.map((i) => `users/${uid}/dokumente/${i}`));
+    bb.forEach((t, n) => { if (docs.get(`users/${uid}/dokumente/${sids[n]}`)) weg.add(t); });
+  }
+  const andere = kandidaten.filter((t) => !weg.has(t)).map((t) => t.daten);
   return einstufungDuplikat(ref, quelle, andere, { art, betragCent, tag });
 }
 

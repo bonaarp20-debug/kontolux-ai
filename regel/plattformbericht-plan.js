@@ -95,8 +95,10 @@ export async function importId({ uid, datei_sha256, profil_id, profil_version })
 export async function regelId({ plattform, profil_id, profil_version, art_roh, netto_cent }) {
   return (await sha256Hex([plattform, profil_id, profil_version, art_roh, vorzeichenRegel(netto_cent)].join('|'))).slice(0, 24);
 }
-export async function belegIdBilden({ uid, plattform, konto_ref, tag, bericht_art, steuerschluessel, land, waehrung, zs }) {
-  return 'beleg_pb_' + (await sha256Hex([uid, plattform, konto_ref, tag, bericht_art, steuerschluessel, land, waehrung, sortiert(zs).join(',')].join('|'))).slice(0, 32);
+// generation (B15 M1): Zahl der Rückzüge des Tages (zurueckgezogen_pakete des Tagesindex); 0 = bisheriges Schema, byte-gleich. Ab 1 hängt `|g<n>` an, damit ein zurückgezogener Tag neu gebucht werden kann.
+export async function belegIdBilden({ uid, plattform, konto_ref, tag, bericht_art, steuerschluessel, land, waehrung, zs, generation = 0 }) {
+  const g = Number.isInteger(generation) && generation > 0 ? `|g${generation}` : '';
+  return 'beleg_pb_' + (await sha256Hex([uid, plattform, konto_ref, tag, bericht_art, steuerschluessel, land, waehrung, sortiert(zs).join(',')].join('|') + g)).slice(0, 32);
 }
 
 // Storno-Gegenbeleg (Aktion zurueckziehen, Vertrag 7.7 und 8): ID beleg_pbs_<sha256(uid|beleg_id|storno)[0:32]>, Rechnungsnummer PBS-<JJJJMMTT>-<ID[10:22]> (eindeutig je Beleg, nie gleich einer PB-Nummer).
@@ -154,7 +156,7 @@ function formFehler(e, sammler) {
   // deckung, Gebühr-Altbestand, Festschreibung und Steuerstatus und braucht nur den Tagesindex (er bestimmt, welche Zeilen gelesen werden).
   const ctx = istObj(e.kontext) ? e.kontext : {};
   const ix = ctx.index;
-  if (!istObj(ix) || !istObj(ix.zeilen) || !ganz(ix.pakete_anzahl) || ix.pakete_anzahl < 0) return fe('kontext.index');
+  if (!istObj(ix) || !istObj(ix.zeilen) || !ganz(ix.pakete_anzahl) || ix.pakete_anzahl < 0 || (ix.generation !== undefined && (!ganz(ix.generation) || ix.generation < 0))) return fe('kontext.index');
   if (!sammler) {
     if (!istObj(ctx.festschreibung) || typeof ctx.festschreibung.festgeschrieben !== 'boolean') return fe('kontext.festschreibung');
     if (!['regel', 'ku', 'kleinunternehmer'].includes(ctx.steuerstatus)) return fe('kontext.steuerstatus');
@@ -528,7 +530,7 @@ export async function planBilden(e, sammler = null) {
       g.zs = sortiert([...new Set(g.comps.map((k) => k.z))]);
       g.summe_cent = g.comps.reduce((s, k) => s + k.cent, 0);
       g.anzahl = g.zs.length;
-      g.beleg_id = g.bericht_art === 'gebuehr' && !st ? null : await belegIdBilden({ uid, plattform, konto_ref, tag, bericht_art: g.bericht_art, steuerschluessel: g.steuerschluessel, land: g.land, waehrung: 'EUR', zs: g.zs });
+      g.beleg_id = g.bericht_art === 'gebuehr' && !st ? null : await belegIdBilden({ uid, plattform, konto_ref, tag, bericht_art: g.bericht_art, steuerschluessel: g.steuerschluessel, land: g.land, waehrung: 'EUR', zs: g.zs, generation: Number.isInteger(index.generation) ? index.generation : 0 });
     }
     return liste.sort((a, b) => vergleiche(a.bericht_art, b.bericht_art) || vergleiche(a.steuerschluessel, b.steuerschluessel) || vergleiche(a.land, b.land) || vergleiche(a.zs[0], b.zs[0]));
   };

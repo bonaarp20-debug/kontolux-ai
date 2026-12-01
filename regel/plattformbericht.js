@@ -19,7 +19,7 @@ import { profilBereit, v2Entscheiden, wirkPerioden } from './schreibweg-v2.js';
 import { effektiverKernModus } from './kern-modus.js';
 import { legacyHash, steuerGueltig } from './drift.js';
 import { originalFinden, korrekturBauen } from './erstattung-korrektur.js';
-import { planBilden, deckungBenoetigt, importId as importIdBilden, UNTERANFRAGEN_MAX } from './plattformbericht-plan.js';
+import { planBilden, deckungBenoetigt, importId as importIdBilden, stornoBelegId, UNTERANFRAGEN_MAX } from './plattformbericht-plan.js';
 import { anfrageFormPruefen } from './plattformbericht-form.js';
 import { PROFILE_V6, UNGEPRUEFT_FASSUNGEN } from './plattformbericht-profile-v6-daten.js';
 import { paketSignieren, belegSignieren, schluesselVorhanden } from './plattformbericht-signatur.js';
@@ -155,6 +155,15 @@ async function abfrageIn(fs, uid, feld, werte) {
   return out;
 }
 const idVon = (d) => String(d.pfad).split('/').pop();
+// B15 M1: Ein zurückgezogener Berichtsbeleg (beleg_pb_ mit Storno-Gegenbeleg beleg_pbs_) deckt nichts mehr; sonst bliebe nach dem Zurückziehen jede Erstattung "schon gedeckt" und der Tag nicht neu buchbar.
+async function ohneZurueckgezogene(fs, uid, liste) {
+  const k = liste.filter((d) => /^beleg_pb_[0-9a-f]{32}$/.test(idVon(d)));
+  if (!k.length) return liste;
+  const sids = await Promise.all(k.map((d) => stornoBelegId({ uid, beleg_id: idVon(d) })));
+  const docs = await fs.batchGet(sids.map((i) => PF.beleg(uid, i)));
+  const weg = new Set(k.filter((d, n) => docs.get(PF.beleg(uid, sids[n]))).map(idVon));
+  return weg.size ? liste.filter((d) => !weg.has(idVon(d))) : liste;
+}
 
 // Altbestand ohne plattform_ref: Belege des Tages (Gleichheit bezahlt_am, höchstens 10 Seiten). Ergebnis { liste, vollstaendig }
 async function altbestandDesTages(fs, uid, tag) {
@@ -210,9 +219,9 @@ async function deckungErmitteln(c, bedarf, zeilenMap, ix) {
     const ohneObjekt = erst.filter((z) => !z.objekt_ref);
     for (const z of ohneObjekt) deckung[z.z] = { ergebnis: 'moeglicherweise_gedeckt', quelle: null };
     const mitObjekt = erst.filter((z) => z.objekt_ref);
-    const e1 = mitObjekt.length ? await abfrageIn(fs, uid, 'plattform_ref', [...new Set(mitObjekt.map((z) => `${plattform}:${z.objekt_ref}`))]) : [];
+    const e1 = mitObjekt.length ? await ohneZurueckgezogene(fs, uid, await abfrageIn(fs, uid, 'plattform_ref', [...new Set(mitObjekt.map((z) => `${plattform}:${z.objekt_ref}`))])) : [];
     const origIds = new Set(); for (const z of mitObjekt) if (z.bezug_ref) for (const d of nachRef(`${plattform}:${z.bezug_ref}`, (x) => x.typ === 'rechnung_ausgehend')) origIds.add(idVon(d));
-    const e1b = origIds.size ? await abfrageIn(fs, uid, 'ursprung_id', [...origIds]) : [];
+    const e1b = origIds.size ? await ohneZurueckgezogene(fs, uid, await abfrageIn(fs, uid, 'ursprung_id', [...origIds])) : [];
     const tagVon = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d.bezahlt_am)) ? d.bezahlt_am : d.datum);
     for (const z of mitObjekt) {
       const w = e1.filter((d) => d.daten.plattform_ref === `${plattform}:${z.objekt_ref}` && d.daten.typ === 'rechnung_eingehend' && d.daten.erstattung === true);
@@ -271,7 +280,7 @@ function zeilenPlanEingabe(c, k, importIdWert) {
     zeilen: a.zeilen, summen_app: a.summen_app, ...(a.saldo_vor_cent ? { saldo_vor_cent: a.saldo_vor_cent } : {}), auszahlungen: a.auszahlungen || [], zusatz_version: a.zusatz_version,
     bestaetigungen: vorschauModus ? {} : (a.bestaetigungen || {}), tage_ausnehmen: vorschauModus ? [] : (a.tage_ausnehmen || []),
     kontext: {
-      steuerstatus: k.steuerstatus, regeln: istObjekt(k.status.regeln) ? k.status.regeln : {}, deckung: {}, gebuehr_altbestand: [], index: { zeilen: k.ix.zeilen, pakete_anzahl: k.ix.pakete_anzahl },
+      steuerstatus: k.steuerstatus, regeln: istObjekt(k.status.regeln) ? k.status.regeln : {}, deckung: {}, gebuehr_altbestand: [], index: { zeilen: k.ix.zeilen, pakete_anzahl: k.ix.pakete_anzahl, generation: k.ix.zurueckgezogen_pakete.length },
       festschreibung: k.fest, korrektur: {}, einstellungen: k.einstellungen,
       paket_zaehler_start: 1 + k.ix.pakete.filter((p) => p.quelle_ref === importIdWert).length,
       ...(c.deps.grenzen ? { grenzen: c.deps.grenzen } : {}),
