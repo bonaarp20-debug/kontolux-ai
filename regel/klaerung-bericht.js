@@ -130,11 +130,11 @@ export async function berichtSammelbelegPruefen({ fs, env, uid, id, daten, einze
       if (echt.grund === 'SIG_UNGUELTIG' && v && !schluesselFuer(env, Number(v[1]))) return nein('bericht_nicht_pruefbar', { schluessel_fehlt: true });
       return nein('bericht_nicht_pruefbar');
     }
+    // Zurückgezogen: Gegenbeleg vorhanden oder Tag im Protokoll vermerkt (der Rückzug nimmt den Tag aus tage_gebucht, deshalb zuerst prüfen)
+    if ((Array.isArray(proto.tage_zurueckgezogen) ? proto.tage_zurueckgezogen : []).includes(tag) || docs.get(pfade[1])) return nein('bericht_zurueckgezogen');
     // B15 Reste: ein Tag mit mehreren Teilen zählt erst nach dem letzten Teil als gebucht; der Beleg eines schon gebuchten Teils ist trotzdem echt und klärbar
     const teileTag = istObjekt(proto.teile_gebucht) && Array.isArray(proto.teile_gebucht[tag]) ? proto.teile_gebucht[tag] : [];
     if (!(proto.tage_gebucht || []).includes(tag) && !teileTag.length) return nein('bericht_nicht_pruefbar');
-    // Zurückgezogen: Tag im Protokoll vermerkt oder Gegenbeleg vorhanden
-    if ((Array.isArray(proto.tage_zurueckgezogen) ? proto.tage_zurueckgezogen : []).includes(tag) || docs.get(pfade[1])) return nein('bericht_zurueckgezogen');
     // Pakete: Prüfsumme und Signatur, dann die Zeilen dieses Belegs
     const zeilen = [];
     for (let i = 0; i < b.paket_ids.length; i++) {
