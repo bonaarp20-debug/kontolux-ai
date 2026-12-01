@@ -157,7 +157,7 @@ test('zurueckziehen: bleibt nach der Gegenprobe etwas stehen (Kern hebt das Paar
     // Leistungstag des Originals nachträglich verschoben: der Gegenbeleg (Wirkdatum = Tag) passt nicht mehr, der Kern bildet kein Paar
     const pfad = [...fs.docs.keys()].find((p) => p.includes('/dokumente/beleg_pb_'));
     const d = fs.lies(pfad);
-    fs.setze(pfad, { ...d, steuer: { ...d.steuer, leistung: { von: '2026-10-15', bis: '2026-10-15' }, rechnungsdatum: '2026-10-15' } });
+    fs.setze(pfad, { ...d, steuer: { ...d.steuer, summe: { ...d.steuer.summe, brutto_cent: d.steuer.summe.brutto_cent + 1 } } /* Teil 2: der Rückzug folgt dem Leistungstag; ein nicht spiegelbarer Original-Steuerteil (Summe weicht ab) lässt das Paar stehen */ });
     const vorher = abbild(fs);
     fs.log.commits = 0;
     const r = await post(fs, zieh());

@@ -183,7 +183,7 @@ test('409 kern_kann_nicht_spiegeln nennt in steuerfaelle nur die nicht auflösba
   // nur der Gebührenbeleg wird "verschoben": der Kern paart ihn nicht, den Einnahmebeleg schon
   const gebuehr = ids.find((i) => fs.lies(P.beleg(i)).bericht_art === 'gebuehr');
   const d = fs.lies(P.beleg(gebuehr));
-  fs.setze(P.beleg(gebuehr), { ...d, steuer: { ...d.steuer, leistung: { von: '2026-10-15', bis: '2026-10-15' }, rechnungsdatum: '2026-10-15' } });
+  fs.setze(P.beleg(gebuehr), { ...d, steuer: { ...d.steuer, summe: { ...d.steuer.summe, brutto_cent: d.steuer.summe.brutto_cent + 1 } } /* Teil 2: der Rückzug folgt dem Leistungstag; ein nicht spiegelbarer Original-Steuerteil (Summe weicht ab) lässt das Paar stehen */ });
   const r = await post(fs, zieh());
   assert.deepEqual([r.status, r.j.grund], [409, 'kern_kann_nicht_spiegeln']);
   assert.deepEqual(r.j.steuerfaelle, ['E_INLAND_VORSTEUER']);
@@ -214,7 +214,7 @@ test('Grund bleibt kern_kann_nicht_spiegeln, wenn die Gegenprobe auch ohne die K
   const fs = await gebucht('DE_UST_AUSGEWIESEN');
   const id = origId(fs);
   const d = fs.lies(P.beleg(id));
-  fs.setze(P.beleg(id), { ...d, steuer: { ...d.steuer, leistung: { von: '2026-10-15', bis: '2026-10-15' }, rechnungsdatum: '2026-10-15' } });
+  fs.setze(P.beleg(id), { ...d, steuer: { ...d.steuer, summe: { ...d.steuer.summe, brutto_cent: d.steuer.summe.brutto_cent + 1 } } /* Teil 2: der Rückzug folgt dem Leistungstag; ein nicht spiegelbarer Original-Steuerteil (Summe weicht ab) lässt das Paar stehen */ });
   fs.setze(P.beleg('beleg_app_X5'), appKorrektur({ id, ...fs.lies(P.beleg(id)) }, 'beleg_app_X5'));
   const r = await post(fs, zieh());
   assert.deepEqual([r.status, r.j.grund], [409, 'kern_kann_nicht_spiegeln']);
