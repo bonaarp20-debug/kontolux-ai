@@ -354,13 +354,13 @@ test('Echtheit der Pakete: neu berechnete Prüfsumme mit gültiger Signatur, abe
   for (const wie of ['betrag', 'zeile_weg', 'zusatzzeile', 'sig']) await neuSigniert(wie);
 });
 
-test('Nicht der Sammelbeleg: Gebührenbeleg (UNBEKANNT, gesperrt) und Korrekturbeleg bleiben gesperrt und werden nicht geklärt', async () => {
+test('Gebührenbeleg ohne Steuerart-Angabe wird nicht geklärt (Teil 2: mit Steuerart schon, siehe klaerung-p5a2-worker)', async () => {
   const { fs, gebuehrId } = await gebucht();
   assert.ok(gebuehrId);
   const vorher = abbild(fs);
   const r = await klaere(fs, gebuehrId, ANG());
   assert.equal(r.status, 409, JSON.stringify(r.j));
-  assert.equal(r.j.fehler[0].code === 'GESPERRT' || ['beleg_gesperrt', 'keine_einnahme'].includes(r.j.grund), true, JSON.stringify(r.j));
+  assert.equal(r.j.grund, 'gebuehr_steuerart_fehlt', 'seit Teil 2: ein Gebührenbeleg mit Steuerart UNKLAR ist klärbar, aber nur mit Steuerart (Sätze und Einnahme-Angaben genügen nicht)');
   assert.equal(abbild(fs), vorher);
 });
 

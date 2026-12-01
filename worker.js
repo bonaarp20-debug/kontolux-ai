@@ -14,7 +14,8 @@ import { regelSteuerprofil } from './regel/steuerprofil.js';
 import { regelFestschreibung } from './regel/festschreibung.js';
 import { regelMigration } from './regel/migration.js';
 import { regelKlaerungBeleg } from './regel/klaerung-beleg.js'; // KX-VD
-import { regelBelegKlaeren, regelBelegKlaerungZuruecknehmen } from './regel/beleg-klaeren.js'; // Klärungsweg P2 (Schalter klaerungsdialog)
+import { regelBelegKlaeren, regelBelegKlaerungZuruecknehmen } from './regel/beleg-klaeren.js';
+import { sammelbelegDoppelt, DOPPELT_HINWEIS } from './regel/klaerung-bericht.js'; // Klärungsweg P5a Teil 2 // Klärungsweg P2 (Schalter klaerungsdialog)
 import { regelErstattungZuordnen } from './regel/erstattung-zuordnen.js'; // Stufe 2b-I S5 (Worker-Teil)
 import { regelZaehler, ZAEHLER_PFADE } from './regel/zaehler.js'; // KX-RB (BP-19)
 import { regelAdminFeatures } from './regel/admin-features.js';
@@ -8112,6 +8113,14 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
   if (belegData.fremdInfo && belegData.typ === 'rechnung_ausgehend' && await fremdwaehrungOptionen({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) fremdFeld = fremdFeldBauen(belegData);
   if (istFremdwaehrungsText(belegData.buchungstext) && (fremdFeld !== null || await fremdwaehrungSperreAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId }))) fremdwaehrungSperren(belegData);
 
+  // Klärungsweg P5a Teil 2: Gehört diese Zahlung (plattform_ref) zu einem von dir geklärten, wirksamen Sammelbeleg aus einem Plattform-Bericht, würde sie doppelt zählen. Der Beleg wird dann wie eine unklare
+  // Einnahme offen gelassen (zählt in keiner Voranmeldung), trägt Hinweis und Marke und lässt sich über Löschen oder die Rücknahme der Klärung auflösen. Nur mit Schalter klaerungsdialog, wirft nie (Webhooks lehnen nie ab).
+  let doppeltMarke = null;
+  if (belegData.typ === 'rechnung_ausgehend' && !belegData.erstattungInfo && plattformRefGueltig(belegData.plattformRef)) {
+    doppeltMarke = await sammelbelegDoppelt({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId, plattformRef: belegData.plattformRef });
+    if (doppeltMarke) { belegData.ust_unklar = true; belegData.buchungstext = [belegData.buchungstext, DOPPELT_HINWEIS].filter(Boolean).join(' · '); }
+  }
+
   const name = belegData.name || (belegData.absender ? `Beleg von ${belegData.absender}` : 'Beleg');
   const metadata = {
     fields: {
@@ -8134,6 +8143,7 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
       ...(belegData.ust_unklar === true ? { ust_unklar: { booleanValue: true } } : {}), // Stufe 2b-I S0
       ...(plattformRefGueltig(belegData.plattformRef) ? { plattform_ref: { stringValue: belegData.plattformRef } } : {}), // Stufe 2b-I S1: Plattform + ID der Zahlung, für die spätere Zuordnung einer Erstattung (kein Schalter, ohne Wirkung)
       ...(fremdFeld ? { fremd: kodiereFirestoreWert(fremdFeld) } : {}), // Stufe 2b-II W2
+      ...(doppeltMarke ? { moeglicherweise_doppelt: kodiereFirestoreWert({ sammelbeleg_id: doppeltMarke.sammelbeleg_id }) } : {}), // P5a Teil 2
       betrag_netto: { doubleValue: belegData.betrag_netto != null ? belegData.betrag_netto : nettoAusBrutto(belegData.betrag, belegData.mwst_satz) }
     }
   };

@@ -82,6 +82,12 @@ export async function aktionNachtrag(c, w) {
 // Gegenbeleg (beleg_pbs_) als wirkungslos (steuerkern/wirkung.js berichtStornoNeutralisieren): das Paar hat in Kennzahlen, EÜR und "nicht berücksichtigt" keine Wirkung, in jedem Steuerfall.
 // Ob das für DIESES Paar wirklich gilt, entscheidet die Gegenprobe (gegenprobeRueckzug) zur Laufzeit: Sie rechnet Originale und Gegenbelege durch Steuerkern.alleWirkungen; bleibt irgendeine
 // Wirkung übrig, wird nichts geschrieben (409 NICHT_ZURUECKZIEHBAR, grund kern_kann_nicht_spiegeln). Es gibt keine Liste "spiegelbarer" Steuerfälle mehr, die man falsch annehmen könnte.
+// Tag, den der Kern für die Paarbildung des Originals nimmt (berichtStornoPaare: Leistungstag, sonst Rechnungsdatum, sonst Wirkdatum). Der Gegenbeleg trägt ihn als Wirkdatum; für alle bisherigen
+// Berichtbelege (Leistungstag = Tag des Imports) ist das derselbe Tag wie bisher, nur ein geklärter Sammelbeleg mit anderem Leistungstag (P5a Teil 2) unterscheidet sich. Sonst der Tag des Imports.
+function paarTag(os, tag) {
+  const g = (t) => (typeof t === 'string' && Steuerkern.istDatum(t) ? t : null);
+  return g(istObjekt(os.leistung) ? os.leistung.bis : null) || g(os.rechnungsdatum) || g(os.wirkdatum) || tag;
+}
 function stornoSteuer(os, { originalId, tag, heute }) {
   const positionen = os.positionen.map((p, i) => ({
     bez: typeof p.bez === 'string' && p.bez ? p.bez : `Position ${i + 1}`, netto_cent: 0 - p.netto_cent, satz_bp: p.satz_bp === undefined ? null : p.satz_bp, ust_cent: 0 - p.ust_cent,
@@ -92,7 +98,7 @@ function stornoSteuer(os, { originalId, tag, heute }) {
     richtung: os.richtung, beleg_art: 'storno', steuerfall: os.steuerfall, steuerfall_herkunft: 'abgeleitet', positionen, summe: { netto_cent: netto, ust_cent: ust, brutto_cent: netto + ust }, waehrung: 'EUR',
     rechnungsdatum: null, leistung: null, leistung_flags: [], rechnung_erhalt_am: null, zahlungen: [], gegenpartei: null, bezug: { storniert_beleg_id: originalId }, kennzeichen: [],
     ausschluss: istObjekt(os.ausschluss) ? { ...os.ausschluss } : null, sperrgrund: null, unbekannt_grund: null, kleinbetrag: false, version: 1,
-    herkunft: { weg: 'plattformbericht', erfasst_am: heute, erfasst_von: 'nutzer', kern_version: Steuerkern.KERN_VERSION }, wirkdatum: tag, korrektur_grund: 'rueckabwicklung',
+    herkunft: { weg: 'plattformbericht', erfasst_am: heute, erfasst_von: 'nutzer', kern_version: Steuerkern.KERN_VERSION }, wirkdatum: paarTag(os, tag), korrektur_grund: 'rueckabwicklung',
   };
   if (os.steuerfall === 'UNBEKANNT') { s.unbekannt_grund = os.unbekannt_grund ?? null; if (os.unbekannt_detail !== undefined) s.unbekannt_detail = os.unbekannt_detail; if (Array.isArray(os.entwurf_blocker)) s.entwurf_blocker = os.entwurf_blocker; }
   if (typeof os.kategorie === 'string' && os.kategorie) s.kategorie = os.kategorie;

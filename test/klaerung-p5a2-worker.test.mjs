@@ -8,7 +8,8 @@ import { regelBelegKlaeren, regelBelegKlaerungZuruecknehmen, KU_WARNUNG_BERICHT 
 import { stornoBelegId } from '../regel/plattformbericht-plan.js';
 import { kernOptionenFuer } from '../regel/gemeinsam.js';
 import { zeile, anfrage, welt, deps, ENV, UID, TAG, P, CONFIG_AN, PROFIL_REGEL, PROFIL_KU, importIdOrakel, anfrageId } from './integr-s3-b9-helfer.mjs';
-import { zuruecksetzen, config, post, belege, S, stripeSigniert, featureSetzen, docs, USER, env, PROFIL, SS, kodiereFelder as kodiere1 } from './klaerung-p1-helfer.mjs';
+import { zuruecksetzen } from './integr-s1-helfer.mjs';
+import { config, post, belege, S, stripeSigniert, featureSetzen, docs, USER, env, PROFIL, SS, kodiereFelder as kodiere1 } from './klaerung-p1-helfer.mjs';
 
 const CONFIG = { ...CONFIG_AN, features: { ...CONFIG_AN.features, klaerungsdialog: 'an' } };
 const IMP = importIdOrakel({});
@@ -85,7 +86,7 @@ function aufbauWebhook() {
 }
 const stripeEvent = (pi) => { const body = JSON.stringify({ id: `evt_${pi}`, type: 'payment_intent.succeeded', livemode: true, data: { object: { id: pi, amount_received: 11900, currency: 'eur', created: Math.floor(Date.parse('2026-10-14T09:00:00Z') / 1000), description: 'Coaching' } } }); return post('stripe', body, stripeSigniert(body, SS)); };
 const sammel = (x = {}) => ({ typ: 'rechnung_ausgehend', quelle: 'plattformbericht_stripe', bericht_art: 'einnahme', bezahlt_am: '2026-10-14', betrag: 119, schema_version: 2, gesperrt: true, gesperrt_durch: ['plattformbericht'], bericht_zahlungsrefs: ['stripe:pi_p1'],
-  steuer: { steuerfall: 'A_INLAND_19', migration: { klaerung: { art: 'klaerungsdialog' } } }, ...x });
+  steuer: { steuerfall: 'A_INLAND_19', migration: { klaerung: { art: 'klaerungsdialog', bericht_sammelbeleg: true } } }, ...x });
 const SID = 'beleg_pb_' + 'd4'.repeat(16);
 
 test('Webhook später: ein Webhook-Beleg zu einer Zahlung eines geklärten Sammelbelegs wird als „möglicherweise doppelt“ offen gelassen (ust_unklar, Marke, Text) und zählt nicht; ohne Treffer oder ohne Schalter normal', async () => {

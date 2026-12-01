@@ -69,3 +69,21 @@ test('DATEV: geklärter Sammelbeleg, danach Rückzug des Tages: der Stapel gleic
   assert.equal(nach.warn.includes('PBS-'), false, nach.warn);
   assert.equal(nach.warn.includes('Storno'), false, nach.warn);
 });
+
+test('DATEV: geklärter Gebührenbeleg (Steuerart deutsche Umsatzsteuer) erscheint mit 0,50 im Stapel, nach dem Rückzug wieder nicht (Teil 2)', async () => {
+  const { fs, id } = await mitBericht();
+  const gebId = [...fs.docs.keys()].find((p) => p.includes('/dokumente/beleg_pb_') && fs.lies(p).bericht_art === 'gebuehr').split('/').pop();
+  const vor = await export_(fs);
+  const k = await regelBelegKlaeren({ userId: UID, aktion: 'beleg_klaeren', anfrage_id: anfrageId('DG'), beleg_id: gebId, angaben: { gebuehr_steuerart: 'DE_UST_AUSGEWIESEN' }, bestaetigt: true }, ENV, {}, deps(fs));
+  assert.equal(k.status, 200, JSON.stringify(await k.json()));
+  const nach = await export_(fs);
+  assert.equal(nach.status, 200);
+  assert.ok(nach.zeilen.some((l) => l.startsWith('0,50;')), nach.zeilen.join('\n') + nach.warn);
+  assert.ok(vor.zeilen.some((l) => l.startsWith('0,50;')), 'vorher steht die Gebühr schon (ohne Vorsteuer-Schlüssel)');
+  assert.notDeepEqual(nach.zeilen.filter((l) => l.startsWith('0,50;')), vor.zeilen.filter((l) => l.startsWith('0,50;')), 'die Buchungszeile ändert sich mit der Steuerart (Vorsteuer)');
+  assert.equal((await klaere(fs, id, ANG)).status, 200);
+  const z = await post(fs)({ aktion: 'zurueckziehen', anfrage_id: anfrageId('DY'), userId: UID, token: 'TESTTOKEN', plattform: 'stripe', konto_ref: 'standard', import_id: IMP, tag: TAG });
+  assert.equal(z.status, 200, JSON.stringify(z.j));
+  const ende = await export_(fs);
+  assert.ok(!ende.zeilen.some((l) => l.startsWith('0,50;') || l.startsWith('23,80;')), ende.zeilen.join('\n'));
+});
