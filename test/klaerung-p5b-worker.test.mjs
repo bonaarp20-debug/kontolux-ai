@@ -436,3 +436,15 @@ test('zeilen_ausnehmen: vermerkt Ausnahmen im Protokoll (Tag, Zeilennummer, Code
     const x = await a(schlecht); assert.equal(x.status, 400, JSON.stringify(schlecht)); assert.equal(x.j.fehler[0].code, 'FORM');
   }
 });
+
+test('Notaus bericht_import_paypal gilt auch für zeile_vorschau und zeile_entscheiden (PayPal): 403 PAYPAL_NUR_LESEN, nichts geschrieben', async () => {
+  const pp = zeile({ ref: 'PAYPAL_TEST_0601', brutto: -500, gebuehr: 0, art: 'sonstiges', art_roh: 'xyz', pruefen: 'ART_UNBEKANNT' }, 'paypal');
+  const { fs } = await importMit([pp], { plattform: 'paypal', steuerart: 'STEUERFREI_LAUT_ANBIETER' });
+  const aus = { ...CONFIG, features: { ...CONFIG.features, bericht_import_paypal: 'aus' } };
+  fs.setze('config/features', aus); const vor = abbild(fs);
+  for (const a of ['zeile_vorschau', 'zeile_entscheiden']) {
+    const r = await post(fs, basis(a, { plattform: 'paypal', import_id: IMP_PP, z: pp.z, entscheidung: { art: 'nicht_buchen', grund: 'fremde_zeile', bestaetigt: true } }));
+    assert.equal(r.status, 403, a); assert.equal(r.j.fehler[0].code, 'PAYPAL_NUR_LESEN', a);
+  }
+  assert.equal(abbild(fs), vor);
+});

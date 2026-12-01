@@ -68,7 +68,7 @@ export async function regelPlattformbericht(body, env, cors = {}, deps = {}) {
     const aktionRoh = body.aktion;
     if (!widerruf) {
       if (!featureAktiv(config, FEATURE_IMPORT)) return featureAusAntwort(cors);
-      if ((aktionRoh === 'vorschau' || aktionRoh === 'buchen') && body.plattform === 'paypal' && !featureAktiv(config, FEATURE_IMPORT_PAYPAL)) return fehlerMit(403, 'PAYPAL_NUR_LESEN', cors);
+      if ((aktionRoh === 'vorschau' || aktionRoh === 'buchen' || aktionRoh === 'zeile_vorschau' || aktionRoh === 'zeile_entscheiden') && body.plattform === 'paypal' && !featureAktiv(config, FEATURE_IMPORT_PAYPAL)) return fehlerMit(403, 'PAYPAL_NUR_LESEN', cors);
       const profilDok = gelesen.get(PF.profil(uid));
       if (!profilBereit(profilDok && istObjekt(profilDok.daten) ? profilDok.daten : null)) return fehlerMit(403, 'PROFIL_FEHLT', cors);
       const mindest = deps.agbMindestfassungBericht !== undefined ? deps.agbMindestfassungBericht : AGB_MINDESTFASSUNG_BERICHT;
