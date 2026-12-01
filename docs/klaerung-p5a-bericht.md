@@ -13,6 +13,16 @@ Gebaut wurden die früheren offenen Zweifel 1, 2, 7 und 8. Vertrag: Abschnitt 17
 - **Warntext § 14c (8):** eigener Wortlaut für Berichtszahlungen („bei einer dieser Zahlungen … bei der Plattform abstellen“), im Worker (`KU_WARNUNG_BERICHT`), im Vertrag und in der App wortgleich (Test). Der Text der Webhook-Belege bleibt.
 - **Zweifel 3 und 4** (Satz je Zahlung, eine Bestätigung für mehrere Tage) bewusst nicht gebaut, siehe unten.
 
+## Teil 4 (01.12.2026, Fixrunde nach der Opus-Zweitlesung)
+
+Vertrag: Abschnitt 17c. Gebaut:
+- **Muss A:** Die Doppelt-Prüfung beim Webhook läuft nur noch für die klärbaren Quellen (shopify, mollie, stripe, paypal; `KLAER_QUELLEN`). Digistore24, CopeCart, Ablefy und SumUp werden nie markiert und bei Abfragefehlern nicht offen gelassen (sonst wäre nur Löschen geblieben, also Umsatz und Umsatzsteuer zu niedrig). Test je ausgeschlossener Quelle und für die vier Plattformen (Mutant M60). Das entschärft auch den SumUp-Abruf (keine Unteranfragen je Einnahme).
+- **Soll A:** Netz-Marken tragen einen eigenen Hinweis („Eine Zahlung mit gleichem Betrag am selben Tag …“), wortgleich in Worker, Vertrag und App (Test).
+- **Soll B:** Die Marke „Prüfung nicht möglich“ wird beim Klären erneut geprüft: Treffer über die Kennung `einzelbeleg_doppelt`, nur Tag und Betrag mit Bestätigung, Abfragefehler `doppelt_pruefung_nicht_moeglich`, sonst klärbar (Test, M62/M63).
+- **Soll C:** Vertrag 17a berichtigt (kein „fail-open“ mehr, Verweis auf 17b/17c).
+- **Nits:** Konfigurationsfehler beim Lesen des Schalters wird geloggt (`klaerungsdialog_konfig_fehler`, ohne UID); Kommentar in `worker.js` berichtigt; `DOPPELT_FEHLER_HINWEIS` verschwindet mit der Klärung (M65); Netz beim Webhook nur für EUR (M64); „nicht sicher abgleichen“ umformuliert; Einleitung nennt Kennung derselben Plattform und plattformübergreifend Tag und Betrag.
+- **Tests:** `klaerung-p5a4-worker` 8 Tests (EINZEL_MAX, Cache mit zwei Konten, Bestellnummer: Berichtszeilen mit „#“ lehnt der Import ab, die Bereinigung ist nur Absicherung); Mutationen 53 (Gegenprobe plus 52, alle rot); App 31 Tests, 32 Mutanten alle rot. Rot zuerst (eigene Commits). Voller Lauf (`deploy-check`): 2393 von 2393 grün, DATEV-Lauf `zeitraum` 174, `test-skripte` 18 ok, Paritätswächter OK; App relevante Skripte (17) alle Exit 0. Nicht gelaufen: voller Lauf aller App-Skripte, P3-Mutationsskript.
+
 ## Teil 3 (01.12.2026, Fixrunde nach der Opus-Lesung und Jonas drei Restrisiken)
 
 Vertrag: Abschnitt 17b. Gebaut:
