@@ -178,13 +178,13 @@ test('Summe: ein Cent zu wenig oder zu viel, fehlende Position, 0 %, doppelter S
   assert.equal(abbild(fs), vorher);
 });
 
-test('Datum: Rechnungs- und Leistungsdatum müssen der Zahltag des Berichts sein (Sammelbeleg über Zahlungen eines Tages); Zukunft ungültig; sonst abgelehnt', async () => {
+test('Datum: Rechnungsdatum frei bis heute; ein Leistungstag in einem anderen Voranmeldungszeitraum verlangt die Bestätigung; Zukunft ungültig (Teil 2 löst den festen Zahltag, Details in klaerung-p5a2-worker)', async () => {
   const { fs, id } = await gebucht();
   const vorher = abbild(fs);
-  const r1 = await klaere(fs, id, ANG({ rechnungsdatum: '2026-10-15' }));
-  assert.equal(r1.status, 409); assert.equal(r1.j.grund, 'datum_nicht_zahltag');
+  const r1 = await klaere(fs, id, ANG({ rechnungsdatum: '2026-10-15' }), { modus: 'vorschau', bestaetigt: undefined });
+  assert.equal(r1.status, 200, JSON.stringify(r1.j));
   const r2 = await klaere(fs, id, ANG({ leistungsdatum: '2026-09-30' }));
-  assert.equal(r2.status, 409); assert.equal(r2.j.grund, 'leistungstag_nicht_zahltag');
+  assert.equal(r2.status, 409); assert.equal(r2.j.grund, 'datum_abweichung_bestaetigung_fehlt');
   const r3 = await klaere(fs, id, ANG({ rechnungsdatum: '2026-12-31' }));
   assert.equal(r3.status, 409); assert.equal(r3.j.grund, 'datum_ungueltig');
   assert.equal(abbild(fs), vorher);

@@ -126,7 +126,7 @@ globalThis.fetch = async (input, init = {}) => {
     const eltern = decodeURIComponent(url.slice(FS.length + 1, -':runQuery'.length));
     const sq = JSON.parse(init.body || '{}').structuredQuery || {};
     const f = sq.where?.fieldFilter;
-    if (sq.from?.[0]?.collectionId !== 'dokumente' || !f || f.op !== 'EQUAL') return json(200, [{ readTime: new Date().toISOString() }]);
+    if (sq.from?.[0]?.collectionId !== 'dokumente' || !f || (f.op !== 'EQUAL' && f.op !== 'ARRAY_CONTAINS')) return json(200, [{ readTime: new Date().toISOString() }]);
     const feld = f.field.fieldPath.split('.');
     const wert = f.value.stringValue;
     // Korrektur AR (M3): orderBy __name__ aufsteigend und startAt (Cursor) wie Firestore
@@ -135,6 +135,7 @@ globalThis.fetch = async (input, init = {}) => {
     const treffer = [...docs.entries()].filter(([pfad]) => pfad.startsWith(eltern + '/dokumente/')).sort(([a], [b]) => (nachNamen ? (a < b ? -1 : a > b ? 1 : 0) : 0)).filter(([pfad]) => !nach || `projects/kontolux-ai/databases/(default)/documents/${pfad}` > nach).filter(([, fl]) => {
       let x = fl;
       for (let i = 0; i < feld.length; i++) { x = i === 0 ? x[feld[i]] : x?.mapValue?.fields?.[feld[i]]; if (!x) return false; }
+      if (f.op === 'ARRAY_CONTAINS') return (x.arrayValue?.values || []).some((v) => v.stringValue === wert); // P5a Teil 2: array-contains auf bericht_zahlungsrefs
       return x.stringValue === wert;
     }).slice(0, sq.limit || 100);
     return json(200, treffer.length ? treffer.map(([pfad, fl]) => ({ document: { name: `projects/kontolux-ai/databases/(default)/documents/${pfad}`, fields: fl, updateTime: ut(pfad) } })) : [{ readTime: new Date().toISOString() }]);
