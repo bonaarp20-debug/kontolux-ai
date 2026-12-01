@@ -72,3 +72,14 @@ test('S4: ein Tag mit mehreren Teilen gilt erst als gebucht, wenn alle Teile geb
   const b = await post(fs, mk(t2, 2)); assert.equal(b.status, 200, JSON.stringify(b.j));
   const p2 = fs.lies(P.protokoll(IMP)); assert.deepEqual(p2.tage_gebucht, [TAG]); assert.equal(p2.status, 'gebucht'); assert.equal(b.j.protokoll.tage_gebucht, 1);
 });
+test('Nachtrag nach einem Rückzug: dieselbe Beleg-ID wie bei einer Buchung mit Antwort in derselben Generation (nachtrag und buchen müssen dieselbe Generation sehen)', async () => {
+  const rb = zeile({ ref: 'txn_TEST_0004', brutto: -11900, gebuehr: -1500, art: 'rueckbuchung', art_roh: 'dispute', objekt_ref: 'dp_TEST_0001', bezug_ref: 'pi_TEST_0001', zeit: '2026-10-14T16:00:00Z' });
+  const zl = [verkauf(), rb]; const erw = (await post(welt0(), anfrage('vorschau', zl, {}))).j.gebuehr_erwartet.summe_cent;
+  const mit = (antwort) => () => anfrage('buchen', zl, { bestaetigungen: { ...bestaetigung('UNKLAR', erw), einnahme_fehlt: true, ...(antwort === undefined ? {} : { rueckbuchungen: [{ z: rb.z, bestritten: antwort }] }) } });
+  const zyklus = async (antwort) => { const fs = welt0(); await post(fs, mit(null)()); const z = await post(fs, zieh()); if (z.status !== 200) return { fs, uebersprungen: true }; const r = await post(fs, mit(antwort)()); return { fs, r }; };
+  const a = await zyklus(null); if (a.uebersprungen) return; // Rückbuchung ist ohne Original nicht zurückziehbar: Sperre gilt unverändert
+  const n = await post(a.fs, basis('nachtrag', { import_id: IMP, tag: TAG, z: rb.z, bestritten: false })); assert.equal(n.status, 200, JSON.stringify(n.j));
+  const b = await zyklus(false); assert.equal(b.r.status, 200, JSON.stringify(b.r.j));
+  const idsA = belegIds(a.fs).filter((i) => !belegIds(welt0()).includes(i)); const kn = (fs) => fs.pfade(`users/${UID}/dokumente/beleg_pb_`).filter((p) => fs.lies(p).bericht_art === 'korrektur').map((p) => p.split('/').pop());
+  assert.deepEqual(kn(a.fs).sort(), kn(b.fs).sort(), 'gleiche Korrekturbeleg-ID in derselben Generation'); void idsA;
+});

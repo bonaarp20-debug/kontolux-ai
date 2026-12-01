@@ -216,17 +216,8 @@ export function duplikatEntscheid(einstufung, modus) {
 export async function doppelteErstattungMitRef(fs, uid, { ref, quelle, art, betragCent, tag }, selbstId) {
   if (typeof ref !== 'string' || !ref) return null; // Einstufung (null = kein Verdacht)
   const l = await fs.runQuery(`users/${uid}`, abfrage('plattform_ref', ref, 20));
-  const kandidaten = l.filter((t) => String(t.pfad).startsWith(`users/${uid}/dokumente/`) && String(t.pfad).split('/').pop() !== selbstId && istObjekt(t.daten) && t.daten.typ === 'rechnung_eingehend' && nichtGeloescht(t.daten)
-    && (typeof t.daten.ursprung_id === 'string' || (istObjekt(t.daten.steuer) && t.daten.steuer.beleg_art === 'gutschrift_erteilt')));
-  // B15 M1: ein zurückgezogener Berichtsbeleg (beleg_pb_ mit Storno-Gegenbeleg) ist kein Duplikat mehr; sonst ließe sich ein zurückgezogener Tag nicht neu buchen
-  const bb = kandidaten.filter((t) => /^beleg_pb_[0-9a-f]{32}$/.test(String(t.pfad).split('/').pop()));
-  const weg = new Set();
-  if (bb.length && typeof fs.batchGet === 'function') {
-    const sids = await Promise.all(bb.map(async (t) => 'beleg_pbs_' + (await sha256Hex([uid, String(t.pfad).split('/').pop(), 'storno'].join('|'))).slice(0, 32)));
-    const docs = await fs.batchGet(sids.map((i) => `users/${uid}/dokumente/${i}`));
-    bb.forEach((t, n) => { if (docs.get(`users/${uid}/dokumente/${sids[n]}`)) weg.add(t); });
-  }
-  const andere = kandidaten.filter((t) => !weg.has(t)).map((t) => t.daten);
+  const andere = l.filter((t) => String(t.pfad).startsWith(`users/${uid}/dokumente/`) && String(t.pfad).split('/').pop() !== selbstId && istObjekt(t.daten) && t.daten.typ === 'rechnung_eingehend' && nichtGeloescht(t.daten)
+    && (typeof t.daten.ursprung_id === 'string' || (istObjekt(t.daten.steuer) && t.daten.steuer.beleg_art === 'gutschrift_erteilt'))).map((t) => t.daten);
   return einstufungDuplikat(ref, quelle, andere, { art, betragCent, tag });
 }
 
