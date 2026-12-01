@@ -18,7 +18,7 @@ import { auditKette, kopfPfad } from './audit.js';
 import { profilBereit, v2Entscheiden, wirkPerioden } from './schreibweg-v2.js';
 import { effektiverKernModus } from './kern-modus.js';
 import { legacyHash, steuerGueltig } from './drift.js';
-import { originalFinden, korrekturBauen } from './erstattung-korrektur.js';
+import { originalFinden, korrekturBauen, stornierteBerichtIds } from './erstattung-korrektur.js';
 import { planBilden, deckungBenoetigt, importId as importIdBilden, UNTERANFRAGEN_MAX } from './plattformbericht-plan.js';
 import { anfrageFormPruefen } from './plattformbericht-form.js';
 import { PROFILE_V6, UNGEPRUEFT_FASSUNGEN } from './plattformbericht-profile-v6-daten.js';
@@ -161,6 +161,11 @@ async function abfrageIn(fs, uid, feld, werte) {
   return out;
 }
 const idVon = (d) => String(d.pfad).split('/').pop();
+// B15 M1: Ein zurückgezogener Berichtsbeleg (beleg_pb_ mit Storno-Gegenbeleg beleg_pbs_) deckt nichts mehr; sonst bliebe nach dem Zurückziehen jede Erstattung "schon gedeckt" und der Tag nicht neu buchbar.
+async function ohneZurueckgezogene(fs, uid, liste) {
+  const weg = await stornierteBerichtIds(fs, uid, liste.map(idVon));
+  return weg.size ? liste.filter((d) => !weg.has(idVon(d))) : liste;
+}
 
 // Altbestand ohne plattform_ref: Belege des Tages (Gleichheit bezahlt_am, höchstens 10 Seiten). Ergebnis { liste, vollstaendig }
 async function altbestandDesTages(fs, uid, tag) {
@@ -216,9 +221,9 @@ async function deckungErmitteln(c, bedarf, zeilenMap, ix) {
     const ohneObjekt = erst.filter((z) => !z.objekt_ref);
     for (const z of ohneObjekt) deckung[z.z] = { ergebnis: 'moeglicherweise_gedeckt', quelle: null };
     const mitObjekt = erst.filter((z) => z.objekt_ref);
-    const e1 = mitObjekt.length ? await abfrageIn(fs, uid, 'plattform_ref', [...new Set(mitObjekt.map((z) => `${plattform}:${z.objekt_ref}`))]) : [];
+    const e1 = mitObjekt.length ? await ohneZurueckgezogene(fs, uid, await abfrageIn(fs, uid, 'plattform_ref', [...new Set(mitObjekt.map((z) => `${plattform}:${z.objekt_ref}`))])) : [];
     const origIds = new Set(); for (const z of mitObjekt) if (z.bezug_ref) for (const d of nachRef(`${plattform}:${z.bezug_ref}`, (x) => x.typ === 'rechnung_ausgehend')) origIds.add(idVon(d));
-    const e1b = origIds.size ? await abfrageIn(fs, uid, 'ursprung_id', [...origIds]) : [];
+    const e1b = origIds.size ? await ohneZurueckgezogene(fs, uid, await abfrageIn(fs, uid, 'ursprung_id', [...origIds])) : [];
     const tagVon = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d.bezahlt_am)) ? d.bezahlt_am : d.datum);
     for (const z of mitObjekt) {
       const w = e1.filter((d) => d.daten.plattform_ref === `${plattform}:${z.objekt_ref}` && d.daten.typ === 'rechnung_eingehend' && d.daten.erstattung === true);
@@ -277,7 +282,7 @@ function zeilenPlanEingabe(c, k, importIdWert) {
     zeilen: a.zeilen, summen_app: a.summen_app, ...(a.saldo_vor_cent ? { saldo_vor_cent: a.saldo_vor_cent } : {}), auszahlungen: a.auszahlungen || [], zusatz_version: a.zusatz_version,
     bestaetigungen: vorschauModus ? {} : (a.bestaetigungen || {}), tage_ausnehmen: vorschauModus ? [] : (a.tage_ausnehmen || []),
     kontext: {
-      steuerstatus: k.steuerstatus, regeln: c.zeilenEnt ? { ...(istObjekt(k.status.regeln) ? k.status.regeln : {}), ...c.zeilenEnt.regeln } : (istObjekt(k.status.regeln) ? k.status.regeln : {}), deckung: {}, gebuehr_altbestand: [], index: { zeilen: k.ix.zeilen, pakete_anzahl: k.ix.pakete_anzahl },
+      steuerstatus: k.steuerstatus, regeln: c.zeilenEnt ? { ...(istObjekt(k.status.regeln) ? k.status.regeln : {}), ...c.zeilenEnt.regeln } : (istObjekt(k.status.regeln) ? k.status.regeln : {}), deckung: {}, gebuehr_altbestand: [], index: { zeilen: k.ix.zeilen, pakete_anzahl: k.ix.pakete_anzahl, generation: k.ix.zurueckgezogen_pakete.length },
       festschreibung: k.fest, korrektur: {}, einstellungen: k.einstellungen,
       paket_zaehler_start: 1 + k.ix.pakete.filter((p) => p.quelle_ref === importIdWert).length,
       ...(c.deps.grenzen ? { grenzen: c.deps.grenzen } : {}),
@@ -470,12 +475,19 @@ async function buchen(c) {
   // Nichts zu schreiben
   if (!plan.schreibt && !plan.ausgenommen) {
     const gebucht = alt && alt.status === 'gebucht';
-    return { antwort: antwort({
+    // B15 Reste M-A: ein Teil, der nichts Neues enthält (alles schon durch einen anderen Import gebucht) und auf nichts wartet, gilt als erledigt; sonst bliebe ein Tag mit mehreren Teilen für immer unfertig. Nur das Protokoll wird fortgeschrieben.
+    const teilNr = Number.isInteger(a.teil) ? a.teil : 1;
+    const vermerken = Boolean(alt && k.protokollDok) && tagGebucht && (Number.isInteger(a.teile) ? a.teile : 1) > 1 && !((istObjekt(alt.teile_gebucht) && Array.isArray(alt.teile_gebucht[a.tag]) ? alt.teile_gebucht[a.tag] : []).includes(teilNr)) && !(alt.tage_gebucht || []).includes(a.tag) && !(alt.tage_zurueckgezogen || []).includes(a.tag); // ein zurückgezogener Tag ohne neue Pakete gilt nicht als gebucht
+    let vermerkt = null;
+    if (vermerken) vermerkt = protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu: [], neuBelege: [], neuPakete: [], tagGebucht, ausgenommen: false, zeit, nachgefiltert: 0, original: a.original, ungeprueftHinweisVersion: c.ungeprueftHinweisVersion });
+    const nz = {
       ok: true, ...profilAntwort(c), ergebnis: 'nichts_zu_buchen', ...(gebucht ? { grund: 'IMPORT_SCHON_GEBUCHT' } : {}), import_id: importIdWert, tag: a.tag, teil: a.teil, teile: a.teile, pakete: [], belege: [],
       zeilen: { neu: 0, schon_gebucht: plan.zeilen.schon_gebucht, offen: plan.zeilen.offen, pruefen: plan.zeilen.pruefen }, gebuehren_offen: gebuehrenOffenAnreichern(plan, k),
       offene_rueckbuchungen: plan.offene_rueckbuchungen, hinweise: plan.hinweise, auszahlungen: [],
-      protokoll: { status: alt ? alt.status : 'teilweise', tage_gebucht: alt && Array.isArray(alt.tage_gebucht) ? alt.tage_gebucht.length : 0, tage_erwartet: a.tage_erwartet.length },
-    }, 200, cors) };
+      protokoll: { status: vermerkt ? vermerkt.status : (alt ? alt.status : 'teilweise'), tage_gebucht: vermerkt ? vermerkt.tage_gebucht.length : (alt && Array.isArray(alt.tage_gebucht) ? alt.tage_gebucht.length : 0), tage_erwartet: a.tage_erwartet.length },
+    };
+    if (!vermerkt) return { antwort: antwort(nz, 200, cors) };
+    return { writes: [schreibe.setzen(PF.protokoll(uid, importIdWert), vermerkt, { updateTime: k.protokollDok.updateTime })], warteMs: 0, erfolg: () => antwort(nz, 200, cors) };
   }
   // Pakete signieren, Belege bauen
   const writes = [];

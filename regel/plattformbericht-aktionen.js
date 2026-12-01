@@ -50,7 +50,7 @@ export async function aktionNachtrag(c, w) {
   if (!z || z.art !== 'rueckbuchung') return fehl(c, 400, 'FORM', { feld: 'z' });
   if (k.fest.festgeschrieben) return festAntwort(c, k);
   const name = PLATTFORM_NAMEN[a.plattform];
-  const id = await belegIdBilden({ uid, plattform: a.plattform, konto_ref: a.konto_ref, tag: a.tag, bericht_art: 'korrektur', steuerschluessel: 'korrektur/-/-/-', land: '-', waehrung: 'EUR', zs: [a.z] });
+  const id = await belegIdBilden({ uid, plattform: a.plattform, konto_ref: a.konto_ref, tag: a.tag, bericht_art: 'korrektur', steuerschluessel: 'korrektur/-/-/-', land: '-', waehrung: 'EUR', zs: [a.z], generation: k.ix.zurueckgezogen_pakete.length });
   const cent = Math.abs(z.brutto_cent);
   const b = {
     beleg_id: id, bericht_art: 'korrektur', buchungstext: `${name} Rückbuchung ${datumDe(a.tag)}`, aufbewahrung_bis: `${Number(a.tag.slice(0, 4)) + 10}-12-31`,
@@ -138,11 +138,12 @@ export async function aktionZurueckziehen(c, w) {
   const k = await w.kontextLesen(c, a.import_id);
   const alt = protokollRoh(k);
   if (!alt || alt.plattform !== a.plattform) return fehl(c, 404, 'IMPORT_UNBEKANNT');
-  if ((alt.tage_zurueckgezogen || []).includes(a.tag)) return { antwort: antwort({ ok: true, import_id: a.import_id, tag: a.tag, ergebnis: 'nichts_zu_tun', storno_belege: [], protokoll: { status: alt.status, tage_zurueckgezogen: alt.tage_zurueckgezogen.length } }, 200, c.cors) };
-  if (!(alt.tage_gebucht || []).includes(a.tag) && !(alt.tage_ausgenommen || []).includes(a.tag)) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'nicht_gebucht' });
+  // B15 Reste M-A/M-B: ob ein Tag zurückziehbar ist, hängt an den nicht zurückgezogenen Paketen dieses Imports am Tag, nicht an tage_gebucht oder tage_zurueckgezogen: ein halb gebuchter Tag (Teil 1 von 2) ist zurückziehbar, ein nach einem Rückzug neu gebuchter Tag ebenso.
+  const meine = k.ix.pakete.map((p, i) => ({ ...p, i })).filter((p) => p.quelle_ref === a.import_id && !k.ix.zurueckgezogen_pakete.includes(p.id));
+  if (!meine.length && (alt.tage_zurueckgezogen || []).includes(a.tag)) return { antwort: antwort({ ok: true, import_id: a.import_id, tag: a.tag, ergebnis: 'nichts_zu_tun', storno_belege: [], protokoll: { status: alt.status, tage_zurueckgezogen: alt.tage_zurueckgezogen.length } }, 200, c.cors) };
+  if (!meine.length && !(alt.tage_gebucht || []).includes(a.tag) && !(alt.tage_ausgenommen || []).includes(a.tag)) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'nicht_gebucht' });
   if (k.fest.festgeschrieben) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'festgeschrieben', zeitraum: k.fest.zeitraum, weg: 'entsperren' });
   // Pakete dieses Imports am Tag, ihre Belege und Zeilen
-  const meine = k.ix.pakete.map((p, i) => ({ ...p, i })).filter((p) => p.quelle_ref === a.import_id && !k.ix.zurueckgezogen_pakete.includes(p.id));
   const paketDocs = meine.length ? await fs.batchGet(meine.map((p) => PF.paket(uid, p.id))) : new Map();
   const belegIds = new Set(); const zeilenAlle = [];
   for (const p of meine) {
@@ -156,7 +157,11 @@ export async function aktionZurueckziehen(c, w) {
   const weitere = (Array.isArray(alt.beleg_ids) ? alt.beleg_ids : []).filter((id) => typeof id === 'string' && !belegIds.has(id));
   if (weitere.length) {
     const wd = await fs.batchGet(weitere.map((id) => PF.beleg(uid, id)));
+    // B15 M1: Belege einer früheren Generation (schon zurückgezogen, Storno vorhanden) gehören nicht mehr zum Tag
+    const schonStorno = new Set(); const sids = await Promise.all(weitere.map((id) => stornoBelegId({ uid, beleg_id: id }))); const sd = await fs.batchGet(sids.map((i) => PF.beleg(uid, i)));
+    weitere.forEach((id, n) => { const g = sd.get(PF.beleg(uid, sids[n])); if (g && !(istObjekt(g.daten) && g.daten.deleted === true)) schonStorno.add(id); }); // ein als gelöscht markierter Gegenbeleg zählt nicht
     for (const id of weitere) {
+      if (schonStorno.has(id)) continue;
       const d = wd.get(PF.beleg(uid, id));
       if (!d || !istObjekt(d.daten)) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'beleg_fehlt' });
       if (d.daten.bezahlt_am === a.tag && istObjekt(d.daten.bericht) && d.daten.bericht.import_id === a.import_id && d.daten.bericht_art !== 'storno') belegIds.add(id);
@@ -243,7 +248,8 @@ export async function aktionZurueckziehen(c, w) {
       writes.push(schreibe.setzen(pfad, { ...d.daten, summe_netto_bericht_cent: summe, differenz_cent: diff, status: auszahlungsStatus({ waehrung: d.daten.waehrung, differenz: diff, hatBank: Boolean(d.daten.bank), alt: d.daten.status }), aktualisiert_am: zeitstempel(zeit) }, { updateTime: d.updateTime }));
     });
   }
-  const p = { ...alt, tage_zurueckgezogen: mengeMit(alt.tage_zurueckgezogen, [a.tag]).sort(), offene_rueckbuchungen: (Array.isArray(alt.offene_rueckbuchungen) ? alt.offene_rueckbuchungen : []).filter((z) => !entf.has(String(z).slice(0, 16))), aktualisiert_am: zeitstempel(zeit) };
+  const teileOhneTag = { ...(istObjekt(alt.teile_gebucht) ? alt.teile_gebucht : {}) }; delete teileOhneTag[a.tag]; // B15 S4: der Tag zählt nach einem Rückzug neu
+  const p = { ...alt, teile_gebucht: teileOhneTag, tage_gebucht: (Array.isArray(alt.tage_gebucht) ? alt.tage_gebucht : []).filter((t) => t !== a.tag), tage_zurueckgezogen: mengeMit(alt.tage_zurueckgezogen, [a.tag]).sort(), offene_rueckbuchungen: (Array.isArray(alt.offene_rueckbuchungen) ? alt.offene_rueckbuchungen : []).filter((z) => !entf.has(String(z).slice(0, 16))), aktualisiert_am: zeitstempel(zeit) };
   p.status = protokollStatus(p);
   writes.push(schreibe.setzen(PF.protokoll(uid, a.import_id), p, { updateTime: k.protokollDok.updateTime }));
   writes.push(zaehler(c, stornos.length, 0));
