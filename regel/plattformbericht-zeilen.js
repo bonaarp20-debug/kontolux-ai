@@ -132,6 +132,7 @@ async function entscheidungAufbauen(c, p) {
       const id = await regelId({ plattform: c.body.plattform, profil_id: profilId, profil_version: x.profil_version, art_roh: x.art_roh, netto_cent: x.netto_cent });
       regeln[id] = { ziel: e.ziel, profil_id: profilId, profil_version: x.profil_version, art_roh: x.art_roh, vorzeichen: vorzeichenRegel(x.netto_cent), angelegt_am: null, geaendert_am: null };
       regelIds.push(id);
+      if (e.deckung_bestaetigt === true) deckung.push(a.z); // der Nutzer sagt: die Zahlung steht noch in keinem Beleg (nur für diese Zeile, wie fehlt_buchen)
       break;
     }
     case 'fehlt_buchen': { replay = [alle[0]]; deckung.push(a.z); break; }

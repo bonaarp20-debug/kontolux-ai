@@ -212,6 +212,21 @@ test('buchen_als: falsches Vorzeichen (Einnahme als Gebühr) bleibt offen: 409 Z
   assert.equal(abbild(fs), vor);
 });
 
+test('buchen_als verkauf bei möglicher Doppelzählung: bleibt offen (BETRAG_WEICHT_AB), mit deckung_bestaetigt wird gebucht; ohne mögliche Doppelzählung ändert das Feld nichts', async () => {
+  const z = einnahmeUnbekannt({ bezug_ref: 'pi_TEST_0001' }); const { fs } = await importMit([z], { webhook: ORIG({ betrag: 100 }) });
+  const e = { art: 'buchen_als', ziel: 'verkauf', bestaetigt: true }; const best = BEST(60, 'UNKLAR', { einnahme_fehlt: true });
+  const vor = abbild(fs);
+  const r0 = await entscheide(fs, z.z, e, { bestaetigungen: { einnahme_fehlt: true } });
+  assert.equal(r0.status, 409, JSON.stringify(r0.j)); assert.equal(r0.j.fehler[0].code, 'ZEILE_BLEIBT_OFFEN'); assert.equal(r0.j.pruefen_code, 'BETRAG_WEICHT_AB'); assert.equal(abbild(fs), vor);
+  const r = await entscheide(fs, z.z, { ...e, deckung_bestaetigt: true }, { bestaetigungen: best });
+  assert.equal(r.status, 200, JSON.stringify(r.j));
+  assert.deepEqual(r.j.belege.map((x) => [x.bericht_art, x.summe_cent]).sort(), [['einnahme', 2000], ['gebuehr', 60]]);
+  assert.equal(fs.lies(P.protokoll(IMP)).entscheidungen[z.z.slice(0, 16)].deckung_bestaetigt, true);
+  const ohne = einnahmeUnbekannt({ ref: 'txn_TEST_0777' }); const w = await importMit([ohne]);
+  const r2 = await entscheide(w.fs, ohne.z, { ...e, deckung_bestaetigt: true }, { bestaetigungen: best }); assert.equal(r2.status, 200, JSON.stringify(r2.j));
+  const f = await entscheide(w.fs, einnahmeUnbekannt().z, { art: 'buchen_als', ziel: 'verkauf', deckung_bestaetigt: 'ja', bestaetigt: true }); assert.equal(f.status, 400);
+});
+
 // ── schon_erfasst und nicht_buchen ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 test('schon_erfasst: Index g, kein Beleg, keine Tagesbewegung, Paket klasse gedeckt mit Beleg, Protokoll; Betrag der Belege muss passen; Beleg nur einer Zeile', async () => {

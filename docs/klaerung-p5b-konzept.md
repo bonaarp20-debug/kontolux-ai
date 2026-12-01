@@ -107,7 +107,7 @@ Gebaut wird der **sichere Kern** (Umfang entspricht dem Auftrag „zuerst `ART_U
 |---|---|
 | Worker: Aktionen `zeile_vorschau`, `zeile_entscheiden`, `zeilen_ausnehmen`, Entscheidungen `schon_erfasst`, `nicht_buchen`, `buchen_als`, `fehlt_buchen`, `objekt_ref_angeben`, `variante_waehlen`, `zusatz_geklaert` | gebaut, getestet |
 | Vertrag v7 beide Repos, Prüfsumme | gebaut |
-| App-Logik (neue Dateien `regel/bericht-import-zeilen-logik.js`, `-texte.js`, `-ui.js`): Zeilen der Prüfen-Gruppen lesen, Entscheidungsauswahl aus `erlaubt`, Pflichtbestätigungen, Anfrage-Bau, Deutung der Antworten, Anleitungen für Ausweg-Fälle, Ausnehmen lokaler Zeilen | gebaut (Logik und Texte mit Tests; die UI-Datei ist die Darstellung und braucht den Einhängepunkt, Abschnitt 9) |
+| App (neue Dateien `regel/bericht-import-zeilen-logik.js`, `-texte.js`, `-ui.js`): Zeilen aus Index und Paketen lesen, Entscheidungsauswahl aus `erlaubt`, Pflichtbestätigungen, Anfrage-Bau, Deutung der Antworten, Anleitungen für Ausweg-Fälle, Dialog „Zeile entscheiden“ und „Zeile ausnehmen“ | gebaut und in jsdom getestet; **nicht eingehängt** (Abschnitt 9) |
 | Einzelrücknahme einer Zeile | **[Ausweg]** 1,5 PT, siehe 3.2 |
 | UI-Einbau in `bericht-import-ui.js`/`index.html` nach dem Merge von B15 | **[Ausweg]** 1 bis 1,5 PT (Abschnitt 9), Browser-Gate inkl. Handy-Breite 0,5 PT |
 | Zusatzbetrag als eigene Position, Fremdwährung mit Kurs, Ausland/§ 4/Kz 69 | P6/P7, Abschnitt 6 |
@@ -125,17 +125,17 @@ Der Gesamtaufwand P5b liegt damit (Worker 3 PT, App 1,5 PT, Einbau/Gate 1,5 bis 
 
 ## 9. Einhängestellen in B15-Dateien (nicht geändert, hier nur beschrieben)
 
-B15 baut in `regel/bericht-import-*.js` und `index.html`. P5b liefert in **neuen** Dateien eine saubere Schnittstelle:
+B15 baut in `regel/bericht-import-*.js` und `index.html`. P5b liefert in **neuen** Dateien (App-Repo) eine Schnittstelle, die B15 nur aufruft:
 
-- `regel/bericht-import-zeilen-logik.js` (rein, kein DOM, kein Netz): `zeilenAusIndex(indexDoc, pakete)`, `zeilenGruppen`, `entscheidungBauen`, `anfrageVorschau`, `anfrageEntscheiden`, `anfrageAusnehmen`, `deuteAntwort`, `lokalAusnehmenAnfrage`.
-- `regel/bericht-import-zeilen-texte.js`: alle Texte (du-Form, Wortregeln).
-- `regel/bericht-import-zeilen-ui.js`: `zeilenDialogZeigen(ctx, { import, tag, z })` (DOM, Zeile 1:1 testbar in jsdom); `ctx` mit `post(aktion, body)`, `leseIndex`, `lesePaket`, `schalter`.
+- `regel/bericht-import-zeilen-logik.js` (rein, kein DOM, kein Netz): `offeneZeilen({ importId, index, pakete })` (Zeilen `p`, `f`, `w` aus Tagesindex und Tagespaketen, beide vom Besitzer lesbar), `gruppen`, `wegText`, `zeileText`, `entscheidungBauen`, `vorschauAnfrage`, `entscheidenAnfrage`, `bestaetigungenBauen`, `lokalAusnehmenAnfrage`, `lokalWege`, `deuteAntwort`, `vorschauAnsicht`, `ergebnisArt`.
+- `regel/bericht-import-zeilen-texte.js`: alle Texte.
+- `regel/bericht-import-zeilen-ui.js`: `zeilenDialogZeigen(ctx, { plattform, konto_ref?, import_id, tag, z, opener?, steuerart? })` und `ausnehmenDialogZeigen(ctx, { plattform, konto_ref?, import_id, tag, zeilen: [{ zeile_nr, code }], opener? })`; `ctx.worker.post(pfad, body)`, `ctx.regel.aktiv('bericht_zeilen_entscheiden')`, optional `ctx.belegWaehlen({ betrag_cent, tag }) -> Promise<string[]|null>`.
 
-Einhängen nach dem Merge von B15 (jeweils ein bis drei Zeilen):
-1. `regel/bericht-import-ui.js`: in der Darstellung der Prüfen-Gruppen (`pruefenGruppen`, Beispiele je Code) je Beispielzeile einen Knopf „Entscheiden“ nach dem Import (nur wenn der Import gebucht ist und der Schalter `bericht_zeilen_entscheiden` an ist), Klick ruft `zeilenDialogZeigen`.
-2. `regel/bericht-import-ui.js`/`bericht-import-buchen-ui.js`: bei `lokalGruppen` je Gruppe der Knopf „Ausnehmen“ (`lokalAusnehmenAnfrage`) und die Anleitung aus den Texten.
-3. `index.html`: Skript-Tag und Schalter-Auslese (`features.bericht_zeilen_entscheiden`) wie bei den übrigen Schaltern; `ctx.post` ist die vorhandene Funktion für `/plattformbericht`.
-4. B15-`buchenFolge`: nach dem letzten Tag, wenn `zeilen.pruefen > 0`, Hinweis „n Zeilen warten auf deine Entscheidung“ mit Sprung in den Dialog.
+Einhängen nach dem Merge von B15 (je ein bis drei Zeilen, **nicht gebaut**, Aufwand 1 bis 1,5 PT mit Browser-Gate):
+1. `regel/bericht-import-ui.js` (Liste „Importe“ und Darstellung der Prüfen-Gruppen): für einen gebuchten Import die Tagesindizes und Pakete lesen (wie `betragAusPaket`/`paketKandidaten` in `bericht-import-buchen.js`), `offeneZeilen` und `gruppen` anzeigen, je Zeile ein Knopf „Entscheiden“, der `zeilenDialogZeigen` ruft (nur bei `features.bericht_zeilen_entscheiden`). `steuerart` ist die schon vorhandene Funktion `steuerartLesen(ctx, plattform)` aus `bericht-import-buchen.js`.
+2. `regel/bericht-import-ui.js`, Abschnitt `lokalGruppen`: je Gruppe der Knopf „Zeile ausnehmen“ (`ausnehmenDialogZeigen`), danach sendet B15 den Tag ohne diese Zeilen (heute blockiert `lokal_pruefen` den Tag; die Ausnahme muss `buchenAnfragen` für diesen Tag freigeben, das ist die einzige Änderung an B15-Logik und gehört in B15).
+3. `index.html`: Skript-Tag, Schalter-Auslese `bericht_zeilen_entscheiden`, `ctx.belegWaehlen` als Auswahl aus dem Belegarchiv (ohne sie zeigt der Dialog ein Textfeld für Belegnummern; das ist ein Notbehelf, die Auswahl ist der Weg für Laien).
+4. `buchenFolge` (B15): nach dem letzten Tag bei `zeilen.pruefen > 0` den Hinweis „n Zeilen warten auf deine Entscheidung“ mit Sprung in die Liste.
 
 ## 10. Texte (Prinzipien)
 

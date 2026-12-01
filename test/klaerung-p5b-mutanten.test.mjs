@@ -64,6 +64,8 @@ const MUTANTEN = [
   ['M27 Ausnahme für einen Tag, der nicht zum Import gehört', Z, [["if (!(Array.isArray(alt.tage_erwartet) ? alt.tage_erwartet : []).includes(a.tag)) return fehl(c, 400, 'FORM', { feld: 'tag' });", '']]],
   ['M28 Grund nicht_betrieblich bei Summenprobe-Zeile erlaubt', ZF, [["if (x.grund === 'nicht_betrieblich' && LOKAL_OHNE_NICHT_BETRIEBLICH.includes(x.code)) return fe('FORM', 'grund');", '']]],
   ['M29 Fehlt-buchen überschreibt auch gedeckte Zeilen', PB, [["if (d && (d.ergebnis === 'moeglicherweise_gedeckt' || d.ergebnis === 'betrag_weicht_ab')) eingabe", "if (d) eingabe"]]],
+  ['M31 deckung_bestaetigt bei buchen_als hat keine Wirkung', Z, [['if (e.deckung_bestaetigt === true) deckung.push(a.z);', '']]],
+  ['M32 Einnahme wird trotz möglicher Doppelzählung ohne Bestätigung gebucht (Deckung für buchen_als immer überschrieben)', Z, [['if (e.deckung_bestaetigt === true) deckung.push(a.z);', 'deckung.push(a.z);']]],
 ];
 for (const [name, datei, ers] of MUTANTEN) {
   test(`Mutante ${name}: mindestens ein Test wird rot`, () => {

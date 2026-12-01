@@ -33,7 +33,7 @@ export const PFLICHT_ZEILEN_AKTIONEN = PFLICHT_ZEILEN;
 const ENTSCHEIDUNG_FELDER = Object.freeze({
   schon_erfasst: ['art', 'beleg_ids', 'betrag_abweichung_bestaetigt', 'bestaetigt'],
   nicht_buchen: ['art', 'grund', 'grund_text', 'einnahme_ausnehmen_bestaetigt', 'bestaetigt'],
-  buchen_als: ['art', 'ziel', 'bestaetigt'],
+  buchen_als: ['art', 'ziel', 'deckung_bestaetigt', 'bestaetigt'],
   fehlt_buchen: ['art', 'bestaetigt'],
   objekt_ref_angeben: ['art', 'objekt_ref', 'bestaetigt'],
   variante_waehlen: ['art', 'variante_sha', 'bestaetigt'],
@@ -76,7 +76,11 @@ export function entscheidungPruefen(e, { streng }) {
       if (e.einnahme_ausnehmen_bestaetigt !== undefined && typeof e.einnahme_ausnehmen_bestaetigt !== 'boolean') return fe('FORM', 'einnahme_ausnehmen_bestaetigt');
       break;
     }
-    case 'buchen_als': if (!ZIELE.includes(e.ziel)) return fe('FORM', 'ziel'); break;
+    case 'buchen_als': {
+      if (!ZIELE.includes(e.ziel)) return fe('FORM', 'ziel');
+      if (e.deckung_bestaetigt !== undefined && typeof e.deckung_bestaetigt !== 'boolean') return fe('FORM', 'deckung_bestaetigt');
+      break;
+    }
     case 'objekt_ref_angeben': if (typeof e.objekt_ref !== 'string' || !REF.test(e.objekt_ref)) return fe('FORM', 'objekt_ref'); break;
     case 'variante_waehlen': if (typeof e.variante_sha !== 'string' || !HEX32.test(e.variante_sha)) return fe('FORM', 'variante_sha'); break;
     case 'zusatz_geklaert': {
@@ -93,7 +97,7 @@ export function entscheidungNormal(e) {
   const o = { art: e.art };
   if (e.art === 'schon_erfasst') o.beleg_ids = [...e.beleg_ids].sort();
   if (e.art === 'nicht_buchen') { o.grund = e.grund; if (typeof e.grund_text === 'string') o.grund_text = e.grund_text.trim(); }
-  if (e.art === 'buchen_als') o.ziel = e.ziel;
+  if (e.art === 'buchen_als') { o.ziel = e.ziel; if (e.deckung_bestaetigt === true) o.deckung_bestaetigt = true; }
   if (e.art === 'objekt_ref_angeben') o.objekt_ref = e.objekt_ref;
   if (e.art === 'variante_waehlen') o.variante_sha = e.variante_sha;
   if (e.art === 'zusatz_geklaert') o.spalten = [...e.spalten].sort();
