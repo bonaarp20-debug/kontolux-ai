@@ -69,6 +69,15 @@ test('Rückfall: ohne Schalter bericht_zeilen_entscheiden sind die drei Aktionen
   assert.equal(r.status, 503); assert.equal(r.j.fehler[0].grund, 'FEATURE_AUS');
 });
 
+test('Rückfall: Schalter an ändert den Import nicht (gleicher Zustand wie mit Schalter aus, Protokoll ohne neue Felder)', async () => {
+  const zeilen = [unbekannt(), zeile({ ref: 'txn_TEST_0900', brutto: 11900, gebuehr: -1190, bezug_ref: 'pi_TEST_0001' })];
+  const lauf = async (config) => { const fs = welt({ config, steuerart: 'UNKLAR' }); fs.setze(P.beleg('beleg_webhook_TEST_0001'), ORIG()); const r = await post(fs, anfrage('buchen', zeilen, { bestaetigungen: BEST(1190), anfrage_id: 'TEST_rueckfall_01' })); assert.equal(r.status, 200, JSON.stringify(r.j)); return fs; };
+  const an = await lauf(CONFIG); const aus = await lauf(CONFIG_AN);
+  const ohneKonfig = (fs) => JSON.stringify([...fs.docs.entries()].filter(([k]) => k !== 'config/features').sort(([a], [b]) => (a < b ? -1 : 1)));
+  assert.equal(ohneKonfig(an), ohneKonfig(aus));
+  assert.equal('entscheidungen' in an.lies(P.protokoll(IMP)), false); assert.equal('zeilen_ausgenommen' in an.lies(P.protokoll(IMP)), false);
+});
+
 test('Rückfall des Plans: ein leeres oder fehlendes kontext.entscheidungen ergibt dieselbe Planausgabe (byte-gleich)', async () => {
   const mk = (extra) => ({
     uid: UID, plattform: 'stripe', konto_ref: 'standard', tag: TAG, teil: 1, teile: 1, profil_id: 'stripe_payout_itemized', profil_version: 1, datei_sha256: 'a'.repeat(64), auszahlungen: [], bestaetigungen: {},

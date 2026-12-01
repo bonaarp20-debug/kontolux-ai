@@ -96,7 +96,7 @@ const MUTANTEN = [
   ['M59 Wert 0 gilt als ungleich 0', '&& NULL_TEXT.test(v));', '&& false);'],
   ['M60 unlesbarer Zusatzwert gilt als 0', 'return !(typeof v === \'string\' && BETRAG_TEXT.test(v) && NULL_TEXT.test(v));', 'return typeof v === \'string\' && BETRAG_TEXT.test(v) && !NULL_TEXT.test(v);'],
   ['M61 Liste gilt für alle Profile', 'ZUSATZ_PRUEFEN_WENN_UNGLEICH_NULL[profilId] || []', 'ZUSATZ_PRUEFEN_WENN_UNGLEICH_NULL.paypal_aktivitaet'],
-  ['M62 ZUSATZBETRAG wird nie gesetzt', "if (zusatzBetrag(z, e.profil_id)) return pr('ZUSATZBETRAG');", ''],
+  ['M62 ZUSATZBETRAG wird nie gesetzt', "if (zusatzBetrag(z, e.profil_id) && !(ent && ent.art === 'zusatz_geklaert')) return pr('ZUSATZBETRAG');", ''], // Anker seit P5b mit dem Zusatz für die Entscheidung zusatz_geklaert
   ['M63 ZUSATZBETRAG geht GEBUEHR_MIT_STEUER vor', "if (steuerEinbehalt(z)) return pr('GEBUEHR_MIT_STEUER');", "if (zusatzBetrag(z, e.profil_id)) return pr('ZUSATZBETRAG'); if (steuerEinbehalt(z)) return pr('GEBUEHR_MIT_STEUER');"],
   ['M64 Hinweis zählt Zeilen mit Index f', "(c.s !== 'p' && c.s !== 'w')", "(c.s !== 'p' && c.s !== 'w' && c.s !== 'f')"],
   ['M65 Hinweis zählt Rückgaben mit', 'if (betrag <= 0) continue;', 'if (betrag === 0) continue;'],
