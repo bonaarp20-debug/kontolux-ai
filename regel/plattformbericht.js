@@ -468,7 +468,7 @@ async function buchen(c) {
     const gebucht = alt && alt.status === 'gebucht';
     // B15 Reste M-A: ein Teil, der nichts Neues enthält (alles schon durch einen anderen Import gebucht) und auf nichts wartet, gilt als erledigt; sonst bliebe ein Tag mit mehreren Teilen für immer unfertig. Nur das Protokoll wird fortgeschrieben.
     const teilNr = Number.isInteger(a.teil) ? a.teil : 1;
-    const vermerken = Boolean(alt && k.protokollDok) && tagGebucht && (Number.isInteger(a.teile) ? a.teile : 1) > 1 && !((istObjekt(alt.teile_gebucht) && Array.isArray(alt.teile_gebucht[a.tag]) ? alt.teile_gebucht[a.tag] : []).includes(teilNr)) && !(alt.tage_gebucht || []).includes(a.tag);
+    const vermerken = Boolean(alt && k.protokollDok) && tagGebucht && (Number.isInteger(a.teile) ? a.teile : 1) > 1 && !((istObjekt(alt.teile_gebucht) && Array.isArray(alt.teile_gebucht[a.tag]) ? alt.teile_gebucht[a.tag] : []).includes(teilNr)) && !(alt.tage_gebucht || []).includes(a.tag) && !(alt.tage_zurueckgezogen || []).includes(a.tag); // ein zurückgezogener Tag ohne neue Pakete gilt nicht als gebucht
     let vermerkt = null;
     if (vermerken) vermerkt = protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu: [], neuBelege: [], neuPakete: [], tagGebucht, ausgenommen: false, zeit, nachgefiltert: 0, original: a.original, ungeprueftHinweisVersion: c.ungeprueftHinweisVersion });
     const nz = {
