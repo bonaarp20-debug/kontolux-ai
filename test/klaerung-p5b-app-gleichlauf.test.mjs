@@ -62,7 +62,7 @@ test('App-Anfragen für jede Entscheidungsart bestehen die Formprüfung des Work
   const z = zeile({ ref: 'txn_TEST_0201', brutto: -500, gebuehr: 0, art: 'sonstiges', art_roh: 'xyz_fee', pruefen: 'ART_UNBEKANNT' });
   const fs = await importMit([z]);
   const eingaben = {
-    schon_erfasst: { beleg_ids: ['beleg_manuell_0001'] }, nicht_buchen: { grund: 'sonstiges', grund_text: 'ein längerer Grund', einnahme_ausnehmen_bestaetigt: true }, buchen_als: { ziel: 'erstattung' }, fehlt_buchen: {},
+    schon_erfasst: { beleg_ids: ['beleg_manuell_0001'] }, nicht_buchen: { grund: 'sonstiges', grund_text: 'ein längerer Grund', einnahme_ausnehmen_bestaetigt: true, gebuehr_ausnehmen_bestaetigt: true }, buchen_als: { ziel: 'erstattung' }, fehlt_buchen: {},
     objekt_ref_angeben: { objekt_ref: 're_X1' }, variante_waehlen: { variante_sha: 'a'.repeat(32) }, zusatz_geklaert: { spalten: ['tip'] },
   };
   for (const art of LG.ARTEN) {

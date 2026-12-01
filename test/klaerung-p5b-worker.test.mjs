@@ -98,7 +98,7 @@ test('Form: unbekannte Schlüssel (auch in entscheidung), fehlende Pflichtfelder
     [basis('zeile_entscheiden', { z: z.z, entscheidung: gut, extra: 1 }), 'SCHLUESSEL_UNBEKANNT'],
     [basis('zeile_entscheiden', { z: z.z, entscheidung: { ...gut, ziel_x: 1 } }), 'SCHLUESSEL_UNBEKANNT'],
     [basis('zeile_entscheiden', { z: z.z }), 'FORM'],
-    [basis('zeile_entscheiden', { z: z.z, entscheidung: { art: 'nicht_buchen', grund: 'fremde_zeile' } }), 'FORM'], // bestaetigt fehlt
+    [basis('zeile_entscheiden', { z: z.z, entscheidung: { art: 'nicht_buchen', grund: 'fremde_zeile', einnahme_ausnehmen_bestaetigt: true, gebuehr_ausnehmen_bestaetigt: true } }), 'FORM'], // bestaetigt fehlt
     [basis('zeile_entscheiden', { z: z.z, entscheidung: { art: 'nicht_buchen', grund: 'sonstiges', bestaetigt: true } }), 'FORM'], // Text fehlt
     [basis('zeile_entscheiden', { z: z.z, entscheidung: { art: 'zaubern', bestaetigt: true } }), 'FORM'],
     [basis('zeile_entscheiden', { z: 'xyz', entscheidung: gut }), 'FORM'],
@@ -142,7 +142,7 @@ test('Unbekannte Zeile 404, nicht offene Zeile (normal gebucht) 409 ZEILE_NICHT_
   const fs = welt({ config: CONFIG, steuerart: 'UNKLAR' }); fs.setze(P.beleg('beleg_webhook_TEST_0001'), ORIG());
   const r0 = await post(fs, anfrage('buchen', [gut, p], { bestaetigungen: BEST(1190) })); assert.equal(r0.status, 200, JSON.stringify(r0.j));
   assert.equal(indexZ(fs, gut.z).endsWith(':g'), true);
-  const ok = { art: 'nicht_buchen', grund: 'fremde_zeile', bestaetigt: true, einnahme_ausnehmen_bestaetigt: true };
+  const ok = { art: 'nicht_buchen', grund: 'fremde_zeile', bestaetigt: true, einnahme_ausnehmen_bestaetigt: true, gebuehr_ausnehmen_bestaetigt: true };
   const a = await entscheide(fs, gut.z, ok); assert.equal(a.status, 409); assert.equal(a.j.fehler[0].code, 'ZEILE_NICHT_OFFEN');
   const b = await entscheide(fs, 'f'.repeat(32), ok); assert.equal(b.status, 404); assert.equal(b.j.fehler[0].code, 'ZEILE_UNBEKANNT');
   const c = await post(fs, basis('zeile_entscheiden', { z: p.z, entscheidung: ok, import_id: 'e'.repeat(32) })); assert.equal(c.status, 404); assert.equal(c.j.fehler[0].code, 'IMPORT_UNBEKANNT');
@@ -161,7 +161,7 @@ test('Zeile mit offener Rückbuchung (Index o) lässt sich nicht entscheiden (na
   const fs = welt({ config: CONFIG, steuerart: 'UNKLAR' }); fs.setze(P.beleg('beleg_webhook_TEST_0001'), ORIG());
   const r0 = await post(fs, anfrage('buchen', [rb], { bestaetigungen: BEST(1500) })); assert.equal(r0.status, 200, JSON.stringify(r0.j));
   assert.ok(indexZ(fs, rb.z).endsWith(':o'));
-  const r = await entscheide(fs, rb.z, { art: 'nicht_buchen', grund: 'fremde_zeile', bestaetigt: true, einnahme_ausnehmen_bestaetigt: true });
+  const r = await entscheide(fs, rb.z, { art: 'nicht_buchen', grund: 'fremde_zeile', bestaetigt: true, einnahme_ausnehmen_bestaetigt: true, gebuehr_ausnehmen_bestaetigt: true });
   assert.equal(r.status, 409); assert.equal(r.j.fehler[0].code, 'ZEILE_NICHT_OFFEN');
   const z = unbekannt(); const w = await importMit([z]);
   w.fs.setze(P.protokoll(IMP), { ...w.fs.lies(P.protokoll(IMP)), datei_sha256: 'b'.repeat(64) });
@@ -240,7 +240,7 @@ test('buchen_als verkauf bei möglicher Doppelzählung: bleibt offen (MOEGLICHER
 // ── schon_erfasst und nicht_buchen ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 test('schon_erfasst: Index g, kein Beleg, keine Tagesbewegung, Paket klasse gedeckt mit Beleg, Protokoll; Betrag der Belege muss passen; Beleg nur einer Zeile', async () => {
-  const z = einnahmeUnbekannt(); const z2 = unbekannt({ ref: 'txn_TEST_0203', brutto: -2000 }); const { fs } = await importMit([z, z2]);
+  const z = einnahmeUnbekannt(); const z2 = unbekannt({ ref: 'txn_TEST_0203', brutto: 2000, art_roh: 'xyz_in2' }); const { fs } = await importMit([z, z2]);
   fs.setze(P.beleg('beleg_manuell_0001'), ERFASST(20)); fs.setze(P.beleg('beleg_manuell_0002'), ERFASST(33));
   const ok = { art: 'schon_erfasst', beleg_ids: ['beleg_manuell_0001'], bestaetigt: true };
   const vor0 = abbild(fs);
@@ -257,7 +257,7 @@ test('schon_erfasst: Index g, kein Beleg, keine Tagesbewegung, Paket klasse gede
   assert.equal(zeilenNeu.length, 1); assert.equal(zeilenNeu[0].beleg_id, 'beleg_manuell_0001'); assert.equal(zeilenNeu[0].entscheidung, 'schon_erfasst');
   // dasselbe noch einmal: idempotent; ein anderer Beleg für dieselbe Zeile: ZEILE_SCHON_ENTSCHIEDEN; derselbe Beleg für eine zweite Zeile: BELEG_SCHON_ZUGEORDNET
   const nochmal = await entscheide(fs, z.z, ok); assert.equal(nochmal.status, 200); assert.equal(nochmal.j.ergebnis, 'nichts_zu_buchen'); assert.equal(nochmal.j.grund, 'SCHON_ENTSCHIEDEN');
-  const anders = await entscheide(fs, z.z, { art: 'nicht_buchen', grund: 'fremde_zeile', bestaetigt: true, einnahme_ausnehmen_bestaetigt: true }); assert.equal(anders.status, 409); assert.equal(anders.j.fehler[0].code, 'ZEILE_SCHON_ENTSCHIEDEN');
+  const anders = await entscheide(fs, z.z, { art: 'nicht_buchen', grund: 'fremde_zeile', bestaetigt: true, einnahme_ausnehmen_bestaetigt: true, gebuehr_ausnehmen_bestaetigt: true }); assert.equal(anders.status, 409); assert.equal(anders.j.fehler[0].code, 'ZEILE_SCHON_ENTSCHIEDEN');
   fs.setze(P.beleg('beleg_manuell_0003'), ERFASST(20));
   const doppelt = await entscheide(fs, z2.z, { art: 'schon_erfasst', beleg_ids: ['beleg_manuell_0001'], bestaetigt: true, betrag_abweichung_bestaetigt: true });
   assert.equal(doppelt.status, 409); assert.equal(doppelt.j.fehler[0].code, 'BELEG_SCHON_ZUGEORDNET');
@@ -279,14 +279,14 @@ test('nicht_buchen: Zeile ohne Einnahme mit Grund genügt; Zeile mit positivem B
   const o1 = await entscheide(fs, einn.z, { art: 'nicht_buchen', grund: 'nicht_betrieblich', bestaetigt: true });
   assert.equal(o1.status, 400, JSON.stringify(o1.j)); assert.equal(o1.j.fehler[0].code, 'FORM'); assert.equal(o1.j.feld, 'einnahme_ausnehmen_bestaetigt');
   assert.equal(abbild(fs), vor);
-  const r = await entscheide(fs, gebuehr.z, { art: 'nicht_buchen', grund: 'sonstiges', grund_text: 'Zeile gehört zu einem privaten Konto', bestaetigt: true });
+  const r = await entscheide(fs, gebuehr.z, { art: 'nicht_buchen', grund: 'sonstiges', grund_text: 'Zeile gehört zu einem privaten Konto', bestaetigt: true, gebuehr_ausnehmen_bestaetigt: true });
   assert.equal(r.status, 200, JSON.stringify(r.j)); assert.equal(r.j.ergebnis, 'erledigt'); assert.ok(indexZ(fs, gebuehr.z).endsWith(':g'));
   assert.equal(berichtBelege(fs).length, 0);
   const e = fs.lies(P.protokoll(IMP)).entscheidungen[gebuehr.z.slice(0, 16)];
   assert.deepEqual([e.art, e.grund, e.grund_text], ['nicht_buchen', 'sonstiges', 'Zeile gehört zu einem privaten Konto']);
   const audit = [...fs.docs.keys()].filter((k) => k.includes('/audit_v2/')).map((k) => JSON.stringify(fs.lies(k))).join('\n');
   assert.ok(!audit.includes('privaten Konto'), 'kein Freitext im Audit');
-  const r2 = await entscheide(fs, einn.z, { art: 'nicht_buchen', grund: 'nicht_betrieblich', bestaetigt: true, einnahme_ausnehmen_bestaetigt: true });
+  const r2 = await entscheide(fs, einn.z, { art: 'nicht_buchen', grund: 'nicht_betrieblich', bestaetigt: true, einnahme_ausnehmen_bestaetigt: true, gebuehr_ausnehmen_bestaetigt: true });
   assert.equal(r2.status, 200, JSON.stringify(r2.j));
 });
 
@@ -481,7 +481,7 @@ test('M3: Entscheiden, Tag zurückziehen, neu importieren, noch einmal entscheid
 });
 
 test('S5: Entscheidungen eines zurückgezogenen Tages sind überholt: ein Beleg darf danach wieder verwendet werden, die Einträge verschwinden beim nächsten Schreiben', async () => {
-  const z = einnahmeUnbekannt(); const z2 = unbekannt(); const { fs } = await importMit([z, z2]);
+  const z = einnahmeUnbekannt(); const z2 = einnahmeUnbekannt({ ref: 'txn_TEST_0204', art_roh: 'xyz_in3' }); const { fs } = await importMit([z, z2]);
   fs.setze(P.beleg('beleg_manuell_0001'), ERFASST(20));
   const ok = { art: 'schon_erfasst', beleg_ids: ['beleg_manuell_0001'], bestaetigt: true };
   assert.equal((await entscheide(fs, z.z, ok)).status, 200);
@@ -491,4 +491,27 @@ test('S5: Entscheidungen eines zurückgezogenen Tages sind überholt: ein Beleg 
   const r = await entscheide(fs, z2.z, { ...ok, betrag_abweichung_bestaetigt: true }); // gleicher Beleg, andere Zeile: erlaubt, weil die erste Entscheidung mit dem Tag zurückgezogen wurde
   assert.equal(r.status, 200, JSON.stringify(r.j));
   assert.deepEqual(Object.keys(fs.lies(P.protokoll(IMP)).entscheidungen), [z2.z.slice(0, 16)]);
+});
+
+test('S2: nicht_buchen bei einer Gebühr (oder Zeile mit Gebührenanteil) braucht gebuehr_ausnehmen_bestaetigt; ohne sie 400 FORM, nichts geschrieben', async () => {
+  const g = unbekannt(); const { fs } = await importMit([g]); const vor = abbild(fs);
+  const r = await entscheide(fs, g.z, { art: 'nicht_buchen', grund: 'fremde_zeile', bestaetigt: true });
+  assert.equal(r.status, 400); assert.equal(r.j.fehler[0].code, 'FORM'); assert.equal(r.j.feld, 'gebuehr_ausnehmen_bestaetigt'); assert.equal(abbild(fs), vor);
+  const ok = await entscheide(fs, g.z, { art: 'nicht_buchen', grund: 'fremde_zeile', bestaetigt: true, gebuehr_ausnehmen_bestaetigt: true });
+  assert.equal(ok.status, 200, JSON.stringify(ok.j));
+  const n = await entscheide(fs, g.z, { art: 'nicht_buchen', grund: 'fremde_zeile', bestaetigt: true, gebuehr_ausnehmen_bestaetigt: true }); assert.equal(n.j.grund, 'SCHON_ENTSCHIEDEN');
+});
+
+test('S1: schon_erfasst prüft die Richtung: eine Erstattung oder Gebühr gehört auf einen Ausgaben-Beleg, eine Einnahme auf einen Einnahme-Beleg (409 BELEG_RICHTUNG, nichts geschrieben)', async () => {
+  const einn = zeile({ ref: 'txn_TEST_0801', brutto: 2000, gebuehr: 0, art: 'sonstiges', art_roh: 'xyz_in', pruefen: 'ART_UNBEKANNT' });
+  const erst = unbekannt({ ref: 'txn_TEST_0802', brutto: -2000, art_roh: 'xyz_out' });
+  const { fs } = await importMit([einn, erst]);
+  fs.setze(P.beleg('beleg_ausgang_0001'), ERFASST(20)); fs.setze(P.beleg('beleg_eingang_0001'), { ...ERFASST(20), typ: 'rechnung_eingehend' });
+  const vor = abbild(fs);
+  const a = await entscheide(fs, erst.z, { art: 'schon_erfasst', beleg_ids: ['beleg_ausgang_0001'], bestaetigt: true });
+  assert.equal(a.status, 409); assert.equal(a.j.fehler[0].code, 'BELEG_RICHTUNG');
+  const b = await entscheide(fs, einn.z, { art: 'schon_erfasst', beleg_ids: ['beleg_eingang_0001'], bestaetigt: true });
+  assert.equal(b.status, 409); assert.equal(b.j.fehler[0].code, 'BELEG_RICHTUNG'); assert.equal(abbild(fs), vor);
+  assert.equal((await entscheide(fs, erst.z, { art: 'schon_erfasst', beleg_ids: ['beleg_eingang_0001'], bestaetigt: true })).status, 200);
+  assert.equal((await entscheide(fs, einn.z, { art: 'schon_erfasst', beleg_ids: ['beleg_ausgang_0001'], bestaetigt: true })).status, 200);
 });

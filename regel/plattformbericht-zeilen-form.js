@@ -32,7 +32,7 @@ export const PFLICHT_ZEILEN_AKTIONEN = PFLICHT_ZEILEN;
 
 const ENTSCHEIDUNG_FELDER = Object.freeze({
   schon_erfasst: ['art', 'beleg_ids', 'betrag_abweichung_bestaetigt', 'bestaetigt'],
-  nicht_buchen: ['art', 'grund', 'grund_text', 'einnahme_ausnehmen_bestaetigt', 'bestaetigt'],
+  nicht_buchen: ['art', 'grund', 'grund_text', 'einnahme_ausnehmen_bestaetigt', 'gebuehr_ausnehmen_bestaetigt', 'bestaetigt'],
   buchen_als: ['art', 'ziel', 'deckung_bestaetigt', 'bestaetigt'],
   fehlt_buchen: ['art', 'bestaetigt'],
   objekt_ref_angeben: ['art', 'objekt_ref', 'bestaetigt'],
@@ -74,6 +74,7 @@ export function entscheidungPruefen(e, { streng }) {
       if (e.grund === 'sonstiges' && !textOk(e.grund_text)) return fe('FORM', 'grund_text');
       if (e.grund !== 'sonstiges' && e.grund_text !== undefined && !textOk(e.grund_text)) return fe('FORM', 'grund_text');
       if (e.einnahme_ausnehmen_bestaetigt !== undefined && typeof e.einnahme_ausnehmen_bestaetigt !== 'boolean') return fe('FORM', 'einnahme_ausnehmen_bestaetigt');
+      if (e.gebuehr_ausnehmen_bestaetigt !== undefined && typeof e.gebuehr_ausnehmen_bestaetigt !== 'boolean') return fe('FORM', 'gebuehr_ausnehmen_bestaetigt');
       break;
     }
     case 'buchen_als': {

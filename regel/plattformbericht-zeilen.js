@@ -56,7 +56,7 @@ function summenAus(zeilen) {
   for (const z of zeilen) { const k = `${z.art}|${z.waehrung}`; const s = (m[k] ||= { n: 0, brutto_cent: 0, gebuehr_cent: 0, netto_cent: 0 }); s.n += 1; s.brutto_cent += z.brutto_cent; s.gebuehr_cent += z.gebuehr_cent; s.netto_cent += z.netto_cent; }
   return m;
 }
-const ohneZeit = (w) => { const { am, tag, verworfen, einnahme_ausgenommen, betrag_abweichung_bestaetigt, ...rest } = w; void am; void tag; void verworfen; void einnahme_ausgenommen; void betrag_abweichung_bestaetigt; return rest; };
+const ohneZeit = (w) => { const { am, tag, verworfen, einnahme_ausgenommen, gebuehr_ausgenommen, betrag_abweichung_bestaetigt, ...rest } = w; void am; void tag; void verworfen; void einnahme_ausgenommen; void gebuehr_ausgenommen; void betrag_abweichung_bestaetigt; return rest; };
 const gleich = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // Gemeinsame Vorbereitung von zeile_vorschau und zeile_entscheiden. Ergebnis { antwort } oder { k, alt, z16, zustand, rows, text, code, erlaubt, vorhanden, c2 }
@@ -105,12 +105,14 @@ async function entscheidungAufbauen(c, p) {
   const profilId = p.alt.profil_id;
   switch (e.art) {
     case 'schon_erfasst': {
+      const richtungen = new Set(alle.filter((x) => !OHNE_EINNAHME_ARTEN.includes(x.art) && x.brutto_cent !== 0).map((x) => (x.brutto_cent < 0 ? 'rechnung_eingehend' : 'rechnung_ausgehend')));
       for (const id of e.beleg_ids) if (/^beleg_pbs?_/.test(id)) return fehl(c, 409, 'BELEG_UNBEKANNT', { beleg_id: id });
       const docs = await fs.batchGet(e.beleg_ids.map((id) => PF.beleg(uid, id)));
       let ist = 0;
       for (const id of e.beleg_ids) {
         const d = docs.get(PF.beleg(uid, id));
         if (!d || !istObjekt(d.daten) || d.daten.deleted === true || d.daten.storniert === true) return fehl(c, 409, 'BELEG_UNBEKANNT', { beleg_id: id });
+        if (richtungen.size === 1 && (d.daten.typ === 'rechnung_eingehend' || d.daten.typ === 'rechnung_ausgehend') && !richtungen.has(d.daten.typ)) return fehl(c, 409, 'BELEG_RICHTUNG', { beleg_id: id }); // S1: Erstattung oder Gebühr gehört auf einen Ausgaben-Beleg, eine Einnahme auf einen Einnahme-Beleg
         const b = Number(d.daten.betrag);
         ist += Number.isFinite(b) ? Math.abs(Math.round(b * 100)) : 0;
       }
@@ -128,6 +130,9 @@ async function entscheidungAufbauen(c, p) {
     case 'nicht_buchen': {
       const einnahme = alle.some((x) => (x.brutto_cent > 0 || x.netto_cent > 0) && !OHNE_EINNAHME_ARTEN.includes(x.art));
       if (einnahme) { if (e.einnahme_ausnehmen_bestaetigt !== true) return fehl(c, 400, 'FORM', { feld: 'einnahme_ausnehmen_bestaetigt' }); wert.einnahme_ausgenommen = true; }
+      const gebuehr = alle.some((x) => x.art === 'gebuehr' || x.gebuehr_cent !== 0 || (x.netto_cent < 0 && !OHNE_EINNAHME_ARTEN.includes(x.art)));
+      if (gebuehr && e.gebuehr_ausnehmen_bestaetigt !== true) return fehl(c, 400, 'FORM', { feld: 'gebuehr_ausnehmen_bestaetigt' }); // S2: fehlende Gebühr = fehlende Betriebsausgabe und Vorsteuer
+      if (gebuehr) wert.gebuehr_ausgenommen = true;
       break;
     }
     case 'buchen_als': {

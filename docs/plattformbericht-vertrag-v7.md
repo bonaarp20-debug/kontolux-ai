@@ -1,6 +1,6 @@
 vertrag_version: 7
 basis_version: 6
-sha256_inhalt: ea761d87cd1ec516b95938c2b4f59102758ada3abb6514d3a400ae7128315e57
+sha256_inhalt: dfeee004bf467c997fe577ba0af2ea2d9027d7355bf15093166718ae7e546b3f
 stand: 2026-12-01
 
 # Datenvertrag Bericht-Import, Ergänzung Version 7 (Entscheidung je Zeile)
@@ -31,7 +31,7 @@ Wie Version 6, Abschnitt 7.1: Grundprüfung, Schalter `bericht_import`, Steuerpr
 | `art` | Felder | Regel |
 |---|---|---|
 | `schon_erfasst` | `beleg_ids`, `betrag_abweichung_bestaetigt`, `bestaetigt` | `beleg_ids`: 1 bis 5 verschiedene Kennungen `^[A-Za-z0-9_-]{8,80}$` |
-| `nicht_buchen` | `grund`, `grund_text`, `einnahme_ausnehmen_bestaetigt`, `bestaetigt` | `grund`: `nicht_betrieblich`, `fremde_zeile`, `datei_fehlerhaft`, `sonstiges`; bei `sonstiges` ist `grund_text` Pflicht (5 bis 300 Zeichen, keine Steuerzeichen) |
+| `nicht_buchen` | `grund`, `grund_text`, `einnahme_ausnehmen_bestaetigt`, `gebuehr_ausnehmen_bestaetigt`, `bestaetigt` | `grund`: `nicht_betrieblich`, `fremde_zeile`, `datei_fehlerhaft`, `sonstiges`; bei `sonstiges` ist `grund_text` Pflicht (5 bis 300 Zeichen, keine Steuerzeichen) |
 | `buchen_als` | `ziel`, `deckung_bestaetigt`, `bestaetigt` | `ziel`: `verkauf`, `gebuehr`, `erstattung`; `deckung_bestaetigt` (Wahrheitswert, nur wenn der Nutzer es gesetzt hat): wie `fehlt_buchen` für diese eine Zeile |
 | `fehlt_buchen` | `bestaetigt` | – |
 | `objekt_ref_angeben` | `objekt_ref`, `bestaetigt` | `^[A-Za-z0-9_-]{1,64}$` |
@@ -57,8 +57,8 @@ Der Worker bestimmt anhand der **gespeicherten** Zeile, welche Entscheidungen er
 
 Wirkung je Art (ein Commit, Bausteine und Beleg-IDs wie `buchen`, Version 6 Abschnitte 7.3 und 8):
 
-- **`schon_erfasst`:** Jeder genannte Beleg muss in den Belegen des Kontos stehen, nicht gelöscht, nicht storniert und kein Berichtbeleg (`beleg_pb_…`, `beleg_pbs_…`) sein (409 `BELEG_UNBEKANNT`), und darf in diesem Import keiner anderen Zeile zugeordnet sein (409 `BELEG_SCHON_ZUGEORDNET`). Bei Zeilen in EUR muss Σ Betrag der Belege (Cent, Beträge ohne Vorzeichen) gleich Σ |`brutto_cent`| der Zeile (bei `ZEILE_MEHRDEUTIG` aller Varianten) sein, sonst 409 `BELEG_BETRAG_ABWEICHUNG` (`soll_cent`, `ist_cent`), außer `betrag_abweichung_bestaetigt: true`. Kein Beleg, keine Tagesbewegung, kein Gebührenbeleg: Die Zeile gilt als vollständig erfasst. Index `g`, neues Paket mit der Zeile (`klasse: 'gedeckt'`, `beleg_id` = erster Beleg, `entscheidung: 'schon_erfasst'`, `entscheidung_belege`).
-- **`nicht_buchen`:** Kein Beleg. Index `g`, Paket mit `klasse: 'ohne_buchung'`, `entscheidung: 'nicht_buchen'`. Hat die Zeile (eine Variante) `brutto_cent > 0` oder `netto_cent > 0` (außer `auszahlung`, `auszahlung_zurueck`, `umrechnung`), ist `einnahme_ausnehmen_bestaetigt: true` Pflicht (sonst 400 `FORM`, `feld: einnahme_ausnehmen_bestaetigt`).
+- **`schon_erfasst`:** Jeder genannte Beleg muss (bei Zeilen mit einheitlichem Vorzeichen) die passende Richtung haben: Zeile mit negativem Brutto (Erstattung, Gebühr) auf einen Beleg `rechnung_eingehend`, mit positivem Brutto auf `rechnung_ausgehend`, sonst 409 `BELEG_RICHTUNG` (Zusatzfeld `beleg_id`); außerdem muss jeder Beleg in den Belegen des Kontos stehen, nicht gelöscht, nicht storniert und kein Berichtbeleg (`beleg_pb_…`, `beleg_pbs_…`) sein (409 `BELEG_UNBEKANNT`), und darf in diesem Import keiner anderen Zeile zugeordnet sein (409 `BELEG_SCHON_ZUGEORDNET`). Bei Zeilen in EUR muss Σ Betrag der Belege (Cent, Beträge ohne Vorzeichen) gleich Σ |`brutto_cent`| der Zeile (bei `ZEILE_MEHRDEUTIG` aller Varianten) sein, sonst 409 `BELEG_BETRAG_ABWEICHUNG` (`soll_cent`, `ist_cent`), außer `betrag_abweichung_bestaetigt: true`. Kein Beleg, keine Tagesbewegung, kein Gebührenbeleg: Die Zeile gilt als vollständig erfasst. Index `g`, neues Paket mit der Zeile (`klasse: 'gedeckt'`, `beleg_id` = erster Beleg, `entscheidung: 'schon_erfasst'`, `entscheidung_belege`).
+- **`nicht_buchen`:** Kein Beleg. Index `g`, Paket mit `klasse: 'ohne_buchung'`, `entscheidung: 'nicht_buchen'`. Hat die Zeile (eine Variante) `brutto_cent > 0` oder `netto_cent > 0` (außer `auszahlung`, `auszahlung_zurueck`, `umrechnung`), ist `einnahme_ausnehmen_bestaetigt: true` Pflicht (sonst 400 `FORM`, `feld: einnahme_ausnehmen_bestaetigt`). Hat die Zeile (eine Variante) einen Gebührenanteil (`gebuehr_cent != 0`), ist `art == 'gebuehr'` oder `netto_cent < 0` (außer `auszahlung`, `auszahlung_zurueck`, `umrechnung`), ist zusätzlich `gebuehr_ausnehmen_bestaetigt: true` Pflicht (sonst 400 `FORM`, `feld: gebuehr_ausnehmen_bestaetigt`): Eine nicht gebuchte Gebühr fehlt als Betriebsausgabe und Vorsteuer.
 - **`buchen_als`:** Der Plan behandelt die Zeile, als gälte für ihre Zeilenart (Regelschlüssel aus Version 6, Abschnitt 5) eine Regel mit diesem Ziel; es wird **keine** Regel gespeichert und keine in `regeln_angewandt` des Protokolls geführt. Prüfungen und Belege wie bei der Regel (Vorzeichen: sonst bleibt die Zeile offen, 409 `ZEILE_BLEIBT_OFFEN`, `pruefen_code: REGEL_VORZEICHEN`). Findet die Deckung (Version 6, Abschnitt 9.1) eine mögliche Doppelzählung (`MOEGLICHERWEISE_GEDECKT`; bei `BETRAG_WEICHT_AB` immer, auch mit `deckung_bestaetigt`), bleibt die Zeile ebenfalls offen (`pruefen_code` ist dann dieser Code). Mit `deckung_bestaetigt: true` gilt die Zahlung für diese eine Zeile als „nicht gedeckt“ wie bei `fehlt_buchen`; ist sie inzwischen sicher gedeckt, wird sie nicht doppelt gebucht.
 - **`fehlt_buchen`:** Der Worker rechnet die Deckung **neu**. Ist die Zahlung jetzt gedeckt, wird die Zeile `g` ohne Einnahmebeleg (Antwort `grund: INZWISCHEN_GEDECKT`; ein Gebührenanteil wird wie bei `buchen` gebucht). Sonst gilt die Zeile als „nicht gedeckt“ (nur diese Zeile), und der Einnahme-Sammelbeleg (Steuerfall `UNBEKANNT`) bzw. Korrekturbeleg entsteht wie bei `buchen`.
 - **`objekt_ref_angeben`:** Die Zeile wird mit dieser Kennung neu geplant (die Paketzeile bleibt unverändert, die neue trägt sie). Findet sich kein Original, bleibt die Zeile offen (409 `ZEILE_BLEIBT_OFFEN`, `pruefen_code: KORREKTUR_*`).
@@ -108,6 +108,7 @@ Nur wenn vorhanden, sonst kein Feld: `entscheidungen` (Map von den ersten 16 Zei
 | `ENTSCHEIDUNG_NICHT_ERLAUBT` | 409 | Art nicht erlaubt (Zusatzfelder `erlaubt`, `pruefen_code`, optional `grund`, `zusatz_spalten`) |
 | `BELEG_UNBEKANNT` | 409 | Zusatzfeld `beleg_id` |
 | `BELEG_SCHON_ZUGEORDNET` | 409 | Zusatzfeld `beleg_id` |
+| `BELEG_RICHTUNG` | 409 | Zusatzfeld `beleg_id` |
 | `BELEG_BETRAG_ABWEICHUNG` | 409 | Zusatzfelder `soll_cent`, `ist_cent` |
 | `BESTAETIGUNG_FEHLT` | 409 | Zusatzfelder `grund` (`BESTAETIGUNG_FEHLT`, `GEBUEHR_STEUERART_FEHLT`, `GEBUEHR_STEUERART_ABWEICHT`, `RC_EINGANG_AUS`, …), `gebuehren_offen` |
 | `ZEILE_BLEIBT_OFFEN` | 409 | Zusatzfeld `pruefen_code` |

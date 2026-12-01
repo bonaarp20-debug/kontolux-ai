@@ -67,6 +67,8 @@ const MUTANTEN = [
   ['M31 deckung_bestaetigt bei buchen_als hat keine Wirkung', Z, [['if (e.deckung_bestaetigt === true) deckung.push(a.z);', '']]],
   ['M32 Einnahme wird trotz möglicher Doppelzählung ohne Bestätigung gebucht (Deckung für buchen_als immer überschrieben)', Z, [['if (e.deckung_bestaetigt === true) deckung.push(a.z);', 'deckung.push(a.z);']]],
   ['M35 S5: überholte Entscheidungen blockieren weiter die Belegzuordnung', Z, [["v.tag === a.tag && !/^\\d+:[go]$/", "false && !/^\\d+:[go]$/"]]],
+  ['M36 S2: Gebühr ohne zweite Bestätigung ausnehmbar', Z, [["if (gebuehr && e.gebuehr_ausnehmen_bestaetigt !== true) return fehl(c, 400, 'FORM', { feld: 'gebuehr_ausnehmen_bestaetigt' });", '']]],
+  ['M37 S1: Richtung des Belegs wird nicht geprüft', Z, [["!richtungen.has(d.daten.typ)) return fehl(c, 409, 'BELEG_RICHTUNG'", "false) return fehl(c, 409, 'BELEG_RICHTUNG'"]]],
   ['M33 M1: BETRAG_WEICHT_AB wird bei der Deckung überschrieben (zweiter Beleg)', PB, [["d.ergebnis === 'moeglicherweise_gedeckt') eingabe", "(d.ergebnis === 'moeglicherweise_gedeckt' || d.ergebnis === 'betrag_weicht_ab')) eingabe"]]],
   ['M34 M1: fehlt_buchen ist bei BETRAG_WEICHT_AB erlaubt', Z, [["code === 'MOEGLICHERWEISE_GEDECKT' || code === 'DECKUNG_FEHLT') a.push", "code === 'MOEGLICHERWEISE_GEDECKT' || code === 'BETRAG_WEICHT_AB' || code === 'DECKUNG_FEHLT') a.push"]]],
 ];
