@@ -83,3 +83,15 @@ test('Nachtrag nach einem Rückzug: dieselbe Beleg-ID wie bei einer Buchung mit 
   const idsA = belegIds(a.fs).filter((i) => !belegIds(welt0()).includes(i)); const kn = (fs) => fs.pfade(`users/${UID}/dokumente/beleg_pb_`).filter((p) => fs.lies(p).bericht_art === 'korrektur').map((p) => p.split('/').pop());
   assert.deepEqual(kn(a.fs).sort(), kn(b.fs).sort(), 'gleiche Korrekturbeleg-ID in derselben Generation'); void idsA;
 });
+
+// ---- S6 Rest: Löschbarkeit der Korrektur der App (der Text "Korrektur zuerst löschen, danach geht der Rückzug" muss stimmen) ----
+import { appKorrektur } from './integr-s3-bericht-storno-helfer.mjs';
+test('S6: 409 korrektur_vorhanden nennt die Kennungen der Korrekturen; ist die Korrektur der App gelöscht (deleted), geht der Rückzug, danach lässt sich der Tag neu buchen', async () => {
+  const zl = [verkauf()]; const fs = welt0(); await post(fs, buchenBody('UNKLAR', zl));
+  const id = fs.pfade(`users/${UID}/dokumente/beleg_pb_`).map((p) => p.split('/').pop()).find((i) => fs.lies(P.beleg(i)).bericht_art === 'einnahme') || fs.pfade(`users/${UID}/dokumente/beleg_pb_`)[0].split('/').pop();
+  fs.setze(P.beleg('beleg_app_X1'), appKorrektur({ id, ...fs.lies(P.beleg(id)) }, 'beleg_app_X1', { bezug: 'korrigiert_beleg_id', art: 'korrektur' }));
+  const r = await post(fs, zieh()); assert.equal(r.j.grund, 'korrektur_vorhanden', JSON.stringify(r.j)); assert.deepEqual(r.j.korrekturen, ['beleg_app_X1']);
+  fs.setze(P.beleg('beleg_app_X1'), { ...fs.lies(P.beleg('beleg_app_X1')), deleted: true });
+  const r2 = await post(fs, zieh()); assert.equal(r2.status, 200, 'nach dem Löschen der Korrektur: ' + JSON.stringify(r2.j));
+  const r3 = await post(fs, buchenBody('UNKLAR', zl)); assert.equal(r3.j.ergebnis, 'gebucht', JSON.stringify(r3.j));
+});
