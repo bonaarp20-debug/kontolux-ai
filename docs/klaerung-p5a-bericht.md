@@ -1,0 +1,107 @@
+# Klärungsweg P5a: Bericht-Sammelbeleg „fehlt im Webhook“ (Bericht)
+
+Stand 01.12.2026. Zweig `klaerung-p5a` in beiden Repos, aufgebaut auf `phase1-merge` (Worker `6eca6ea`, App `eff51b6`), Worktrees `/Users/jona/Desktop/worktrees/p5a-wt/KontoluxWorker` und `.../Kontolux`. Nichts deployt, nichts gepusht, keine Produktionsaufrufe, kein Netz. Der Steuerkern ist in beiden Repos unverändert. Das ist eine Rechenhilfe, keine Steuer- oder Rechtsberatung.
+
+Kennzeichnung: **[Test]** mit Test belegt, **[gelesen]** nur im Code gelesen, **[nicht geprüft]** ausdrücklich nicht geprüft.
+
+## Ergebnis in Kürze
+
+Der Bericht-Sammelbeleg (Einnahmen eines Tages, die der Webhook nicht kannte; `beleg_pb_`, `bericht_art einnahme`, immer `UNBEKANNT`, gesperrt) hat jetzt einen vollständigen Weg zur fertigen Buchung: Dialog „Beleg klären“ in der App, Worker-Aktion `beleg_klaeren` mit Vorschau und Buchen, Vermerk „Von dir bestätigt am …“, Rücknahme. Der Beleg bleibt dabei gesperrt und echt; nur der Worker schreibt. Das Paar aus Beleg und Gegenbeleg beim Rückzug des Tages bleibt intakt (Kern rechnet es auf null), DATEV, EÜR und Voranmeldung (Kz 81/86) stimmen. Fälle, die nicht gehen (Ausland, 16/5 % Tag, Leistung in anderem Monat, Tag schon zurückgezogen, Korrektur vorhanden, nicht prüfbar), zeigen eine Anleitung mit nächstem Schritt statt einer Sackgasse.
+
+## Entscheidung: `beleg_klaeren` erweitern, keine neue Aktion
+
+Gewählt: die vorhandene Aktion mit einer eng begrenzten Ausnahme. Gründe: (1) Alle geforderten Prüfungen (Besitz, Schalter, Summe, Rundung, Satzliste nach Datum, Status am Tag, Kern streng, Festschreibung neu und alt, Idempotenz, `update_time`, Drift-Gegenprobe, Rücknahme-Daten, Audit) sind dort schon gebaut und getestet; eine eigene Aktion hätte rund 300 Zeilen Sicherheitslogik kopiert und zwei Orte zum Pflegen geschaffen. (2) Die Ausnahme ist klein: `klaerungBauen` und `ruecknahmeBauen` nehmen einen gesperrten Beleg nur an, wenn der Handler die Prüfung `berichtSammelbelegPruefen` (neue Datei `regel/klaerung-bericht.js`) mit `ok: true` mitgibt; ohne sie bleibt jeder gesperrte Beleg `beleg_gesperrt` [Test: Webhook-, Kassen- und gefälschter beleg_pb_-Beleg]. (3) Der gesperrte Charakter wird nie angefasst: `gesperrt`, `gesperrt_durch`, `bericht`, `bericht_sig`, `bericht_art`, `bezahlt_am` und Quelle bleiben byte-gleich; der Beleg bleibt für `berichtBelegPruefen` echt [Test]. Die Firestore-Regeln brauchen keine Änderung [gelesen: `beleg_pb_` darf der Client nicht anlegen, an einem gesperrten Beleg nur Felder aus `gesperrtErlaubt()` ändern, `steuer` gehört nicht dazu; `plattformimporte`/`plattformpakete` sind für den Client schreibgeschützt; Emulator nicht gelaufen].
+
+## Was die Prüfung verlangt (fail-closed, `regel/klaerung-bericht.js`)
+
+ID `beleg_pb_<32 hex>`, `bericht_art einnahme`, Typ, Quelle `plattformbericht_*`, `gesperrt`; `gesperrt_durch` genau `['plattformbericht']` (jede weitere Sperre ist eine Festschreibung: 409 `GESPERRT`); Protokoll des Imports nennt den Beleg, Tag ist gebucht; `bericht_sig` stimmt (fehlender Schlüssel: 503); Tag nicht zurückgezogen und kein Gegenbeleg `beleg_pbs_` (sonst fiele das Paar auseinander); alle Tagespakete lesbar, Prüfsumme und Signatur stimmen, die Zeilen des Belegs haben Klasse `fehlt_im_webhook`, Tag, Anzahl und Summe des Belegs; keine Korrektur der App zeigt auf den Beleg (M1-Abfrage, zwei Abfragen); dazu das Land der Zahlungen aus den Paketzeilen. Je Klärung 7, je Rücknahme 9 Firestore-Anfragen [Messung im Test-Firestore], weit unter dem Free-Limit von 50.
+
+## Entscheidungen, die du kennen solltest
+
+1. **Datum ist fest: Zahltag.** Ein Sammelbeleg fasst die Zahlungen eines Tages zusammen; Rechnungs- und Leistungstag müssen der Zahltag des Berichts sein (sonst `datum_nicht_zahltag`, `leistungstag_nicht_zahltag`). Der Nutzer „gibt“ das Datum nicht frei an, die App zeigt es als festen Tag. Begründung [Test]: Der Kern neutralisiert das Paar beim Rückzug nur, wenn das Wirkdatum des Gegenbelegs gleich dem Leistungstag des Originals ist (`berichtStornoPaare`). Mit abweichendem Leistungstag scheitert der Rückzug (Gegenprobe `gegenprobeRueckzug` meldet `ok: false`); ein frei wählbares Datum würde also genau das brechen, was die Aufgabe schützt, und Umsatz still in einen anderen Zeitraum schieben. Ausweg bei Leistung in anderem Monat: Anleitung im Dialog (Knopf „Lag eine Leistung in einem anderen Monat?“).
+2. **Land.** Im Bericht steht das Land der Zahlung (Stripe: Adresse oder Karte, PayPal: Käufer). Land DE: keine Rückfrage. Land fehlt (`-`): eigene Rückfrage (zwei gleich gestaltete Schaltflächen) mit Bestätigung `land_unbekannt_bestaetigt`, sonst 409. Land ungleich DE: `ausland`, Anleitung. Kern-Fälle wie innergemeinschaftliche Lieferung oder OSS rechnet Kontolux hier weiter nicht.
+3. **Sammelklärung (`klaerung_beleg`) bleibt unverändert und schreibt Berichtbelege weiter nie** [Test: `gesperrt`]. `KLAERBARE_GRUENDE` braucht keine Erweiterung (`steuerfall_nicht_gewaehlt` steht schon drin; die Sperre hält den Beleg zurück). Gegen eine Erweiterung sprechen: die Prüfung braucht je Beleg mehrere Lesezugriffe (bis zu 100 Belege je Aufruf unter dem Limit von 50 Unteranfragen), und die Land-Bestätigung kennt die Sammelwahl nicht. Stattdessen zeigt die **App-Sammelklärung** (nur mit Funktion `klaerungsdialog`) den Sammelbeleg unter „Einzeln zu klären“ als klärbar mit Knopf zum Dialog [Test]. Ohne Funktion bleibt die Ausgabe byte-gleich [Test].
+4. **Kleinunternehmer.** Konto am Zahltag Kleinunternehmer: keine Satzfelder, nur `ku_einnahme` mit der § 14c-Warnung (Text des Workers, Stand 30.11.2026) [Test]. Der Warntext spricht vom „Shop“; für Berichtszahlungen passt das nur ungefähr, der Wortlaut ist im Vertrag festgelegt und nicht geändert.
+5. **Fremdwährung.** Zeilen in Fremdwährung kommen nie in den Sammelbeleg; sie bleiben im Import unter „Prüfen“ (`FREMDWAEHRUNG`) [gelesen: Plan, Mutant M07]. Für sie ist P5a nichts; der Weg ist P5b (siehe unten).
+6. **Gebührenbelege** (`UNKLAR`, Nr. 30b im Konzept) und Korrekturbelege sind nicht Teil von P5a und bleiben gesperrt [Test].
+
+## Geändert
+
+Worker (`/Users/jona/Desktop/worktrees/p5a-wt/KontoluxWorker`):
+- neu `regel/klaerung-bericht.js` (Prüfung), geändert `regel/beleg-klaeren.js` (Ausnahme in `klaerungBauen`/`ruecknahmeBauen`, Datum, Land, Marke, Handler), `docs/klaerung-p2-vertrag.md` (Abschnitt 17), `package.json` (neuer DATEV-Test im zweiten Lauf), dieser Bericht.
+- Tests: `test/klaerung-p5a-worker.test.mjs`, `test/klaerung-p5a-datev.test.mjs`, `test/klaerung-p5a-mutanten.test.mjs`.
+
+App (`/Users/jona/Desktop/worktrees/p5a-wt/Kontolux`):
+- `regel/klaerungsdialog-logik.js` (`istBerichtSammelbeleg`, Einteilung inklusive „Tag zurückgezogen“, Anfrage mit Land-Bestätigung, Deutung, Anleitungsfälle), `regel/klaerungsdialog-texte.js` (Texte, Gründe, sechs Anleitungen), `regel/klaerungsdialog-ui.js` (fester Zahltag statt Datumsfeldern, Land-Rückfrage, Hinweise, Einstiege mit Bestand), `regel/sammelklaerung.js` (Sammelbeleg als klärbar, nur mit Funktion).
+- `index.html` unverändert [Test gegen `phase1-merge`]; kein neues Modul, `loader.js` unverändert.
+- Tests: `scripts/test-klaerung-p5a-app.mjs`, `scripts/test-klaerung-p5a-mutanten.mjs`, `scripts/lib/klaerung-p5a-fixtures.mjs`.
+
+## Tests (Zahlen, rot getrennt)
+
+**Rot vor dem Bau (eigene Commits „Tests (rot)“):** Worker `test/klaerung-p5a-worker.test.mjs`: 24 Tests, 19 rot, 5 grün (die fünf grünen halten Ablehnungen, die schon vor dem Bau galten: Gebührenbeleg, Festschreibung, erneuter Import, Eingabeform, Ausgangslage). App `scripts/test-klaerung-p5a-app.mjs`: 17 Tests, 14 rot, 3 grün (Fixture, Schalter aus, `index.html` unverändert). Der DATEV-Test (2 Tests) und die Mutationstests wurden nach dem Bau geschrieben.
+
+**Neu, jetzt grün:** Worker 28 + 2 (DATEV, beide Lesemodi) + 26 (Mutationen: Gegenprobe plus 25 Mutanten, alle rot gemacht, darunter Summe, Satzliste, Status, Festschreibung, Idempotenz, Paarbildung/Leistungstag, Land, Echtheit, Rücknahme-Prüfung) = 56; App 17 + Mutationsskript mit 17 Mutanten (alle rot, Lauf in einer Kopie des Repos).
+
+**Voller Lauf Worker** (nach dem Bau, einmal): `node --test test/*.test.mjs` 2327 Tests, 2327 grün, 0 rot; zweiter Lauf mit `DATEV_LESEMODUS=zeitraum` 173 Tests grün, 0 rot; `scripts/test-skripte.mjs` 18 ok, 0 fehlgeschlagen, 0 übersprungen; `scripts/deploy-check.mjs` OK (Paritätswächter Kern App/Worker byte-gleich und erneut `npm test`). Die Basis `phase1-merge` habe ich nicht noch einmal komplett gemessen; es gibt in meinem Lauf keinen roten Test, der von der Basis stammen könnte.
+
+**App (relevante Skripte, einmal):** `test-klaerung-p5a-app`, `test-klaerungsdialog-logik` (14), `-ui` (46), `-einstiege` (26), `test-regel-sammelklaerung`, `test-regel-loader`, `test-eb-loader`, `test-ec-loader`, `test-2b2-app-a1-loader`, `test-2b2-app-rueckfall`, `test-gui-lib`, `test-regel-r1-zustimmung-gate`, `test-fixz-layout`, `test-politur-a-layout`, `pruefe-kern-paritaet`, `pruefe-kern-reinheit`, `pruefe-testdateien`: alle Exit 0. Das P3-Mutationsskript `test-klaerungsdialog-mutanten.mjs` (bestehend, 48 Mutanten) lief mit meinen Änderungen durch (alle rot), vor dem letzten Texteinschub („zählen sie doppelt“), der es nicht berührt. Der volle Lauf aller mehreren hundert App-Skripte lief nicht (siehe unten).
+
+## Zusammenspiel (geprüft)
+
+| Thema | Ergebnis |
+|---|---|
+| Klären, dann Tag zurückziehen (`zurueckziehen`) | Gegenbeleg spiegelt 19/7 %; der Kern bildet das Paar (`berichtStornoPaarIds`), keine Wirkung in Kz 81/86 und EÜR; Gesamtauswertung (Dashboard, USt-VA, EÜR, Hinweise, Warnungen) gleich der Auswertung ohne Import [Test, auch Kleinunternehmer] |
+| Erst zurückziehen, dann klären | abgelehnt (`bericht_zurueckgezogen`), auch wenn nur der Protokollvermerk oder nur der Gegenbeleg vorhanden ist [Test] |
+| Klärung zurücknehmen nach dem Rückzug | abgelehnt, nichts geändert [Test]; vor dem Rückzug: Rücknahme stellt den Beleg wieder her (gleiche Felder) und der Rückzug geht danach wie vorher [Test] |
+| `gegenprobeRueckzug` | geklärter Beleg mit Gegenbeleg: 0 Wirkungen übrig; derselbe Beleg mit anderem Leistungstag: Wirkungen bleiben übrig (Beweis für den festen Zahltag) [Test] |
+| M1-Abfrage „hängende Korrektur“ | Korrektur der App auf den Sammelbeleg: Klärung und Rücknahme abgelehnt (`bericht_korrektur_vorhanden`); nach der Klärung blockiert sie den Rückzug wie bisher (`korrektur_vorhanden`), nichts geschrieben [Test] |
+| Voranmeldung / EÜR | Kz 81: 20,00 € netto, 3,80 € Steuer; Kz 86: 10,00 € / 0,70 €; EÜR Kz 112: 30,00 €, Kz 140: 4,50 € im 4. Quartal 2026 (Beispiel 23,80 € + 10,70 €) [Test] |
+| DATEV | zwei Zeilen (23,80 und 10,70) mit gleicher Belegnummer, keine Warnung zu Steuersätzen; nach Klärung plus Rückzug gleicher Stapel wie ohne Import; beide Lesemodi (voll, zeitraum) [Test] |
+| Bericht-Deckung / erneuter Import | derselbe Import erneut ändert den geklärten Beleg nicht [Test]. Siehe unten: später eintreffende Webhook-Belege werden nicht gegen den Sammelbeleg abgeglichen |
+| Festschreibung | neue Festschreibung des Quartals, alter Monatsabschluss und zusätzliche Sperre am Beleg sperren Klärung (Vorschau meldet es schon) und Rücknahme [Test] |
+| Idempotenz, `update_time`, Besitz, Schalter | gleiche `anfrage_id` = `bereits_geklaert` mit einem Commit; falsche `update_time` = `beleg_geaendert`; fremder Beleg 404; Schalter aus 503; unbestätigtes Profil 409 [Test] |
+| Echtheit | falsche Signatur, geänderter `bericht`, Beleg nicht im Protokoll, geänderte oder neu signierte Pakete mit anderer Summe oder Zeilenzahl, falsche Paketsignatur, fehlendes Paket, fehlender Schlüssel (503): nichts geschrieben [Test] |
+
+## Kundenwirkung (Texte)
+
+Nur wirksam, wenn beide Schalter an sind: `klaerungsdialog` (Standard aus, App und Worker) und ein Bericht-Import, der überhaupt Sammelbelege erzeugt (`bericht_import`, Standard aus). Alle Texte stehen in `regel/klaerungsdialog-texte.js` (App), du-Form, Wortregeln per Test (kein „Steuerberater“, „korrekt“, „geprüft“, keine Sie-Form, keine Codes). Wichtige neue Texte:
+
+- Einleitung: „Dieser Beleg fasst Zahlungen aus deinem Plattform-Bericht zusammen, zu denen Kontolux keinen Verkauf aus der Verbindung zur Plattform (Webhook) kannte. Solange der Steuersatz offen ist, zählt der Beleg nicht in der Umsatzsteuer-Voranmeldung. … Stehen diese Zahlungen schon als einzelne Belege in Kontolux, zählen sie doppelt: Lass den Beleg dann offen.“
+- Datum: „Alle Zahlungen dieses Belegs stammen vom 14.10.2026. Dieser Tag gilt als Rechnungs- und Leistungstag und lässt sich hier nicht ändern.“ plus Knopf „Lag eine Leistung in einem anderen Monat?“ (Anleitung).
+- Rückfrage Land: „Im Bericht steht nicht, aus welchem Land deine Kunden bezahlt haben. Kontolux rechnet diese Zahlungen deshalb mit deutscher Umsatzsteuer. Bitte bestätige, dass das für diese Zahlungen gilt …“
+- Ergebnis: „Der Sammelbeleg bleibt Teil deines Bericht-Imports (fest) und lässt sich nur dort zurücknehmen, als ganzer Tag. Die Klärung kannst du hier zurücknehmen, solange der Tag nicht zurückgezogen ist.“
+- Sechs Anleitungen (Ausland, 16/5-%-Tag, Leistung in anderem Monat, Tag zurückgezogen, Korrektur vorhanden, nicht prüfbar), je mit nächstem Schritt. Sie nennen den Rückzug im Bericht-Import „sobald diese Funktion in deinem Konto freigeschaltet ist“: Die Oberfläche dafür baut parallel B15, hier ist sie noch nicht da, deshalb steht der Vorbehalt im Text.
+- Fenster „Beleg bearbeiten“ und Sammelklärung: eigene Hinweise mit Knopf zum Dialog.
+
+Die Texte sind nicht von Opus oder Jona gelesen. Rechtsstände in den Texten: Stand 01.12.2026 (16/5 % im 2. Halbjahr 2020; § 14c-Text des Workers Stand 30.11.2026) [nicht geprüft an Primärquellen].
+
+## Was NICHT geprüft ist
+
+- **Kein Browser, kein echter Worker, kein echtes Firestore.** App nur in jsdom mit echtem Kern und einer Attrappe des Workers (nach Vertrag Abschnitt 17); Worker nur gegen den In-Memory-Firestore. Layout, Handy-Breite, Tastatur und Fokus des neuen Dialogschritts „Land“ und des Knopfs „Lag eine Leistung in einem anderen Monat?“ nicht im Browser gesehen (der Dialograhmen ist der geprüfte aus P3).
+- Firestore-Regeln nur gelesen, Emulator nicht gelaufen.
+- Echte Berichtsdateien und echte Pakete aus der Produktion (alle Berichte nennen sie als offen); die Tests bauen den Sammelbeleg über den echten Import-Weg `regelPlattformbericht`, nicht aus echten Plattformdateien.
+- Produktionswerte der Schalter (`klaerungsdialog`, `bericht_import`, Kern-Modus) und das Secret `PLATTFORMBERICHT_HMAC_KEY` im Worker (ohne ihn: 503 `PLATTFORM_SCHLUESSEL_FEHLT`, fail-closed).
+- Kein Opus-Review der Texte und der Prüfung.
+- Der volle Lauf der gesamten App-Skripte (mehrere hundert) lief nicht; es liefen die für diesen Bau relevanten (siehe Tests).
+
+## Offene Zweifel, jeder mit Ausweg und Aufwand
+
+1. **Doppelzählung bei später eintreffenden Webhook-Belegen.** Kommt zu einer Zahlung des Sammelbelegs nachträglich noch ein Webhook-Beleg (Nachlieferung der Plattform), zählt sie nach der Klärung zusätzlich; vorher zählte der offene Sammelbeleg nicht. Heute schützt nur der Hinweis im Dialog („zählen sie doppelt: Lass den Beleg dann offen“). Ausweg für den Nutzer: Klärung zurücknehmen oder den Tag zurückziehen. Technischer Schutz (Abgleich neuer Webhook-Belege mit den Zahlungsreferenzen der Pakete, Warnung) wäre ein eigenes Paket: Worker etwa 2 PT plus Opus-Lesung.
+2. **Festes Datum (Zahltag).** Bei einer Leistung in einem anderen Monat bleibt der Sammelbeleg offen (Anleitung). Frei wählbare Leistungstage wären möglich, wenn der Rückzug das Wirkdatum des Gegenbelegs aus dem Leistungstag des Originals bildet (`stornoSteuer`, bisher Tag des Imports) und die Festschreibungs-Prüfung beider Zeiträume bleibt: Worker etwa 1 PT plus Tests und Opus-Lesung; kein Kern-Eingriff. Nicht gebaut, weil es die Rückzugs-Logik des Bericht-Imports ändert.
+3. **Satz je Zahlung statt je Tag.** Der Dialog verlangt die Beträge je Satz für den ganzen Sammelbeleg; wie sich die einzelnen Zahlungen verteilen, steht im Bericht. Eine Liste der Zahlungen im Dialog (Paketzeilen, in der App lesbar) mit Satzwahl je Zeile und automatischer Summe wären etwa 1 bis 1,5 PT (nur App).
+4. **Mehrere Tage mit gleichem Satz (Sammelbestätigung, K4).** Je Tag ein Dialog. App-Schleife über `beleg_klaeren` je Beleg mit einer gemeinsamen Bestätigung etwa 1,5 PT (Worker unverändert; 7 Anfragen je Beleg).
+5. **Ausland, Drittland, Firmenkunden, 16/5 %-Tage:** Anleitung (offen, Einzelerfassung plus Rückzug). Kern-Fälle sind Projekt P7 (8 bis 15 PT).
+6. **Fremdwährung, ZUSATZBETRAG, MOEGLICHERWEISE_GEDECKT u. a. (Prüfen-Zeilen des Imports):** nicht Teil von P5a; Weg ist P5b (`zeile_entscheiden`, 5 bis 8 PT laut Konzept).
+7. **Gebührenbelege mit Steuerart `UNKLAR`:** weiter gesperrt, nur ganzer Tag zurückziehen (Konzept Nr. 30b). Weg wäre dieselbe Ausnahme mit anderer Prüfung (Eingang, Steuerart statt Sätze), etwa 1 PT.
+8. **Rückzug-Oberfläche in der App fehlt noch** (B15 parallel). Die Anleitungen verweisen mit Vorbehalt darauf. Der Worker-Rückzug ist getestet.
+9. **Wortlaut § 14c** („im Shop“) passt für Berichtszahlungen nur ungefähr; Wortlaut kommt aus dem Vertrag. Anpassung wäre ein Text-Änderung in Worker und App zugleich (etwa 0,25 PT).
+10. **Merge:** Konflikte erwartet in `regel/klaerungsdialog-*.js` und `regel/sammelklaerung.js`, falls B15 oder die Testumgebung dieselben Stellen anfassen; `index.html` unverändert.
+
+## Browser-Gate (vor dem Einschalten; Worker `klaerungsdialog` und `bericht_import` an, App-Schalter `klaerungsdialog` an, Testkonto)
+
+1. Schalter aus: Belegarchiv, Sammelklärung und Fenster wie vorher; Netzwerk-Reiter ohne `/migration`.
+2. Testbericht mit zwei Zahlungen ohne Webhook-Beleg importieren (Land DE und ein Tag ohne Land): Sammelbeleg erscheint, Zeile mit „Beleg klären“, Dialog mit festem Tag, Beträge je Satz, Vorschau (Zahl der Zahlungen), Rückfrage Land beim Tag ohne Land, (j/n), Ergebnis. Auf 375 px, 768, 1280; Tab/Escape/Fokus.
+3. Danach Voranmeldung (Kz 81/86), EÜR, DATEV-Export (zwei Zeilen); Fenster „Beleg bearbeiten“ gesperrt.
+4. Rücknahme; Rückzug des Tages nach Klärung (Gesamtwerte wie ohne Import); Klären nach Rückzug (Anleitung statt Sackgasse).
+5. Kleinunternehmer-Konto: Warnung § 14c. Zahlung aus dem Ausland im Bericht: Anleitung.
+6. Texte von Opus (Laien) lesen lassen.
