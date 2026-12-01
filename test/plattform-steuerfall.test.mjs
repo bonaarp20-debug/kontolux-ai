@@ -16,7 +16,7 @@ import { kodiereFelder, dekodiereFelder } from '../regel/firestore.js';
 import {
   kundenlandAusEvent, plattformSteuerAusEvent, plattformAuswerten, plattformFall, plattformCacheLeeren, landCode, ustIdBereinigen,
   PLATTFORM_DATEN_SCHLUESSEL, GEGENPARTEI_SCHLUESSEL, PLATTFORM_STEUER_SCHLUESSEL, ZEILE_SCHLUESSEL, POSITION_SCHLUESSEL, LEISTUNG_SCHLUESSEL,
-  BEZUG_SCHLUESSEL, HINWEIS_CODES, HINWEIS_LAND_FEHLT, hinweisAusland,
+  BEZUG_SCHLUESSEL, HINWEIS_CODES, HINWEIS_LAND_FEHLT, hinweisAusland, VERSAND_SCHLUESSEL,
 } from '../regel/plattform.js';
 import { plattformDatenPruefen, SIG_FELD, GRUENDE } from '../regel/plattform-signatur.js';
 import { TEST_SCHLUESSEL } from './plattform-signatur-hilfe.mjs';
