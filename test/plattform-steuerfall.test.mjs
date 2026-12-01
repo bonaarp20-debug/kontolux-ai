@@ -195,6 +195,7 @@ function pruefeFeldliste(pd, wo) {
     for (const k of Object.keys(pd.plattform_steuer)) assert.ok(PLATTFORM_STEUER_SCHLUESSEL.includes(k), `${wo}: plattform_steuer.${k}`);
     for (const z of pd.plattform_steuer.zeilen || []) for (const k of Object.keys(z)) assert.ok(ZEILE_SCHLUESSEL.includes(k), `${wo}: zeile.${k}`);
     for (const z of pd.plattform_steuer.positionen || []) for (const k of Object.keys(z)) assert.ok(POSITION_SCHLUESSEL.includes(k), `${wo}: position.${k}`);
+    for (const z of pd.plattform_steuer.versand || []) for (const k of Object.keys(z)) assert.ok(VERSAND_SCHLUESSEL.includes(k), `${wo}: versand.${k}`);
   }
   if (pd.leistung) for (const k of Object.keys(pd.leistung)) assert.ok(LEISTUNG_SCHLUESSEL.includes(k));
   if (pd.bezug) for (const k of Object.keys(pd.bezug)) assert.ok(BEZUG_SCHLUESSEL.includes(k));
@@ -664,4 +665,43 @@ test('POLITUR-B: gefälschtes Original (Client schreibt plattform_daten mit pass
   assert.equal(erst.d.plattform_daten.bezug.beleg_id, undefined);
   assert.ok(erst.d.plattform_daten.hinweise.includes('original_ungeprueft'));
   assert.deepEqual(await plattformDatenPruefen(env, uid, erst.id, erst.d.plattform_daten, erst.d[SIG_FELD]), { ok: true, v: 1 }, 'Erstattung selbst signiert');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Klärungsweg P3 (Worker): Versandanteil je Satz in plattform_steuer (K1), nur bei Schalter klaerungsdialog (Konto auf der Liste, Kern nicht aus)
+// ═══════════════════════════════════════════════════════════════════════════════
+async function versandBeleg(cfg, uid = uidNeu('vers')) {
+  env = { ...BASIS_ENV };
+  setzeFeatures(cfg);
+  einrichten(uid);
+  assert.equal((await shopify(uid, 'orders/paid', FX('shopify-de-zwei-saetze'))).status, 200);
+  const b = belege(uid).find(({ d }) => d.rechnungsnr === '#1003');
+  assert.ok(b, 'Beleg fehlt');
+  return { uid, b };
+}
+test('K1 Webhook: Schalter klaerungsdialog an = Versandanteil je Satz im signierten plattform_daten; sonst Dokument byte-gleich wie bisher (plattform an, Schalter aus, fehlt, Konto nicht auf der Liste, Kern aus)', async () => {
+  const an = await versandBeleg({ kern_max: 'schatten', features: { plattform: 'an', klaerungsdialog: 'an' } });
+  const ps = an.b.d.plattform_daten.plattform_steuer;
+  assert.deepEqual(ps.versand, [{ satz_bp: 1900, brutto_cent: 595, netto_cent: 500, ust_cent: 95 }]);
+  assert.deepEqual(await plattformDatenPruefen(env, an.uid, an.b.id, an.b.d.plattform_daten, an.b.d[SIG_FELD]), { ok: true, v: 1 }, 'Signatur über die neue Form');
+  pruefeFeldliste(an.b.d.plattform_daten, 'versand');
+  for (const k of Object.keys(ps.versand[0])) assert.ok(POSITION_SCHLUESSEL.includes(k));
+  const alle = JSON.stringify(an.b.d.plattform_daten);
+  for (const s of SENSIBEL) assert.ok(!alle.includes(s), s);
+  // Rückfall: gleiche Bestellung ohne Versandfeld, sonst Byte für Byte gleich
+  const { versand, ...psOhne } = ps;
+  const soll = { ...an.b.d.plattform_daten, plattform_steuer: psOhne };
+  const fremdUid = 'fremdesKonto000000000001';
+  for (const cfg of [
+    { kern_max: 'schatten', features: { plattform: 'an', klaerungsdialog: 'aus' } },
+    { kern_max: 'schatten', features: { plattform: 'an' } },
+    { kern_max: 'schatten', features: { plattform: 'an', klaerungsdialog: 'an' }, features_konten: { klaerungsdialog: [fremdUid] } },
+    { kern_max: 'aus', features: { plattform: 'an', klaerungsdialog: 'an' } },
+  ]) {
+    const x = await versandBeleg(cfg);
+    assert.equal(x.b.d.plattform_daten.plattform_steuer.versand, undefined, JSON.stringify(cfg));
+    assert.deepEqual(x.b.d.plattform_daten, soll, JSON.stringify(cfg));
+    assert.equal(JSON.stringify(x.b.d.plattform_daten).includes('"versand":'), false);
+    assert.deepEqual(await plattformDatenPruefen(env, x.uid, x.b.id, x.b.d.plattform_daten, x.b.d[SIG_FELD]), { ok: true, v: 1 });
+  }
 });

@@ -200,3 +200,19 @@ test('Rückfall: URL erneuern und Trennen: Trennen löscht das Dokument samt Fre
   assert.equal((await settings({ action: 'trennen_jetzt', plattform: 'shopify' })).status, 200);
   assert.equal(docs.has(pfad('shopify')), false);
 });
+
+test('Widerruf ohne bestehende Freigabe (Schalter aus oder an): nichts geschrieben (auch updated_at bleibt), Antwort keine; mit Freigabe wird geschrieben und gelöscht', async () => {
+  for (const [schalterB, name] of [[false, 'Schalter aus'], [true, 'Schalter an']]) {
+    einrichten({ schalterA: schalterB, schalterB, freigabe: false });
+    shopify().updated_at = { timestampValue: '2026-11-01T10:00:00.000Z' };
+    const vorher = JSON.stringify(shopify());
+    const r = await settings({ action: 'mischsatz_b_freigabe', plattform: 'shopify', aktiv: false });
+    assert.equal(r.status, 200, name); assert.equal(r.body.freigabe, 'keine', name);
+    assert.equal(JSON.stringify(shopify()), vorher, `${name}: Dokument unverändert`);
+  }
+  einrichten({ schalterA: false, schalterB: false, freigabe: true });
+  shopify().updated_at = { timestampValue: '2026-11-01T10:00:00.000Z' };
+  assert.equal((await settings({ action: 'mischsatz_b_freigabe', plattform: 'shopify', aktiv: false })).status, 200);
+  assert.equal(shopify().mischsatz_b_bestaetigt_am, undefined);
+  assert.notEqual(shopify().updated_at.timestampValue, '2026-11-01T10:00:00.000Z', 'mit Freigabe: updated_at wird gesetzt');
+});
