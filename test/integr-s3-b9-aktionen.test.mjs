@@ -11,9 +11,7 @@ import { kernOptionenFuer } from '../regel/gemeinsam.js';
 import { zeile, anfrage, welt, deps, ENV, UID, TAG, DATEI, P, CONFIG_AN, PROFIL_REGEL, BEST_RC, JETZT, sha, belegIdOrakel, importIdOrakel, anfrageId } from './integr-s3-b9-helfer.mjs';
 
 const IMP = importIdOrakel({});
-// Seit dem Abschluss von B9 ist zurueckziehen für alle Steuerfälle gesperrt (Bericht-Storno fehlt im Kern, siehe integr-s3-b9-zurueck-sperre.test.mjs). Die innere Logik wird hier nur mit der
-// Test-Tür deps.berichtStornoVorhanden === true geprüft; sie bleibt für den späteren Kern-Zweig Bericht-Storno erhalten.
-const TUER = { deps: { berichtStornoVorhanden: true } };
+// zurueckziehen: seit dem Paket Bericht-Storno (Kern 2026.11.28-29) frei für jeden Steuerfall, den die Gegenprobe bestätigt; die Wirkung auf die Gesamtauswertung steht in integr-s3-bericht-storno.test.mjs.
 const post = async (fs, body, o = {}) => { const r = await regelPlattformbericht(structuredClone(body), o.env ?? ENV, {}, deps(fs, o.deps || {})); return { status: r.status, j: await r.json() }; };
 const ORIG = (extra = {}) => ({ typ: 'rechnung_ausgehend', betrag: 119, betrag_netto: 100, mwst_satz: '19', kategorie: 'Einnahmen 19%', bezahlt: true, bezahlt_am: '2026-10-10', quelle: 'stripe_webhook', rechnungsnr: '', absender: 'Kunde', createdAt: '2026-10-10T09:00:00.000Z', plattform_ref: 'stripe:pi_TEST_0001', ...extra });
 const verkauf = (o = {}) => zeile({ ref: 'txn_TEST_0001', brutto: 11900, gebuehr: -1190, bezug_ref: 'pi_TEST_0001', auszahlung_ref: 'po_TEST_0001', ...o });
@@ -107,7 +105,7 @@ test('nachtrag: zweiter Aufruf nichts_zu_buchen; unbekannter Import 404; z nicht
 
 // ── zurueckziehen ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-test('zurueckziehen (nur mit Test-Tür; im Betrieb gesperrt) (DE_UST_AUSGEWIESEN): Storno-Gegenbeleg beleg_pbs_ mit Datum und Nummer des Originaltags, Tagesbewegung gegengebucht, Index bereinigt, Pakete unverändert, Kern hebt die Vorsteuer auf', async () => {
+test('zurueckziehen (DE_UST_AUSGEWIESEN): Storno-Gegenbeleg beleg_pbs_ mit Datum und Nummer des Originaltags, Tagesbewegung gegengebucht, Index bereinigt, Pakete unverändert, Kern hebt die Vorsteuer in der Gesamtauswertung auf', async () => {
   const fs = welt({ steuerart: 'DE_UST_AUSGEWIESEN' });
   const { z } = await gebuehrTag(fs);
   const orig = alle(fs, 'dokumente').find((p) => p.includes('beleg_pb_')).split('/').pop();
@@ -117,7 +115,7 @@ test('zurueckziehen (nur mit Test-Tür; im Betrieb gesperrt) (DE_UST_AUSGEWIESEN
   const settingsVorher = fs.lies(P.settings)[`ausgabe_${TAG}`];
   assert.equal(settingsVorher, 11.9);
   fs.log.commits = 0;
-  const r = await post(fs, basis('zurueckziehen', { import_id: IMP, tag: TAG }), TUER);
+  const r = await post(fs, basis('zurueckziehen', { import_id: IMP, tag: TAG }));
   assert.equal(r.status, 200, JSON.stringify(r.j));
   assert.equal(fs.log.commits, 1, 'ein Commit je Tag');
   const sid = await stornoBelegId({ uid: UID, beleg_id: orig });
@@ -135,11 +133,11 @@ test('zurueckziehen (nur mit Test-Tür; im Betrieb gesperrt) (DE_UST_AUSGEWIESEN
   assert.equal(s.steuer.wirkdatum, TAG);
   assert.equal(await belegSigPruefen(ENV, UID, { id: sid, daten: s }), true);
   assert.deepEqual(await stornoBelegPruefen({ id: sid, daten: s, uid: UID, protokollBelegIds: fs.lies(P.protokoll(IMP)).beleg_ids, sigPruefen }), { echt: true, grund: null });
-  // Kern-Nachbau (O9): Original und Storno heben sich in der Umsatzsteuer auf
+  // Gesamtauswertung (BI H1, vorher nur Kz 66 je Beleg einzeln gerechnet): Original und Storno zusammen haben keine Wirkung
   const opt = kernOptionenFuer(CONFIG_AN);
-  const w = [...Steuerkern.belegWirkungen({ schema_version: 2, id: orig, ...origDok }, PROFIL_REGEL, opt), ...Steuerkern.belegWirkungen({ schema_version: 2, id: sid, ...s }, PROFIL_REGEL, opt)].filter((x) => x.welt === 'ust' && x.kz === 66);
-  assert.equal(w.length, 2);
-  assert.equal(w.reduce((a, x) => a + x.netto_cent, 0) + w.reduce((a, x) => a + x.ust_cent, 0), 0, 'Vorsteuer heben sich auf');
+  const paar = Steuerkern.alleWirkungen([{ schema_version: 2, id: orig, ...origDok }, { schema_version: 2, id: sid, ...s }], PROFIL_REGEL, opt);
+  assert.deepEqual(paar, [], 'Original und Storno: keine Wirkung (keine Vorsteuer, keine EÜR-Ausgabe, nichts "nicht berücksichtigt")');
+  assert.equal(Steuerkern.alleWirkungen([{ schema_version: 2, id: orig, ...origDok }], PROFIL_REGEL, opt).filter((x) => x.welt === 'ust' && x.kz === 66).length, 1, 'Probe: das Original allein hat Vorsteuer');
   // Tagesbewegung gegengebucht
   assert.equal(fs.lies(P.settings)[`ausgabe_${TAG}`], 0);
   assert.equal(fs.lies(P.tb(sid)).betrag, -11.9);
@@ -156,7 +154,7 @@ test('zurueckziehen (nur mit Test-Tür; im Betrieb gesperrt) (DE_UST_AUSGEWIESEN
   void z;
   // zweiter Aufruf: nichts zu tun
   const vorher = abbild(fs);
-  const r2 = await post(fs, basis('zurueckziehen', { import_id: IMP, tag: TAG }), TUER);
+  const r2 = await post(fs, basis('zurueckziehen', { import_id: IMP, tag: TAG }));
   assert.deepEqual([r2.status, r2.j.ergebnis], [200, 'nichts_zu_tun']);
   assert.equal(abbild(fs), vorher);
   // erneuter Import derselben Zeilen: die Belege existieren schon (deterministische IDs): BELEG_VORHANDEN, nichts geschrieben
@@ -165,24 +163,24 @@ test('zurueckziehen (nur mit Test-Tür; im Betrieb gesperrt) (DE_UST_AUSGEWIESEN
   assert.equal(abbild(fs), vorher);
 });
 
-test('zurueckziehen: Belege, die der Kern nicht spiegeln kann (RC_13B_EU, STEUERFREI_LAUT_ANBIETER, Korrekturbelege), werden nicht still "zurückgezogen": 409 NICHT_ZURUECKZIEHBAR, nichts geschrieben', async () => {
+test('zurueckziehen: auch RC_13B_EU und STEUERFREI_LAUT_ANBIETER werden zurückgezogen (der Kern rechnet das Paar auf null), vorher 409 kern_kann_nicht_spiegeln', async () => {
   for (const art of ['RC_13B_EU', 'STEUERFREI_LAUT_ANBIETER']) {
     const fs = welt({ steuerart: art });
     await gebuehrTag(fs, art);
-    const vorher = abbild(fs);
-    const r = await post(fs, basis('zurueckziehen', { import_id: IMP, tag: TAG }), TUER);
-    assert.deepEqual([r.status, r.j.fehler[0].code, r.j.grund], [409, 'NICHT_ZURUECKZIEHBAR', 'kern_kann_nicht_spiegeln'], art);
-    assert.equal(abbild(fs), vorher, art);
+    const r = await post(fs, basis('zurueckziehen', { import_id: IMP, tag: TAG }));
+    assert.equal(r.status, 200, art + JSON.stringify(r.j));
+    assert.equal(r.j.ergebnis, 'zurueckgezogen', art);
+    assert.equal(r.j.storno_belege.length, 1, art);
   }
 });
 
-test('zurueckziehen: Einnahme-Sammelbeleg und UNKLAR-Gebühr (Steuerfall UNBEKANNT, ohne Summenwirkung) werden gegengebucht, Einnahmen sinken wieder', async () => {
+test('zurueckziehen: Einnahme-Sammelbeleg und UNKLAR-Gebühr (Steuerfall UNBEKANNT) werden gegengebucht, Einnahmen sinken wieder', async () => {
   const fs = welt({ steuerart: 'UNKLAR' });
   const z = verkauf({ gebuehr: -114 });
   const r = await post(fs, anfrage('buchen', [z], { bestaetigungen: { ...best('UNKLAR', 114), einnahme_fehlt: true } }));
   assert.equal(r.j.ergebnis, 'gebucht', JSON.stringify(r.j));
   assert.equal(fs.lies(P.tagesdaten()).einnahmen, 119);
-  const z1 = await post(fs, basis('zurueckziehen', { import_id: IMP, tag: TAG }), TUER);
+  const z1 = await post(fs, basis('zurueckziehen', { import_id: IMP, tag: TAG }));
   assert.equal(z1.status, 200, JSON.stringify(z1.j));
   assert.equal(z1.j.storno_belege.length, 2);
   assert.equal(fs.lies(P.tagesdaten()).einnahmen, 0);
@@ -193,13 +191,13 @@ test('zurueckziehen: Einnahme-Sammelbeleg und UNKLAR-Gebühr (Steuerfall UNBEKAN
 test('zurueckziehen: nur nicht festgeschrieben (NICHT_ZURUECKZIEHBAR mit grund festgeschrieben), nur gebuchte Tage, unbekannter Import 404, gefälschter Beleg stoppt', async () => {
   const fs = welt({ steuerart: 'DE_UST_AUSGEWIESEN' });
   const b = () => basis('zurueckziehen', { import_id: IMP, tag: TAG });
-  assert.deepEqual([(await post(fs, b(), TUER)).status, (await post(fs, b(), TUER)).j.fehler[0].code], [404, 'IMPORT_UNBEKANNT']);
+  assert.deepEqual([(await post(fs, b())).status, (await post(fs, b())).j.fehler[0].code], [404, 'IMPORT_UNBEKANNT']);
   await gebuehrTag(fs);
-  const andererTag = await post(fs, basis('zurueckziehen', { import_id: IMP, tag: '2026-10-15' }), TUER);
+  const andererTag = await post(fs, basis('zurueckziehen', { import_id: IMP, tag: '2026-10-15' }));
   assert.deepEqual([andererTag.status, andererTag.j.fehler[0].code, andererTag.j.grund], [409, 'NICHT_ZURUECKZIEHBAR', 'nicht_gebucht']);
   fs.setze(P.festschreibung('euer-2026-10'), { status: 'festgeschrieben' });
   const vorher = abbild(fs);
-  const fest = await post(fs, b(), TUER);
+  const fest = await post(fs, b());
   assert.deepEqual([fest.status, fest.j.fehler[0].code, fest.j.grund, fest.j.zeitraum], [409, 'NICHT_ZURUECKZIEHBAR', 'festgeschrieben', 'euer-2026-10']);
   assert.equal(abbild(fs), vorher);
   fs.docs.delete(P.festschreibung('euer-2026-10'));
@@ -207,7 +205,7 @@ test('zurueckziehen: nur nicht festgeschrieben (NICHT_ZURUECKZIEHBAR mit grund f
   const id = alle(fs, 'dokumente').find((p) => p.includes('beleg_pb_')).split('/').pop();
   const alt = fs.lies(P.beleg(id)); fs.setze(P.beleg(id), { ...alt, bericht: { ...alt.bericht, zeilen_anzahl: 99 } });
   const v2 = abbild(fs);
-  const unecht = await post(fs, b(), TUER);
+  const unecht = await post(fs, b());
   assert.deepEqual([unecht.status, unecht.j.fehler[0].code, unecht.j.grund], [409, 'NICHT_ZURUECKZIEHBAR', 'beleg_unecht']);
   assert.equal(abbild(fs), v2);
 });

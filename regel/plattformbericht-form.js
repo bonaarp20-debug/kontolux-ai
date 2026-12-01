@@ -217,7 +217,7 @@ const FELDER = {
   nachtrag: ['plattform', 'konto_ref', 'import_id', 'tag', 'z', 'bestritten', 'bestaetigungen'],
   auszahlung_bank: ['plattform', 'konto_ref', 'auszahlung_ref', 'bank', 'zugeordnet_durch', 'nutzer_bestaetigt'],
   monat_vollstaendig: ['plattform', 'konto_ref', 'monat', 'vollstaendig', 'import_ids', 'offene_punkte_bestaetigt'],
-  zurueckziehen: ['plattform', 'konto_ref', 'import_id', 'tag'],
+  zurueckziehen: ['plattform', 'konto_ref', 'import_id', 'tag', 'grund'],
   einstellungen: ['plattform', 'original_archiv', 'hinweis_version', 'erinnerung_mail', 'erinnerung_hinweis_version', 'erinnerung_hinweis_gesehen', 'ku_13b_hinweis_bestaetigt', 'ku_13b_hinweis_version',
     'regeln_setzen', 'regeln_loeschen', 'konto_ref_liste'],
 };
@@ -370,6 +370,8 @@ export function anfrageFormPruefen(body) {
   } else if (aktion === 'zurueckziehen') {
     if (typeof a.import_id !== 'string' || !HEX32.test(a.import_id)) return nein(fe('FORM', 'import_id'));
     if (!istTag(a.tag)) return nein(fe('FORM', 'tag'));
+    // optional (Paket Bericht-Storno, BI N3): Grund des Rückzugs wie beim Kassen-Storno 5 bis 300 Zeichen (nach Trim), keine Steuerzeichen; steht als storno_grund am Gegenbeleg
+    if (a.grund !== undefined && (typeof a.grund !== 'string' || a.grund.trim().length < 5 || a.grund.trim().length > 300 || /[\u0000-\u001f\u007f]/.test(a.grund))) return nein(fe('FORM', 'grund'));
   } else if (aktion === 'auszahlung_bank') {
     if (typeof a.auszahlung_ref !== 'string' || !REF.test(a.auszahlung_ref)) return nein(fe('FORM', 'auszahlung_ref'));
     if (!istObj(a.bank)) return nein(fe('FORM', 'bank'));

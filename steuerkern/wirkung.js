@@ -3028,9 +3028,87 @@ function korrekturKontext(akzeptiert, origVon, profil, opt) {
   return { vorher, vorLeistungAbzug, vorLeistungKorrekturen };
 }
 
+// KERN-29 (Bericht-Storno, Stufe 3 Paket 3, Opus-Gegenlesung BI H1): Ein Plattform-Bericht-Import, den der Nutzer zurückzieht, ist ein Erfassungsfehler. Der Worker legt
+// dazu je Berichtbeleg (ID beleg_pb_...) einen Gegenbeleg an (ID beleg_pbs_..., beleg_art storno, Grund rueckabwicklung, Positionen genau gespiegelt, Wirkdatum = Tag des
+// Originals). Beide zusammen sollen in der Gesamtauswertung KEINE Wirkung haben, in jedem Steuerfall (auch UNBEKANNT und ausgeschlossen): Das Paar wird im Speicher als
+// wirkungslos behandelt (wie ein stornierter Altbeleg, steuer.wirkungslos), gespeichert wird nichts. Der Rückzahlungsweg R-KOR-13 (Storno eines bezahlten Belegs, § 17 UStG)
+// passt nicht: nichts wurde zurückgezahlt, die Erfassung war falsch. Fail-safe: Jede Voraussetzung, die nicht genau stimmt, lässt das Paar wie im Kern -28. Ohne Belege mit
+// dem Präfix beleg_pbs_ ändert sich nichts (Rückfall scripts/test-steuerkern-bericht-storno.mjs). Der Kern prüft keine Signatur: beleg_pbs_ legt nur der Worker an (App-Regel).
+const BERICHT_BELEG_PRAEFIX = 'beleg_pb_';
+const BERICHT_STORNO_PRAEFIX = 'beleg_pbs_';
+// herkunft.weg der Berichtbelege: der Schreibweg des Workers setzt 'plattformbericht', die Korrekturbelege aus nachtrag 'plattformbericht_<Plattform>'
+const berichtWeg = (h) => istObjekt(h) && typeof h.weg === 'string' && (h.weg === 'plattformbericht' || h.weg.startsWith('plattformbericht_'));
+function berichtStornoSpiegelt(s, os) {
+  if (s.steuerfall !== os.steuerfall || s.richtung !== os.richtung || s.waehrung !== os.waehrung) return false;
+  if (!Array.isArray(s.zahlungen) || s.zahlungen.length !== 0) return false;
+  if (!Array.isArray(s.positionen) || !Array.isArray(os.positionen) || s.positionen.length === 0 || s.positionen.length !== os.positionen.length) return false;
+  for (let i = 0; i < os.positionen.length; i++) {
+    const a = s.positionen[i];
+    const o = os.positionen[i];
+    if (!istObjekt(a) || !istObjekt(o) || !istCent(a.netto_cent) || !istCent(a.ust_cent) || !istCent(o.netto_cent) || !istCent(o.ust_cent)) return false;
+    if (a.netto_cent + o.netto_cent !== 0 || a.ust_cent + o.ust_cent !== 0 || (a.satz_bp ?? null) !== (o.satz_bp ?? null)) return false;
+  }
+  const ss = s.summe;
+  const so = os.summe;
+  return istObjekt(ss) && istObjekt(so) && istCent(ss.netto_cent) && istCent(ss.ust_cent) && istCent(ss.brutto_cent) && istCent(so.netto_cent) && istCent(so.ust_cent) && istCent(so.brutto_cent)
+    && ss.netto_cent + so.netto_cent === 0 && ss.ust_cent + so.ust_cent === 0 && ss.brutto_cent + so.brutto_cent === 0;
+}
+function berichtStornoPaare(belege) {
+  const mit = (b) => istObjekt(b) && istObjekt(b.steuer) && typeof b.id === 'string' && b.id !== '';
+  if (!belege.some((b) => mit(b) && b.id.startsWith(BERICHT_STORNO_PRAEFIX))) return new Set(); // Rückfall: ohne beleg_pbs_ nichts zu tun
+  const zaehler = new Map();
+  const nachId = new Map();
+  for (const b of belege) {
+    if (!mit(b) || b.steuer.wirkungslos === true || b.steuer.steuerfall === 'PRIVAT') continue;
+    zaehler.set(b.id, (zaehler.get(b.id) || 0) + 1);
+    nachId.set(b.id, b);
+  }
+  const bezugVon = (s) => (istObjekt(s.bezug) ? (s.bezug.storniert_beleg_id || s.bezug.korrigiert_beleg_id) : null);
+  const kandidaten = new Map(); // Storno-Beleg -> Original-Beleg
+  const jeOriginal = new Map(); // Original-ID -> Anzahl Kandidaten
+  for (const b of belege) {
+    if (!mit(b) || !b.id.startsWith(BERICHT_STORNO_PRAEFIX) || zaehler.get(b.id) !== 1 || nachId.get(b.id) !== b) continue;
+    const s = b.steuer;
+    if (s.beleg_art !== 'storno' || s.korrektur_grund !== 'rueckabwicklung' || !berichtWeg(s.herkunft)) continue;
+    const key = istObjekt(s.bezug) ? s.bezug.storniert_beleg_id : null;
+    if (typeof key !== 'string' || !key.startsWith(BERICHT_BELEG_PRAEFIX) || zaehler.get(key) !== 1) continue;
+    const o = nachId.get(key);
+    if (!o || o.id !== key || !berichtWeg(o.steuer.herkunft) || o.steuer.beleg_art === 'storno') continue;
+    const os = o.steuer;
+    const tag = istObjekt(os.leistung) && istDatum(os.leistung.bis) ? os.leistung.bis : (istDatum(os.rechnungsdatum) ? os.rechnungsdatum : (istDatum(os.wirkdatum) ? os.wirkdatum : null));
+    if (tag === null || s.wirkdatum !== tag || !berichtStornoSpiegelt(s, os)) continue;
+    kandidaten.set(b, o);
+    jeOriginal.set(key, (jeOriginal.get(key) || 0) + 1);
+  }
+  for (const [b, o] of [...kandidaten]) if (jeOriginal.get(o.id) > 1) kandidaten.delete(b); // zwei Stornos auf dasselbe Original: keines hebt auf
+  // Eine andere lebende Korrektur auf Original oder Storno bliebe hängen (sie bezieht sich auf einen Beleg ohne Wirkung): dann bleibt das Paar wie im Kern -28.
+  for (let geaendert = true; geaendert;) {
+    geaendert = false;
+    const neutral = new Set();
+    for (const [b, o] of kandidaten) { neutral.add(b); neutral.add(o); }
+    for (const [b, o] of [...kandidaten]) {
+      const haengt = belege.some((x) => mit(x) && x !== b && !neutral.has(x) && x.steuer.wirkungslos !== true && KORREKTUR_ARTEN.includes(x.steuer.beleg_art) && (bezugVon(x.steuer) === o.id || bezugVon(x.steuer) === b.id));
+      if (haengt) { kandidaten.delete(b); geaendert = true; }
+    }
+  }
+  const neutral = new Set();
+  for (const [b, o] of kandidaten) { neutral.add(b); neutral.add(o); }
+  return neutral;
+}
+function berichtStornoNeutralisieren(belege) {
+  const neutral = berichtStornoPaare(belege);
+  if (neutral.size === 0) return belege; // dieselbe Liste: ohne Paar ändert sich nichts
+  return belege.map((b) => (neutral.has(b) ? { ...b, steuer: { ...b.steuer, wirkungslos: true } } : b));
+}
+// IDs der Belege, die ein Paar bilden (Berichtbeleg und Storno-Gegenbeleg, die sich aufheben). Für Auswertungen außerhalb des Kerns, die dieselbe Paarbildung brauchen (DATEV-Export des Workers).
+export function berichtStornoPaarIds(belege) {
+  if (!Array.isArray(belege)) return [];
+  return [...berichtStornoPaare(belege)].map((b) => b.id).sort();
+}
+
 export function alleWirkungen(belege, profil, optionen) {
   if (!Array.isArray(belege)) return [];
-  const sortiert = belege.slice().sort(vergleicheBelege);
+  const sortiert = berichtStornoNeutralisieren(belege.slice().sort(vergleicheBelege));
   // N8: Eine Beleg-ID darf nur einmal vorkommen; bei Doppelungen würde alles doppelt gezählt: alle Belege dieser ID werden ausgeschlossen
   const idZaehler = new Map();
   for (const b of sortiert) {
