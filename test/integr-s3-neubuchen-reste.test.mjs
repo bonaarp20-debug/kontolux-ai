@@ -62,6 +62,7 @@ test('S-1: Erstattung re_X per Bericht gebucht und zurückgezogen: die manuelle 
   const ein = async () => doppelteErstattungMitRef(await schichtFuer(deps(fs, {})), UID, { ref: 'stripe:re_TEST_0001', quelle: 'stripe_webhook', art: 'erstattung', betragCent: 2000, tag: TAG }, 'webhook_x');
   assert.notEqual(await ein(), null, 'vor dem Rückzug ein Duplikat');
   assert.equal((await post(fs, zieh())).j.ergebnis, 'zurueckgezogen'); assert.equal(await ein(), null, 'nach dem Rückzug kein Duplikat');
+  for (const pf of fs.pfade(`users/${UID}/dokumente/beleg_pbs_`)) fs.setze(pf, { ...fs.lies(pf), deleted: true }); assert.notEqual(await ein(), null, 'ein als gelöscht markierter Gegenbeleg hebt den Rückzug nicht auf: Original gilt wieder');
 });
 
 // ---- S-2: zwei Imports am selben Tag, einer wird zurückgezogen (Generationswechsel durch fremden Import) ----
