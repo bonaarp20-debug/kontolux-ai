@@ -239,3 +239,11 @@ test('Gebühr 19 % bei Anbieter im Ausland (Stripe IE): ohne Bestätigung abgele
 test('Hinweis „möglicherweise doppelt“ nennt die Umsatzsteuer-Voranmeldung', () => {
   assert.match(DOPPELT_HINWEIS, /Umsatzsteuer-Voranmeldung/);
 });
+
+test('Schalter aus: der Shopify-Beleg trägt keine zweite Referenz und keine Marke (Dokument wie vorher)', async () => {
+  aufbauWebhook({ schalter: false });
+  const o = shopifySigniert('orders/paid', { id: 4711, name: '#1001', total_price: '119.00', total_tax: '19.00', currency: 'EUR', email: 'k@example.com', processed_at: '2026-10-14T09:00:00Z', line_items: [{ title: 'Tasse' }] }, SH);
+  await post('shopify', o.body, o.headers);
+  const d = dek(belege('shopify_webhook')[0]);
+  assert.equal(d.plattform_ref, 'shopify:4711'); assert.equal(d.plattform_ref_alt, undefined); assert.equal(d.moeglicherweise_doppelt, undefined);
+});

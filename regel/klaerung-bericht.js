@@ -73,6 +73,8 @@ async function schalterAn({ token, fetchFn, uid }) {
   konfigCache.set(uid, { zeit: Date.now(), wert });
   return wert;
 }
+// Schalter klaerungsdialog für den Webhook-Schreibweg (zwischengespeichert, wirft nie; nicht lesbar = aus)
+export async function klaerungsdialogAn({ token, fetchFn, uid }) { try { return (await schalterAn({ token, fetchFn, uid })) === true; } catch { return false; } }
 // Webhook-Seite (writeBelegAsAdmin): gehört die Zahlung zu einem geklärten, wirksamen Sammelbeleg? Dann { sammelbeleg_id, art: 'ref' | 'netz' }, sonst null; bei einem Abfragefehler oder Budgetfehler { fehler: true }
 // (der Aufrufer schreibt den Beleg dann offen mit Hinweis, statt ihn normal zu zählen). Referenz: plattform_ref und die zweite Referenz (Shopify-Bestellnummer); Netz: Zahltag und Betrag. Ohne Schalter null.
 export async function sammelbelegDoppelt({ token, fetchFn, uid, plattformRef, plattformRefAlt, bezahltAm, betragCent, budget = 12 }) {

@@ -76,7 +76,7 @@ const MUTANTEN = [
   ['M46 Gebühr mit deutscher Umsatzsteuer bei Anbieter im Ausland ohne Bestätigung', K, [["if (anbieterAusland && anbieterBestaetigt !== true) return nein('anbieter_ausland_bestaetigung_fehlt', { anbieter_land: anbieterLand });", '']]],
   ['M47 Markierter Beleg (Netz) ohne Bestätigung „anderer Verkauf“ klärbar', K, [["if (doppeltAktiv && doppeltNetz && !vorschau && doppeltAnderer !== true) return nein('doppelt_bestaetigung_fehlt');", '']]],
   ['M48 Beleg mit Marke „Prüfung nicht möglich“ bleibt gesperrt', K, [['&& !doppeltMarke && d.pruefung_doppelt_unmoeglich !== true))', '&& !doppeltMarke))']]],
-  ['M49 Erstattungen werden gegen Sammelbelege geprüft', W, [["!belegData.erstattungInfo && belegData.bezahlt !== false) {", "belegData.bezahlt !== false) {"]]],
+  ['M49 Erstattungen werden gegen Sammelbelege geprüft', W, [["!belegData.erstattungInfo && plattformRefGueltig(belegData.plattformRef) && await klaerungsdialogAn", "plattformRefGueltig(belegData.plattformRef) && await klaerungsdialogAn"]]],
   ['M50 Shopify speichert die Bestellnummer nicht als zweite Referenz', W, [["belegData.plattformRefAlt = refBereinigen('shopify', payload.name || payload.order_number); }", "}"]]],
   ['M18 Zahlungen aus dem Ausland werden mit deutscher Steuer geklärt', K, [["if (einnahmeOk && bericht.land !== 'DE' && bericht.land !== '-') return nein('ausland');", '']]],
   ['M19 Unbekanntes Land ohne ausdrückliche Bestätigung', K, [["if (landUnbekannt && landBestaetigt !== true) return nein('land_bestaetigung_fehlt');", '']]],
