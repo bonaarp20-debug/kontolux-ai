@@ -55,14 +55,14 @@ export function istFremdwaehrungstext(text) {
 // ---------------------------------------------------------------------------------------------
 // Schalter (config/features, fail-closed). mitAgb: zusätzlich Zustimmung zur Fassung ab AGB_FASSUNG_RELEASE_B (eine Unteranfrage)
 // ---------------------------------------------------------------------------------------------
-export async function featureAnFuerKonto({ token, fetchFn, uid, name, mitAgb = false }) {
+export async function featureAnFuerKonto({ token, fetchFn, uid, name, mitAgb = false, beiFehler = null }) {
   try {
     const fs = erzeugeSchicht({ token, fetchFn, budget: 1 });
     const d = await fs.get(CONFIG_PFAD);
     if (featureAktiv(configFuerKonto(configBereinigen(d ? d.daten : null), uid), name) !== true) return false;
     if (!mitAgb) return true;
     return (await agbZustimmungAb(uid, AGB_FASSUNG_RELEASE_B, { token, fetchFn })) === true;
-  } catch { return false; }
+  } catch (e) { if (typeof beiFehler === 'function') { try { beiFehler(e); } catch { /* nichts */ } } return false; }
 }
 export const erstattungKorrekturAn = (a) => featureAnFuerKonto({ ...a, name: FEATURE_ERSTATTUNG_KORREKTUR, mitAgb: FEATURES_AGB_ERSTATTUNG.includes(FEATURE_ERSTATTUNG_KORREKTUR) });
 export const mischsatzAn = (a) => featureAnFuerKonto({ ...a, name: FEATURE_MISCHSATZ, mitAgb: false }); // Mischsatz A: fail-closed, ohne AGB-Bindung
