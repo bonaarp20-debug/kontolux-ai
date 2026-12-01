@@ -74,7 +74,7 @@ test('DATEV: geklärter Gebührenbeleg (Steuerart deutsche Umsatzsteuer) erschei
   const { fs, id } = await mitBericht();
   const gebId = [...fs.docs.keys()].find((p) => p.includes('/dokumente/beleg_pb_') && fs.lies(p).bericht_art === 'gebuehr').split('/').pop();
   const vor = await export_(fs);
-  const k = await regelBelegKlaeren({ userId: UID, aktion: 'beleg_klaeren', anfrage_id: anfrageId('DG'), beleg_id: gebId, angaben: { gebuehr_steuerart: 'DE_UST_AUSGEWIESEN' }, bestaetigt: true }, ENV, {}, deps(fs));
+  const k = await regelBelegKlaeren({ userId: UID, aktion: 'beleg_klaeren', anfrage_id: anfrageId('DG'), beleg_id: gebId, angaben: { gebuehr_steuerart: 'DE_UST_AUSGEWIESEN' }, anbieter_ausland_bestaetigt: true, bestaetigt: true }, ENV, {}, deps(fs));
   assert.equal(k.status, 200, JSON.stringify(await k.json()));
   const nach = await export_(fs);
   assert.equal(nach.status, 200);

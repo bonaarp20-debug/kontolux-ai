@@ -6,6 +6,7 @@ import * as K from '../steuerkern/index.js';
 import { regelPlattformbericht } from '../regel/plattformbericht.js';
 import { regelBelegKlaeren, regelBelegKlaerungZuruecknehmen, KU_WARNUNG_BERICHT } from '../regel/beleg-klaeren.js';
 import { stornoBelegId } from '../regel/plattformbericht-plan.js';
+import { konfigCacheLeeren } from '../regel/klaerung-bericht.js';
 import { kernOptionenFuer } from '../regel/gemeinsam.js';
 import { zeile, anfrage, welt, deps, ENV, UID, TAG, P, CONFIG_AN, PROFIL_REGEL, PROFIL_KU, importIdOrakel, anfrageId } from './integr-s3-b9-helfer.mjs';
 import { zuruecksetzen } from './integr-s1-helfer.mjs';
@@ -29,7 +30,7 @@ async function gebucht({ zeilen, profil = PROFIL_REGEL, steuerart = 'UNKLAR' } =
   return { fs, id: r.j.belege.find((b) => b.bericht_art === 'einnahme').beleg_id, gebuehrId: (r.j.belege.find((b) => b.bericht_art === 'gebuehr') || {}).beleg_id };
 }
 const ANG = (extra = {}) => ({ rechnungsdatum: TAG, positionen: [{ satz_bp: 1900, brutto_cent: 2380 }, { satz_bp: 700, brutto_cent: 1070 }], ...extra });
-async function klaere(fs, id, angaben, extra = {}) { const r = await regelBelegKlaeren({ userId: UID, aktion: 'beleg_klaeren', anfrage_id: anfrageId('TEST_k2'), beleg_id: id, angaben, bestaetigt: true, ...extra }, ENV, {}, deps(fs)); return { status: r.status, j: await r.json() }; }
+async function klaere(fs, id, angaben, extra = {}) { const ex = angaben.gebuehr_steuerart === 'DE_UST_AUSGEWIESEN' && !('anbieter_ausland_bestaetigt' in extra) ? { anbieter_ausland_bestaetigt: true, ...extra } : extra; const r = await regelBelegKlaeren({ userId: UID, aktion: 'beleg_klaeren', anfrage_id: anfrageId('TEST_k2'), beleg_id: id, angaben, bestaetigt: true, ...ex }, ENV, {}, deps(fs)); return { status: r.status, j: await r.json() }; }
 async function zurueck(fs, id) { const r = await regelBelegKlaerungZuruecknehmen({ userId: UID, aktion: 'beleg_klaerung_zuruecknehmen', anfrage_id: anfrageId('TEST_z2'), beleg_id: id, bestaetigt: true }, ENV, {}, deps(fs)); return { status: r.status, j: await r.json() }; }
 const zieh = (fs) => rufPlattform(fs, { aktion: 'zurueckziehen', anfrage_id: anfrageId('TEST_zi2'), userId: UID, token: 'TESTTOKEN', plattform: 'stripe', konto_ref: 'standard', import_id: IMP, tag: TAG });
 const abbild = (fs) => JSON.stringify([...fs.docs.entries()].sort(([a], [b]) => (a < b ? -1 : 1)));
@@ -55,17 +56,17 @@ test('Webhook-Einzelbeleg zu einer Zahlung des Sammelbelegs liegt schon vor: Kl√
     assert.equal(r.j.anzahl, 1);
   }
   assert.equal(abbild(fs), vorher);
-  fs.setze(P.beleg('beleg_webhook_TEST_0777'), { ...ORIG, plattform_ref: 'stripe:pi_TEST_0102', deleted: true });
+  fs.setze(P.beleg('beleg_webhook_TEST_0777'), { ...ORIG, bezahlt_am: TAG, plattform_ref: 'stripe:pi_TEST_0102', deleted: true });
   assert.equal((await klaere(fs, id, ANG())).status, 200);
   const g = await gebucht();
-  g.fs.setze(P.beleg('beleg_webhook_TEST_0778'), { ...ORIG, plattform_ref: 'stripe:pi_TEST_0101', storniert: true });
+  g.fs.setze(P.beleg('beleg_webhook_TEST_0778'), { ...ORIG, bezahlt_am: TAG, plattform_ref: 'stripe:pi_TEST_0101', storniert: true });
   assert.equal((await klaere(g.fs, g.id, ANG())).status, 200);
 });
 
 test('Anderer Verkauf (andere plattform_ref, Erstattung, Ausgabe) blockiert nicht', async () => {
   const { fs, id } = await gebucht();
-  fs.setze(P.beleg('b_a'), { ...ORIG, plattform_ref: 'stripe:pi_ANDERE' });
-  fs.setze(P.beleg('b_b'), { ...ORIG, typ: 'rechnung_eingehend', plattform_ref: 'stripe:pi_TEST_0101' });
+  fs.setze(P.beleg('b_a'), { ...ORIG, bezahlt_am: TAG, plattform_ref: 'stripe:pi_ANDERE' });
+  fs.setze(P.beleg('b_b'), { ...ORIG, bezahlt_am: TAG, typ: 'rechnung_eingehend', plattform_ref: 'stripe:pi_TEST_0101' });
   assert.equal((await klaere(fs, id, ANG())).status, 200);
 });
 
@@ -79,7 +80,7 @@ test('Nach der Kl√§rung speichert der Sammelbeleg die Zahlungsverweise (nur plat
 });
 
 function aufbauWebhook() {
-  zuruecksetzen(); featureSetzen(['klaerungsdialog'], 'an', 'an'); env.STEUERKERN_MODUS = 'an';
+  zuruecksetzen(); konfigCacheLeeren(); featureSetzen(['klaerungsdialog'], 'an', 'an'); env.STEUERKERN_MODUS = 'an';
   docs.set(`users/${USER}/steuerprofil/aktuell`, kodiere1(PROFIL));
   config('stripe', { stripe_signing_secret: S(SS) }, '19');
   featureSetzen(['klaerungsdialog'], 'an', 'an');

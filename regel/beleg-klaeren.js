@@ -26,14 +26,15 @@ import { saetzeAm } from './mischsatz-b.js';
 import { istFremdwaehrungstext } from './erstattung-korrektur.js';
 import { plattformDatenDesBelegs } from './plattform-signatur.js';
 import { berichtSammelbelegPruefen, sammelbelegAktiv, istBerichtPraefix, GESPERRT_GRUENDE, DOPPELT_HINWEIS } from './klaerung-bericht.js';
-import { STEUERARTEN } from './plattformbericht-plan.js';
+import { STEUERARTEN, ANBIETER_LAND } from './plattformbericht-plan.js';
+const PROFIL_VON_PLATTFORM = Object.freeze({ stripe: 'stripe_payout_itemized', paypal: 'paypal_aktivitaet' }); // Sitz des Anbieters je Plattform (Daten des Plans)
 
 export const BELEG_KLAEREN_AKTION = 'beleg_klaeren';
 export const KLAERUNG_ART = 'klaerungsdialog';
 export const ZURUECK_AKTION = 'beleg_klaerung_zuruecknehmen';
 const DOK_ID_MUSTER = /^[A-Za-z0-9_.-]{1,200}$/;
 const TAG = /^\d{4}-\d{2}-\d{2}$/;
-const SCHLUESSEL = ['userId', 'aktion', 'anfrage_id', 'beleg_id', 'update_time', 'angaben', 'bestaetigt', 'modus', 'versand', 'nur_nutzerwerte', 'ku_warnung_bestaetigt', 'abweichung_bestaetigt', 'datum_abweichung_bestaetigt', 'land_unbekannt_bestaetigt', 'token']; // token setzt der Router bei jedem geschützten Pfad
+const SCHLUESSEL = ['userId', 'aktion', 'anfrage_id', 'beleg_id', 'update_time', 'angaben', 'bestaetigt', 'modus', 'versand', 'nur_nutzerwerte', 'ku_warnung_bestaetigt', 'abweichung_bestaetigt', 'datum_abweichung_bestaetigt', 'land_unbekannt_bestaetigt', 'einzelbelege_ok', 'doppelt_anderer_verkauf_bestaetigt', 'anbieter_ausland_bestaetigt', 'token']; // token setzt der Router bei jedem geschützten Pfad
 const ANGABEN_SCHLUESSEL = ['rechnungsdatum', 'leistungsdatum', 'positionen', 'ku_einnahme', 'kategorie', 'gebuehr_steuerart'];
 // P5a Teil 2: Steuerarten, die ein Gebührenbeleg aus dem Bericht beim Klären annimmt (Reverse Charge und UNKLAR nicht)
 const GEBUEHR_STEUERARTEN = Object.freeze(['DE_UST_AUSGEWIESEN', 'STEUERFREI_LAUT_ANBIETER']);
@@ -112,7 +113,7 @@ export function eingabeFehler(body) {
   const vorschau = body.modus === 'vorschau';
   if (body.modus !== undefined && !vorschau) return 'MODUS_UNGUELTIG';
   if (!vorschau && body.bestaetigt !== true) return 'BESTAETIGUNG_FEHLT';
-  for (const kf of ['nur_nutzerwerte', 'ku_warnung_bestaetigt', 'abweichung_bestaetigt', 'datum_abweichung_bestaetigt', 'land_unbekannt_bestaetigt']) if (body[kf] !== undefined && typeof body[kf] !== 'boolean') return 'ANGABEN_UNGUELTIG';
+  for (const kf of ['nur_nutzerwerte', 'ku_warnung_bestaetigt', 'abweichung_bestaetigt', 'datum_abweichung_bestaetigt', 'land_unbekannt_bestaetigt', 'einzelbelege_ok', 'doppelt_anderer_verkauf_bestaetigt', 'anbieter_ausland_bestaetigt']) if (body[kf] !== undefined && typeof body[kf] !== 'boolean') return 'ANGABEN_UNGUELTIG';
   const a = body.angaben;
   if (!istObjekt(a) || !nurSchluessel(a, ANGABEN_SCHLUESSEL)) return 'ANGABEN_UNGUELTIG';
   if (a.ku_einnahme !== undefined && (a.ku_einnahme !== true || a.positionen !== undefined)) return 'ANGABEN_UNGUELTIG'; // K2: Kleinunternehmer-Einnahme hat keine Sätze
@@ -148,7 +149,7 @@ const nein = (grund, extra = {}) => ({ code: 'abgelehnt', grund, ...extra });
 // Ergebnis: { code: 'geklaert' | 'bereits_geklaert' | 'vorschau', write?, steuer?, ... } oder { code: 'abgelehnt', grund }.
 // ---------------------------------------------------------------------------------------------
 export function klaerungBauen(uid, id, dok, angaben, kontext) {
-  const { profil, zeit, anfrage_id: anfrageId, festPerioden = [], kernOptionen, pdGrund = null, updateTimeErwartet = null, vorschau = false, nurNutzerwerte = false, kuBestaetigt = false, abweichungBestaetigt = false, datumAbweichungBestaetigt = false, landBestaetigt = false, bericht: berichtPruefung = null, doppelt = null } = kontext;
+  const { profil, zeit, anfrage_id: anfrageId, festPerioden = [], kernOptionen, pdGrund = null, updateTimeErwartet = null, vorschau = false, nurNutzerwerte = false, kuBestaetigt = false, abweichungBestaetigt = false, datumAbweichungBestaetigt = false, landBestaetigt = false, bericht: berichtPruefung = null, doppelt = null, doppeltAnderer = false, anbieterBestaetigt = false } = kontext;
   const ku = angaben.ku_einnahme === true;
   const warn14 = istBerichtPraefix(id) ? KU_WARNUNG_BERICHT : KU_WARNUNG;
   if (!dok || !istObjekt(dok.daten)) return { code: 'fehlt' };
@@ -177,13 +178,16 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   }
   // P5a Teil 2: eine als „möglicherweise doppelt“ offen gelassene Zahlung ist erst klärbar, wenn der Sammelbeleg nicht mehr wirkt (Rücknahme, Rückzug, gelöscht)
   const doppeltMarke = istObjekt(d.moeglicherweise_doppelt) && typeof d.moeglicherweise_doppelt.sammelbeleg_id === 'string';
-  if (doppeltMarke && (!istObjekt(doppelt) || doppelt.aktiv !== false)) return nein('einzelbeleg_doppelt');
+  const doppeltNetz = doppeltMarke && d.moeglicherweise_doppelt.art === 'netz'; // Marke nur über Tag und Betrag: der Nutzer kann bestätigen, dass es ein anderer Verkauf ist
+  const doppeltAktiv = doppeltMarke && (!istObjekt(doppelt) || doppelt.aktiv !== false);
+  if (doppeltAktiv && !doppeltNetz) return nein('einzelbeleg_doppelt');
+  if (doppeltAktiv && doppeltNetz && !vorschau && doppeltAnderer !== true) return nein('doppelt_bestaetigung_fehlt');
   // Klärbar: Einnahme von einer Plattform ohne Wiederverkäufer, nicht gelöscht, keine Erstattung, Euro, Inland
   if (d.typ !== (geb ? 'rechnung_eingehend' : 'rechnung_ausgehend')) return nein('keine_einnahme');
   if (!QUELLEN.includes(d.quelle) && !(berichtOk && d.quelle === `plattformbericht_${bericht.plattform}`)) return nein('quelle_nicht_unterstuetzt');
   if (d.deleted === true || d.storniert === true) return nein('beleg_geloescht');
   if (d.erstattung === true || d.erstattung_status !== undefined) return nein('erstattung');
-  if (istObjekt(d.fremd) || istFremdwaehrungstext(d.buchungstext) || (d.ust_unklar === true && !ku && !berichtOk && !doppeltMarke)) return nein('fremdwaehrung_oder_unklar'); // beim Sammelbeleg spiegelt ust_unklar nur UNBEKANNT
+  if (istObjekt(d.fremd) || istFremdwaehrungstext(d.buchungstext) || (d.ust_unklar === true && !ku && !berichtOk && !doppeltMarke && d.pruefung_doppelt_unmoeglich !== true)) return nein('fremdwaehrung_oder_unklar'); // beim Sammelbeleg spiegelt ust_unklar nur UNBEKANNT
   // Plattformdaten ohne gültige Signatur (Altbelege): nicht ablehnen, aber nur Nutzerwerte (keine Vorbelegung, keine Ausschlüsse aus ungeprüften Daten) und nur mit ausdrücklicher Bestätigung
   if (pdGrund && !vorschau && nurNutzerwerte !== true) return nein('nur_nutzerwerte_bestaetigung_fehlt', { pd_grund: pdGrund });
   const pd = !pdGrund && istObjekt(d.plattform_daten) ? d.plattform_daten : null;
@@ -301,6 +305,9 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
     } catch { datumAbweichung = true; }
   }
   const landUnbekannt = einnahmeOk && bericht.land === '-';
+  // S5: Gebühren mit „deutsche Umsatzsteuer“ bei einem Anbieter mit Sitz im Ausland (Stripe IE, PayPal LU): praktisch nie richtig, deshalb nur mit eigener Bestätigung
+  const anbieterLand = geb && angaben.gebuehr_steuerart === 'DE_UST_AUSGEWIESEN' ? (ANBIETER_LAND[PROFIL_VON_PLATTFORM[bericht.plattform]] || null) : null;
+  const anbieterAusland = !!anbieterLand && anbieterLand !== 'DE';
   const ergebnisPos = np.map((p) => ({ satz_bp: p.satz_bp ?? null, netto_cent: p.netto_cent, ust_cent: p.ust_cent, brutto_cent: p.netto_cent + p.ust_cent }));
   // Festschreibung: nie in einen festgeschriebenen oder gerade gesperrten Zeitraum hinein ändern (auch die Vorschau meldet es schon)
   if (festPerioden.length) {
@@ -309,8 +316,9 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
     if ([...vorher, ...nachher].some((p) => festPerioden.includes(p))) return nein('zeitraum_festgeschrieben', { gesperrt: true });
   }
   if (vorschau) return { code: 'vorschau', vorschau: { steuerfall: neu.steuer.steuerfall, positionen: ergebnisPos, summe: neu.steuer.summe, rechnungsdatum: re, leistungsdatum: le, abweichungen_zur_plattform: abweichungen, quelle_vorbelegung: plattformPos.length ? 'plattform' : null, nur_nutzerwerte: !!pdGrund, ...(kat !== undefined ? { kategorie: kat } : {}),
-    abweichung_bestaetigung_noetig: ustNiedriger, datum_abweichung_bestaetigung_noetig: datumAbweichung, ...(einnahmeOk ? { bericht: { tag: bericht.tag, land: bericht.land, zahlungen: bericht.zahlungen, land_bestaetigung_noetig: landUnbekannt } } : {}), ...(datumAbweichung ? { referenz_datum: referenz } : {}), ...(hinweisAusland ? { hinweis_ausland_ungeprueft: true } : {}), ...(geb ? { gebuehr_steuerart: angaben.gebuehr_steuerart } : {}), ...(ku ? { ku_einnahme: true, warnung_14c: warn14 } : {}) } };
+    abweichung_bestaetigung_noetig: ustNiedriger, datum_abweichung_bestaetigung_noetig: datumAbweichung, ...(anbieterAusland ? { anbieter_land: anbieterLand, anbieter_ausland_bestaetigung_noetig: true } : {}), ...(doppeltAktiv && doppeltNetz ? { doppelt_bestaetigung_noetig: true } : {}), ...(einnahmeOk && bericht.netzNoetig ? { einzelbelege_bestaetigung_noetig: true } : {}), ...(einnahmeOk ? { bericht: { tag: bericht.tag, land: bericht.land, zahlungen: bericht.zahlungen, land_bestaetigung_noetig: landUnbekannt } } : {}), ...(datumAbweichung ? { referenz_datum: referenz } : {}), ...(hinweisAusland ? { hinweis_ausland_ungeprueft: true } : {}), ...(geb ? { gebuehr_steuerart: angaben.gebuehr_steuerart } : {}), ...(ku ? { ku_einnahme: true, warnung_14c: warn14 } : {}) } };
   if (landUnbekannt && landBestaetigt !== true) return nein('land_bestaetigung_fehlt');
+  if (anbieterAusland && anbieterBestaetigt !== true) return nein('anbieter_ausland_bestaetigung_fehlt', { anbieter_land: anbieterLand });
   if (ustNiedriger && abweichungBestaetigt !== true) return nein('abweichung_bestaetigung_fehlt', { abweichungen });
   if (datumAbweichung && datumAbweichungBestaetigt !== true) return nein('datum_abweichung_bestaetigung_fehlt', { referenz_datum: referenz });
 
@@ -332,7 +340,8 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   const klaerung = {
     art: KLAERUNG_ART, steuerwahl: steuerOhne.steuerfall, ...(pdGrund ? { nur_nutzerwerte: true, pd_grund: pdGrund } : {}), ...(ku ? { ku_einnahme: true } : {}), am: zeit, vorher: s.unbekannt_grund || null, anfrage_id: anfrageId || null, quelle: g.quelle, bestaetigt_von_nutzer: true,
     quelle_vorbelegung: plattformPos.length ? 'plattform' : null, abweichungen, ...(ustNiedriger ? { abweichung_bestaetigt: true } : {}), ...(datumAbweichung ? { datum_abweichung_bestaetigt: true, referenz_datum: referenz } : {}), ...(hinweisAusland ? { hinweis_ausland_ungeprueft: true } : {}),
-    ...(berichtOk ? { bericht_sammelbeleg: true, bericht_tag: bericht.tag, ...(landUnbekannt ? { land_unbekannt_bestaetigt: true } : {}), ...(geb ? { gebuehr_steuerart_gewaehlt: angaben.gebuehr_steuerart } : {}) } : {}),
+    ...(berichtOk ? { bericht_sammelbeleg: true, bericht_tag: bericht.tag, ...(landUnbekannt ? { land_unbekannt_bestaetigt: true } : {}), ...(geb ? { gebuehr_steuerart_gewaehlt: angaben.gebuehr_steuerart } : {}), ...(anbieterAusland ? { anbieter_ausland_bestaetigt: true, anbieter_land: anbieterLand } : {}), ...(einnahmeOk && bericht.netzBestaetigt ? { einzelbelege_bestaetigt: true } : {}) } : {}),
+    ...(doppeltAktiv && doppeltNetz ? { doppelt_anderer_verkauf_bestaetigt: true } : {}),
     legacy_vorher: { mwst_satz: vorherWert('mwst_satz'), betrag_netto: vorherWert('betrag_netto'), datum: vorherWert('datum'), ust_unklar: vorherWert('ust_unklar'), buchungstext: vorherWert('buchungstext'), ...(kat !== undefined ? { kategorie: vorherWert('kategorie') } : {}) },
     vorher_schema_version: d.schema_version === 2 ? 2 : 1,
     ...(gespeichert ? { vorher_steuer: gespeichert } : {}),
@@ -346,8 +355,9 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
     if (!gelesen || gelesen.quelle !== 'v2' || !gelesen.beleg || gelesen.beleg.steuer.steuerfall !== steuer.steuerfall) return nein('drift_gegenprobe');
   } catch { return nein('drift_gegenprobe'); }
   const zahlungsrefs = einnahmeOk && Array.isArray(bericht.refs) && bericht.refs.length ? bericht.refs : null; // Teil 2: Verweise für den Abgleich späterer Webhook-Belege (Index array-contains)
-  const felder = { steuer, schema_version: 2, ...neuLegacy, buchungstext, ...(zahlungsrefs ? { bericht_zahlungsrefs: zahlungsrefs } : {}) };
-  const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'buchungstext', ...(zahlungsrefs ? ['bericht_zahlungsrefs'] : []), ...(kat !== undefined ? ['kategorie'] : []), ...('ust_unklar' in d ? ['ust_unklar'] : [])];
+  const zahlungsnetz = einnahmeOk && Array.isArray(bericht.netz) && bericht.netz.length ? bericht.netz : null;
+  const felder = { steuer, schema_version: 2, ...neuLegacy, buchungstext, ...(zahlungsrefs ? { bericht_zahlungsrefs: zahlungsrefs } : {}), ...(zahlungsnetz ? { bericht_zahlungsnetz: zahlungsnetz } : {}) };
+  const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'buchungstext', ...(zahlungsrefs ? ['bericht_zahlungsrefs'] : []), ...(zahlungsnetz ? ['bericht_zahlungsnetz'] : []), ...(kat !== undefined ? ['kategorie'] : []), ...('ust_unklar' in d ? ['ust_unklar'] : [])];
   let write;
   try { write = schreibe.aendern(dokPfad(uid, id), felder, maske, { updateTime: dok.updateTime }); } catch { return nein('kern_fehler'); }
   return { code: 'geklaert', write, sperrDok: dok, steuerfall: steuer.steuerfall, saetze: ergebnisPos.map((p) => p.satz_bp), abweichungen: abweichungen.length, abweichungenListe: abweichungen, ku, pdGrund, hinweisAusland, bericht: berichtOk, warnung14: warn14 };
@@ -395,7 +405,7 @@ export function ruecknahmeBauen(uid, id, dok, kontext) {
   const lv = k.legacy_vorher;
   const felder = {};
   const mitKategorie = Object.prototype.hasOwnProperty.call(lv, 'kategorie'); // nur Klärungen mit gewählter Kategorie (P3) stellen sie wieder her; ältere Marken lassen sie unberührt
-  const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'buchungstext', 'ust_unklar', ...(mitKategorie ? ['kategorie'] : []), ...(k.bericht_sammelbeleg === true ? ['bericht_zahlungsrefs'] : [])]; // Felder ohne Wert in 'felder' werden gelöscht
+  const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'buchungstext', 'ust_unklar', ...(mitKategorie ? ['kategorie'] : []), ...(k.bericht_sammelbeleg === true ? ['bericht_zahlungsrefs', 'bericht_zahlungsnetz'] : [])]; // Felder ohne Wert in 'felder' werden gelöscht
   for (const f of ['mwst_satz', 'betrag_netto', 'datum', 'buchungstext', 'ust_unklar', ...(mitKategorie ? ['kategorie'] : [])]) if (lv[f] !== null && lv[f] !== undefined) felder[f] = lv[f];
   if (vorher) felder.steuer = vorher;
   if (k.vorher_schema_version === 2) felder.schema_version = 2;
@@ -429,7 +439,7 @@ async function gemeinsamLesen(body, deps, cors, schalterPflicht = true) {
 function abgelehntAntwort(e, cors) {
   if (e.code === 'fehlt') return fehlerAntwort(404, 'BELEG_FEHLT', cors);
   if (e.gesperrt) return fehlerAntwort(409, 'GESPERRT', cors, { grund: e.grund });
-  return fehlerAntwort(409, 'KLAERUNG_ABGELEHNT', cors, { grund: e.grund, ...(e.blocker ? { blocker: e.blocker } : {}), ...(e.pd_grund ? { pd_grund: e.pd_grund } : {}), ...(Number.isSafeInteger(e.anzahl) ? { anzahl: e.anzahl } : {}), ...(e.abweichungen ? { abweichungen: e.abweichungen } : {}), ...(e.referenz_datum ? { referenz_datum: e.referenz_datum } : {}) });
+  return fehlerAntwort(409, 'KLAERUNG_ABGELEHNT', cors, { grund: e.grund, ...(e.blocker ? { blocker: e.blocker } : {}), ...(e.pd_grund ? { pd_grund: e.pd_grund } : {}), ...(Number.isSafeInteger(e.anzahl) ? { anzahl: e.anzahl } : {}), ...(typeof e.anbieter_land === 'string' ? { anbieter_land: e.anbieter_land } : {}), ...(e.abweichungen ? { abweichungen: e.abweichungen } : {}), ...(e.referenz_datum ? { referenz_datum: e.referenz_datum } : {}) });
 }
 function fehlerBehandlung(err, name, cors) {
   if (err instanceof FirestoreFehler && (err.klasse === 'PARALLEL' || err.art === 'konflikt')) return fehlerAntwort(409, 'PARALLELER_AUFRUF', cors);
@@ -494,13 +504,13 @@ export async function regelBelegKlaeren(body, env, cors = {}, deps = {}) {
     const { fs, docs, profil, dok } = l;
     const pd = await plattformDatenDesBelegs(env, uid, id, dok.daten);
     const pdGrund = pd && !pd.ok ? pd.grund : null;
-    const bericht = await berichtSammelbelegPruefen({ fs, env, uid, id, daten: dok.daten, einzelbelege: true }); // P5a: null bei allen anderen Belegen
+    const bericht = await berichtSammelbelegPruefen({ fs, env, uid, id, daten: dok.daten, einzelbelege: true, einzelbelegeOk: body.einzelbelege_ok === true, vorschau }); // P5a: null bei allen anderen Belegen
     if (bericht && bericht.schluessel_fehlt) return fehlerAntwort(503, 'PLATTFORM_SCHLUESSEL_FEHLT', cors);
     const dm = dok.daten.moeglicherweise_doppelt; // Teil 2: Zahlung, die als möglicherweise doppelt offen gelassen wurde
     const doppelt = istObjekt(dm) && typeof dm.sammelbeleg_id === 'string' ? { aktiv: await sammelbelegAktiv(fs, uid, dm.sammelbeleg_id) } : null;
     if (pdGrund === 'schluessel_fehlt') return fehlerAntwort(503, 'PLATTFORM_SCHLUESSEL_FEHLT', cors); // S3: Signatur da, Schlüssel fehlt im Worker: fail-closed, nicht 'nur Nutzerwerte'
     const kontext = { profil, zeit, anfrage_id: body.anfrage_id, festPerioden: [], kernOptionen: undefined, pdGrund, updateTimeErwartet: typeof body.update_time === 'string' ? body.update_time : null, vorschau,
-      nurNutzerwerte: body.nur_nutzerwerte === true, kuBestaetigt: body.ku_warnung_bestaetigt === true, abweichungBestaetigt: body.abweichung_bestaetigt === true, datumAbweichungBestaetigt: body.datum_abweichung_bestaetigt === true, landBestaetigt: body.land_unbekannt_bestaetigt === true, bericht, doppelt };
+      nurNutzerwerte: body.nur_nutzerwerte === true, kuBestaetigt: body.ku_warnung_bestaetigt === true, abweichungBestaetigt: body.abweichung_bestaetigt === true, datumAbweichungBestaetigt: body.datum_abweichung_bestaetigt === true, landBestaetigt: body.land_unbekannt_bestaetigt === true, bericht, doppelt, doppeltAnderer: body.doppelt_anderer_verkauf_bestaetigt === true, anbieterBestaetigt: body.anbieter_ausland_bestaetigt === true };
     let e = klaerungBauen(uid, id, dok, body.angaben, kontext);
     let versand = body.versand ? versandVorschlag({ versand_brutto_cent: body.versand.brutto_cent, ware: body.versand.ware }) : null;
     // K1 (P3): ohne Zutun des Aufrufers aus den signierten Plattformdaten (nur Vorschau, nur ein Vorschlag, nie gebucht)

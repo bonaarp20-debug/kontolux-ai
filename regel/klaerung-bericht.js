@@ -23,27 +23,31 @@ const TAG = /^\d{4}-\d{2}-\d{2}$/;
 export const istBerichtPraefix = (id) => typeof id === 'string' && id.startsWith('beleg_pb_');
 // Gründe, die als 409 GESPERRT (nicht KLAERUNG_ABGELEHNT) antworten
 export const PLATTFORM_REF_MUSTER = /^[a-z0-9]{3,20}:[A-Za-z0-9_.\-]{1,80}$/; // wie plattformRefGueltig in worker.js
-export const REFS_MAX = 300; // mehr Zahlungsverweise je Sammelbeleg prüft Kontolux nicht (Unteranfragen), dann 'bericht_nicht_pruefbar'
-export const DOPPELT_HINWEIS = 'Möglicherweise doppelt: Diese Zahlung steht schon in einem von dir geklärten Sammelbeleg aus deinem Plattform-Bericht. Der Beleg zählt nicht, bis du ihn behandelst.';
+export const REFS_MAX = 5000; // harte Grenze der Zahlungsverweise je Sammelbeleg (Dokumentgröße): darüber 'bericht_zu_viele_zahlungen'. Die Suche nach Einzelbelegen braucht dank Tagesabfrage nur eine Unteranfrage, unabhängig von der Zahl.
+export const EINZEL_MAX = 1500; // Webhook-Belege von drei Tagen, mehr liest die Prüfung nicht: darüber 'bericht_zu_viele_belege'
+export const DOPPELT_HINWEIS = 'Möglicherweise doppelt: Diese Zahlung steht schon in einem von dir geklärten Sammelbeleg aus deinem Plattform-Bericht. Der Beleg zählt nicht in der Umsatzsteuer-Voranmeldung, bis du ihn behandelst.';
+export const DOPPELT_FEHLER_HINWEIS = 'Prüfung auf Doppelzählung nicht möglich, bitte klären: Kontolux konnte nicht prüfen, ob diese Zahlung schon in einem Sammelbeleg aus einem Plattform-Bericht steht. Der Beleg zählt nicht in der Umsatzsteuer-Voranmeldung, bis du ihn geklärt oder gelöscht hast.';
 export const GESPERRT_GRUENDE = Object.freeze(['beleg_gesperrt', 'zeitraum_festgeschrieben']);
 const nein = (grund, extra = {}) => ({ ok: false, grund, ...extra });
 
 const verweisAbfrage = (feld, wert) => ({ from: [{ collectionId: 'dokumente' }], where: { fieldFilter: { field: { fieldPath: feld }, op: 'EQUAL', value: { stringValue: wert } } }, limit: 2 });
 
-const IN_MAX = 30;
-// Webhook-Einzelbelege (nicht gelöscht, nicht storniert, Einnahmen), die auf eine der Zahlungen zeigen (plattform_ref): Teil 2, Doppelzählung
-async function einzelbelegeZu(fs, uid, id, refs) {
-  let n = 0;
-  for (let i = 0; i < refs.length; i += IN_MAX) {
-    const werte = refs.slice(i, i + IN_MAX).map((v) => ({ stringValue: v }));
-    const z = await fs.runQuery(`users/${uid}`, { from: [{ collectionId: 'dokumente' }], where: { fieldFilter: { field: { fieldPath: 'plattform_ref' }, op: 'IN', value: { arrayValue: { values: werte } } } }, limit: 300 });
-    for (const t of z) {
-      const d = t && istObjekt(t.daten) ? t.daten : null;
-      if (!d || String(t.pfad) === PF.beleg(uid, id) || d.typ !== 'rechnung_ausgehend' || d.deleted === true || d.storniert === true || String(d.quelle || '').startsWith('plattformbericht_') || d.erstattung === true) continue;
-      n += 1;
-    }
+const refTeil = (x) => String(x).replace(/[^A-Za-z0-9_.\-]/g, '').slice(0, 80);
+const tagPlus = (tag, n) => { const d = new Date(`${tag}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+// Webhook-Einzelbelege (Einnahmen, nicht gelöscht, nicht storniert, keine Berichtbelege) um den Zahltag (drei Tage, eine Abfrage): Treffer über die Referenz (plattform_ref oder plattform_ref_alt, endgültig)
+// oder nur über Tag und Betrag (Netz, mit Bestätigung des Nutzers zu umgehen). Ergebnis { ref, netz }; wirft bei Lesefehlern, 'zu viele' als { zuViele: true }.
+async function einzelbelegeZu(fs, uid, id, refs, cents, tag) {
+  const z = await fs.runQuery(`users/${uid}`, { from: [{ collectionId: 'dokumente' }], where: { fieldFilter: { field: { fieldPath: 'bezahlt_am' }, op: 'IN', value: { arrayValue: { values: [-1, 0, 1].map((n) => ({ stringValue: tagPlus(tag, n) })) } } } }, limit: EINZEL_MAX });
+  if (z.length >= EINZEL_MAX) return { zuViele: true };
+  const refSet = new Set(refs); const centSet = new Set(cents);
+  let ref = 0; let netz = 0;
+  for (const t of z) {
+    const d = t && istObjekt(t.daten) ? t.daten : null;
+    if (!d || String(t.pfad) === PF.beleg(uid, id) || d.typ !== 'rechnung_ausgehend' || d.deleted === true || d.storniert === true || String(d.quelle || '').startsWith('plattformbericht_') || d.erstattung === true) continue;
+    if (refSet.has(d.plattform_ref) || refSet.has(d.plattform_ref_alt)) ref += 1;
+    else if (!istObjekt(d.fremd) && Number.isFinite(Number(d.betrag)) && centSet.has(Steuerkern.euroZuCent(Number(d.betrag)))) netz += 1;
   }
-  return n;
+  return { ref, netz };
 }
 
 // Ist der Sammelbeleg ein geklärter, noch wirksamer Beleg (geklärt, nicht gelöscht, kein Gegenbeleg)? fs: Schicht mit get. Wirft bei Lesefehlern (Aufrufer entscheidet).
@@ -58,25 +62,46 @@ export async function sammelbelegAktiv(fs, uid, sid) {
   return !(await fs.get(PF.beleg(uid, stornoId)));
 }
 
-// Webhook-Seite (writeBelegAsAdmin): gehört die Zahlung (plattform_ref) zu einem geklärten, wirksamen Sammelbeleg? Dann { sammelbeleg_id }, sonst null. Wirft nie, ohne Schalter klaerungsdialog immer null.
-export async function sammelbelegDoppelt({ token, fetchFn, uid, plattformRef }) {
+// Konfiguration (Schalter klaerungsdialog) je Konto 30 Sekunden zwischenspeichern: sonst liest jeder ausgehende Webhook sie neu, auch bei ausgeschaltetem Schalter.
+const KONFIG_MS = 30000;
+const konfigCache = new Map();
+export function konfigCacheLeeren() { konfigCache.clear(); }
+async function schalterAn({ token, fetchFn, uid }) {
+  const z = konfigCache.get(uid);
+  if (z && Date.now() - z.zeit < KONFIG_MS) return z.wert;
+  const wert = await featureAnFuerKonto({ token, fetchFn, uid, name: 'klaerungsdialog', mitAgb: false });
+  konfigCache.set(uid, { zeit: Date.now(), wert });
+  return wert;
+}
+// Webhook-Seite (writeBelegAsAdmin): gehört die Zahlung zu einem geklärten, wirksamen Sammelbeleg? Dann { sammelbeleg_id, art: 'ref' | 'netz' }, sonst null; bei einem Abfragefehler oder Budgetfehler { fehler: true }
+// (der Aufrufer schreibt den Beleg dann offen mit Hinweis, statt ihn normal zu zählen). Referenz: plattform_ref und die zweite Referenz (Shopify-Bestellnummer); Netz: Zahltag und Betrag. Ohne Schalter null.
+export async function sammelbelegDoppelt({ token, fetchFn, uid, plattformRef, plattformRefAlt, bezahltAm, betragCent, budget = 12 }) {
+  let schritt = 'schalter';
   try {
-    if (typeof plattformRef !== 'string' || !PLATTFORM_REF_MUSTER.test(plattformRef)) return null;
-    if (!(await featureAnFuerKonto({ token, fetchFn, uid, name: 'klaerungsdialog', mitAgb: false }))) return null;
-    const fs = erzeugeSchicht({ token, fetchFn, budget: 8 });
-    const z = await fs.runQuery(`users/${uid}`, { from: [{ collectionId: 'dokumente' }], where: { fieldFilter: { field: { fieldPath: 'bericht_zahlungsrefs' }, op: 'ARRAY_CONTAINS', value: { stringValue: plattformRef } } }, limit: 5 });
-    for (const t of z) {
-      const sid = String(t.pfad || '').split('/').pop();
-      if (!BERICHT_BELEG_ID.test(sid)) continue;
-      if (await sammelbelegAktiv(fs, uid, sid)) return { sammelbeleg_id: sid };
+    if (!(await schalterAn({ token, fetchFn, uid }))) return null;
+    const fs = erzeugeSchicht({ token, fetchFn, budget });
+    const anfragen = [];
+    for (const r of [plattformRef, plattformRefAlt]) if (typeof r === 'string' && PLATTFORM_REF_MUSTER.test(r) && !anfragen.some((a) => a[1] === r)) anfragen.push(['bericht_zahlungsrefs', r, 'ref']);
+    if (typeof bezahltAm === 'string' && TAG.test(bezahltAm) && Number.isSafeInteger(betragCent) && betragCent > 0) anfragen.push(['bericht_zahlungsnetz', `${bezahltAm}|${betragCent}`, 'netz']);
+    for (const [feld, wert, art] of anfragen) {
+      schritt = feld;
+      const z = await fs.runQuery(`users/${uid}`, { from: [{ collectionId: 'dokumente' }], where: { fieldFilter: { field: { fieldPath: feld }, op: 'ARRAY_CONTAINS', value: { stringValue: wert } } }, limit: 3 });
+      for (const t of z) {
+        const sid = String(t.pfad || '').split('/').pop();
+        if (!BERICHT_BELEG_ID.test(sid)) continue;
+        if (await sammelbelegAktiv(fs, uid, sid)) return { sammelbeleg_id: sid, art };
+      }
     }
     return null;
-  } catch { return null; }
+  } catch (e) {
+    try { console.warn('sammelbeleg_doppelt_fehler ' + JSON.stringify({ schritt, art: e instanceof BudgetFehler ? 'budget' : 'lesefehler' })); } catch { /* nichts */ }
+    return { fehler: true };
+  }
 }
 
 // Ergebnis null (kein Berichtbeleg: der normale Weg gilt) oder { ok: true, art, tag, plattform, land, zahlungen, importId, refs } oder { ok: false, grund [, schluessel_fehlt] }.
 // einzelbelege: true prüft zusätzlich (nur Einnahmen, nur vor einer neuen Klärung), ob schon Einzelbelege zu den Zahlungen vorliegen.
-export async function berichtSammelbelegPruefen({ fs, env, uid, id, daten, einzelbelege = false }) {
+export async function berichtSammelbelegPruefen({ fs, env, uid, id, daten, einzelbelege = false, einzelbelegeOk = false, vorschau = false, refsMax = REFS_MAX }) {
   if (!istBerichtPraefix(id)) return null;
   try {
     if (!BERICHT_BELEG_ID.test(id) || !istObjekt(daten) || daten.gesperrt !== true) return nein('beleg_gesperrt');
@@ -123,23 +148,28 @@ export async function berichtSammelbelegPruefen({ fs, env, uid, id, daten, einze
     // Einnahme: Summe der Bruttobeträge der Zeilen; Gebühr: Summe der Gebührenbeträge (Zeile art gebuehr: minus netto, sonst minus Gebühr), wie der Plan sie bildet
     const betragVon = (z) => (art === 'einnahme' ? z.brutto_cent : (z.art === 'gebuehr' ? 0 - z.netto_cent : 0 - z.gebuehr_cent));
     if (!zeilen.length || zeilen.length !== b.zeilen_anzahl || !Number.isSafeInteger(brutto) || brutto <= 0 || zeilen.some((z) => (art === 'einnahme' && z.klasse !== 'fehlt_im_webhook') || z.tag !== tag || !Number.isSafeInteger(betragVon(z))) || zeilen.reduce((a, z) => a + betragVon(z), 0) !== brutto) return nein('bericht_nicht_pruefbar');
-    if (art === 'gebuehr') return { ok: true, art, tag, plattform, land: 'DE', zahlungen: zeilen.length, importId: b.import_id, refs: [] };
-    const refs = [...new Set(zeilen.flatMap((z) => [z.bezug_ref, z.ref]).filter((x) => typeof x === 'string' && x).map((x) => `${plattform}:${x}`).filter((x) => PLATTFORM_REF_MUSTER.test(x)))].sort();
-    if (refs.length > REFS_MAX) return nein('bericht_nicht_pruefbar');
-    const laender = new Set(zeilen.map((z) => (istObjekt(z.land) && typeof z.land.code === 'string' && /^[A-Z]{2}$/.test(z.land.code) ? z.land.code : '-')));
-    const land = laender.size === 1 ? [...laender][0] : 'gemischt';
-    // Korrekturen der App auf diesen Beleg (zwei Abfragen): das Paar bliebe im Kern stehen und der Steuerfall der Klärung passte nicht mehr zur Korrektur
+    // Korrekturen der App auf diesen Beleg (zwei Abfragen): das Paar bliebe im Kern stehen und der Steuerfall der Klärung passte nicht mehr zur Korrektur. Gilt für Einnahmen UND Gebühren (M1):
+    // sonst bekäme das Original Vorsteuer, ein Storno mit anderem Steuerfall glich nichts aus.
     for (const feld of ['steuer.bezug.storniert_beleg_id', 'steuer.bezug.korrigiert_beleg_id']) {
       const treffer = await fs.runQuery(`users/${uid}`, verweisAbfrage(feld, id));
       if (treffer.some((t) => String(t.pfad) !== PF.beleg(uid, id))) return nein('bericht_korrektur_vorhanden');
     }
+    if (art === 'gebuehr') return { ok: true, art, tag, plattform, land: 'DE', zahlungen: zeilen.length, importId: b.import_id, refs: [], netz: [] };
+    const refs = [...new Set(zeilen.flatMap((z) => [z.bezug_ref, z.ref]).filter((x) => typeof x === 'string' && x).map((x) => `${plattform}:${refTeil(x)}`).filter((x) => PLATTFORM_REF_MUSTER.test(x)))].sort();
+    if (refs.length > refsMax) return nein('bericht_zu_viele_zahlungen');
+    const cents = [...new Set(zeilen.map((z) => z.brutto_cent))].sort((a, b2) => a - b2);
+    const laender = new Set(zeilen.map((z) => (istObjekt(z.land) && typeof z.land.code === 'string' && /^[A-Z]{2}$/.test(z.land.code) ? z.land.code : '-')));
+    const land = laender.size === 1 ? [...laender][0] : 'gemischt';
     // Teil 2: schon vorhandene Einzelbelege zu diesen Zahlungen (nur vor einer neuen Klärung; ein schon geklärter Beleg prüft das nicht mehr, damit eine Wiederholung bereits_geklaert bleibt)
     const schonGeklaert = istObjekt(daten.steuer) && istObjekt(daten.steuer.migration) && istObjekt(daten.steuer.migration.klaerung) && daten.steuer.migration.klaerung.art === 'klaerungsdialog';
-    if (einzelbelege && !schonGeklaert && refs.length) {
-      const n = await einzelbelegeZu(fs, uid, id, refs);
-      if (n > 0) return nein('bericht_einzelbelege_vorhanden', { anzahl: n });
+    let netzBestaetigt = false; let netzNoetig = false;
+    if (einzelbelege && !schonGeklaert) {
+      const e = await einzelbelegeZu(fs, uid, id, refs, cents, tag);
+      if (e.zuViele) return nein('bericht_zu_viele_belege');
+      if (e.ref > 0) return nein('bericht_einzelbelege_vorhanden', { anzahl: e.ref });
+      if (e.netz > 0) { if (einzelbelegeOk === true) netzBestaetigt = true; else if (vorschau) netzNoetig = true; else return nein('bericht_einzelbelege_moeglich', { anzahl: e.netz }); }
     }
-    return { ok: true, art, tag, plattform, land, zahlungen: zeilen.length, importId: b.import_id, refs };
+    return { ok: true, art, tag, plattform, land, zahlungen: zeilen.length, importId: b.import_id, refs, netz: cents.map((c) => `${tag}|${c}`), netzBestaetigt, netzNoetig };
   } catch (e) {
     if (e instanceof FirestoreFehler || e instanceof BudgetFehler) throw e; // Lesefehler und Budget meldet der Aufrufer wie überall (503/409), nie als "unecht"
     return nein('bericht_nicht_pruefbar');

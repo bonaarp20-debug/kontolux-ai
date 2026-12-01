@@ -14,8 +14,8 @@ import { regelSteuerprofil } from './regel/steuerprofil.js';
 import { regelFestschreibung } from './regel/festschreibung.js';
 import { regelMigration } from './regel/migration.js';
 import { regelKlaerungBeleg } from './regel/klaerung-beleg.js'; // KX-VD
-import { regelBelegKlaeren, regelBelegKlaerungZuruecknehmen } from './regel/beleg-klaeren.js';
-import { sammelbelegDoppelt, DOPPELT_HINWEIS } from './regel/klaerung-bericht.js'; // Klärungsweg P5a Teil 2 // Klärungsweg P2 (Schalter klaerungsdialog)
+import { regelBelegKlaeren, regelBelegKlaerungZuruecknehmen } from './regel/beleg-klaeren.js'; // Klärungsweg P2 (Schalter klaerungsdialog)
+import { sammelbelegDoppelt, DOPPELT_HINWEIS, DOPPELT_FEHLER_HINWEIS } from './regel/klaerung-bericht.js'; // Klärungsweg P5a Teil 2
 import { regelErstattungZuordnen } from './regel/erstattung-zuordnen.js'; // Stufe 2b-I S5 (Worker-Teil)
 import { regelZaehler, ZAEHLER_PFADE } from './regel/zaehler.js'; // KX-RB (BP-19)
 import { regelAdminFeatures } from './regel/admin-features.js';
@@ -8115,10 +8115,14 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
 
   // Klärungsweg P5a Teil 2: Gehört diese Zahlung (plattform_ref) zu einem von dir geklärten, wirksamen Sammelbeleg aus einem Plattform-Bericht, würde sie doppelt zählen. Der Beleg wird dann wie eine unklare
   // Einnahme offen gelassen (zählt in keiner Voranmeldung), trägt Hinweis und Marke und lässt sich über Löschen oder die Rücknahme der Klärung auflösen. Nur mit Schalter klaerungsdialog, wirft nie (Webhooks lehnen nie ab).
-  let doppeltMarke = null;
-  if (belegData.typ === 'rechnung_ausgehend' && !belegData.erstattungInfo && plattformRefGueltig(belegData.plattformRef)) {
-    doppeltMarke = await sammelbelegDoppelt({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId, plattformRef: belegData.plattformRef });
-    if (doppeltMarke) { belegData.ust_unklar = true; belegData.buchungstext = [belegData.buchungstext, DOPPELT_HINWEIS].filter(Boolean).join(' · '); }
+  // Teil 3: auch über die zweite Referenz (Shopify-Bestellnummer) und über Tag und Betrag (Netz, nur Hinweis „möglicherweise doppelt“, der Nutzer entscheidet). Schlägt die Prüfung fehl (Abfrage- oder Budgetfehler),
+  // wird der Beleg offen geschrieben mit Hinweis und Marke pruefung_doppelt_unmoeglich statt normal gezählt; Löschen oder der Klärungsdialog lösen das auf. Der Webhook wird nie abgelehnt.
+  let doppeltMarke = null; let doppeltFehler = false;
+  if (belegData.typ === 'rechnung_ausgehend' && !belegData.erstattungInfo && belegData.bezahlt !== false) {
+    const dup = await sammelbelegDoppelt({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId, plattformRef: plattformRefGueltig(belegData.plattformRef) ? belegData.plattformRef : null, plattformRefAlt: plattformRefGueltig(belegData.plattformRefAlt) ? belegData.plattformRefAlt : null,
+      bezahltAm: belegData.bezahlt_am || berlinDatumAlsString(), betragCent: Number.isFinite(belegData.betrag) ? Math.round(belegData.betrag * 100) : null });
+    if (dup && dup.fehler) { doppeltFehler = true; belegData.ust_unklar = true; belegData.buchungstext = [belegData.buchungstext, DOPPELT_FEHLER_HINWEIS].filter(Boolean).join(' · '); }
+    else if (dup) { doppeltMarke = dup; belegData.ust_unklar = true; belegData.buchungstext = [belegData.buchungstext, DOPPELT_HINWEIS].filter(Boolean).join(' · '); }
   }
 
   const name = belegData.name || (belegData.absender ? `Beleg von ${belegData.absender}` : 'Beleg');
@@ -8143,7 +8147,9 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
       ...(belegData.ust_unklar === true ? { ust_unklar: { booleanValue: true } } : {}), // Stufe 2b-I S0
       ...(plattformRefGueltig(belegData.plattformRef) ? { plattform_ref: { stringValue: belegData.plattformRef } } : {}), // Stufe 2b-I S1: Plattform + ID der Zahlung, für die spätere Zuordnung einer Erstattung (kein Schalter, ohne Wirkung)
       ...(fremdFeld ? { fremd: kodiereFirestoreWert(fremdFeld) } : {}), // Stufe 2b-II W2
-      ...(doppeltMarke ? { moeglicherweise_doppelt: kodiereFirestoreWert({ sammelbeleg_id: doppeltMarke.sammelbeleg_id }) } : {}), // P5a Teil 2
+      ...(doppeltMarke ? { moeglicherweise_doppelt: kodiereFirestoreWert({ sammelbeleg_id: doppeltMarke.sammelbeleg_id, art: doppeltMarke.art === 'netz' ? 'netz' : 'ref' }) } : {}), // P5a Teil 2
+      ...(doppeltFehler ? { pruefung_doppelt_unmoeglich: { booleanValue: true } } : {}), // P5a Teil 3
+      ...(plattformRefGueltig(belegData.plattformRefAlt) ? { plattform_ref_alt: { stringValue: belegData.plattformRefAlt } } : {}), // P5a Teil 3: zweite Referenz (nur Kennung), zum Beispiel Shopify-Bestellnummer
       betrag_netto: { doubleValue: belegData.betrag_netto != null ? belegData.betrag_netto : nettoAusBrutto(belegData.betrag, belegData.mwst_satz) }
     }
   };
@@ -11957,7 +11963,7 @@ async function handleShopifyWebhook(request, url, env, cors) {
       return json({ received: true, ignored: topic || 'unknown' });
     }
 
-    if (topic === 'orders/paid') belegData.plattformRef = refBereinigen('shopify', payload.id); // Stufe 2b-I S1: Bestell-ID
+    if (topic === 'orders/paid') { belegData.plattformRef = refBereinigen('shopify', payload.id); belegData.plattformRefAlt = refBereinigen('shopify', payload.name || payload.order_number); } // Stufe 2b-I S1: Bestell-ID; P5a Teil 3: zusätzlich die Bestellnummer (der Plattform-Bericht nennt sie, nicht die numerische ID)
     // Stufe 2b-I S2: Original über den Dedup-Schlüssel der Bestellung (shopify_order_paid_<ID>), sonst plattform_ref
     if (topic === 'refunds/create') belegData.erstattungInfo = { art: 'erstattung', ref: refBereinigen('shopify', `refund_${payload.id}`), bezugRef: refBereinigen('shopify', payload.order_id), abgeleiteteIds: payload.order_id ? [await belegIdAusSchluessel(userId, `shopify_order_paid_${payload.order_id}`)] : [] };
     // BP-21a-W: Kundenland, Steuerzeilen, Währung, Erstattung mit Bezug (nur bei Feature 'plattform' an)

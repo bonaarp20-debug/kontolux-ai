@@ -85,7 +85,7 @@ test('Einzelbeleg ohne gemeinsame Referenz, gleicher Tag und Betrag: Klärung fr
   assert.equal(r.status, 409, JSON.stringify(r.j)); assert.equal(r.j.grund, 'bericht_einzelbelege_moeglich'); assert.equal(r.j.anzahl, 1);
   assert.equal(abbild(fs), vorher);
   const v = await klaere(fs, id, ANG(), { modus: 'vorschau', bestaetigt: undefined });
-  assert.equal(v.status, 409);
+  assert.equal(v.status, 200, JSON.stringify(v.j)); assert.equal(v.j.vorschau.einzelbelege_bestaetigung_noetig, true, 'die Vorschau meldet die Rückfrage, statt abzulehnen');
   const ok = await klaere(fs, id, ANG(), { einzelbelege_ok: true });
   assert.equal(ok.status, 200, JSON.stringify(ok.j));
   const d = fs.lies(P.beleg(id));
