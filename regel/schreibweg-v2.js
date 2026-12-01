@@ -139,7 +139,7 @@ export async function v2Vorbereiten(deps) {
   const liste = await listeAlle(schicht, `users/${uid}/festschreibung`);
   const festPerioden = liste.dokumente.filter((d) => SPERRENDE.includes(d.daten && d.daten.status)).map((d) => String(d.pfad).split('/').pop());
   const legacy = dekodiereFelder(deps.felder || {});
-  const eingabe = deps.eingabeFn(deps.weg, deps.belegRoh, deps.stichtag);
+  const eingabe = deps.eingabeFn(deps.weg, deps.belegRoh, deps.stichtag, profil); // P1b: das bestätigte Profil als vierter Parameter (nur Webhook-Einnahmen nutzen es)
   // E-B (A1); FIX-EB (G-EB F4): dieselben Optionen wie die Festschreibung (Zustimmung je Konto), eine Unteranfrage nur bei Release-B-Regel an
   const kernOptionen = await kernOptionenFuerKontoLaden(uid, configBereinigen(docs.get(CONFIG_PFAD) ? docs.get(CONFIG_PFAD).daten : null), { fs: schicht });
   const e = v2Entscheiden({ weg: deps.weg, eingabe, profil, legacy, stichtag: deps.stichtag, festPerioden, nieAblehnen: deps.nieAblehnen === true, kernOptionen });

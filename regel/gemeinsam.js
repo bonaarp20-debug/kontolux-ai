@@ -231,6 +231,12 @@ export const FEATURE_FREMDWAEHRUNG_SPERRE = 'fremdwaehrung_sperre';
 // Notaus nur für den Altfall-Weg von erstattung_zuordnen (altfall_bestaetigt: true, Beleg ohne Kennzeichen erstattung: true). Fehlt der Name oder ist die Konfig nicht lesbar = aus
 // (nicht in FEATURE_STANDARD); wirkt zusätzlich zu erstattung_korrektur und nur auf diesen Weg. Fälle mit Kennzeichen hängen davon nicht ab. Kein Eintrag in FEATURES_*: schaltet nichts anderes.
 export const FEATURE_ERSTATTUNG_ALTFALL = 'erstattung_altfall';
+// Projekt Integrationen, Phase 1 Paket 2 (Mischsätze, Variante A): Schalter 'mischsatz'. Fehlt oder nicht lesbar = aus (featureAktiv, nicht in FEATURE_STANDARD). Aus: Plattform-Belege mit mehreren
+// Steuersätzen (oder einem Satz, der von der Integrationseinstellung abweicht) bekommen wie bisher den Satz der Einstellung. An: der Beleg bleibt offen ('gemischt' bzw. Satz offen, mit Hinweis).
+// Ohne AGB-Bindung (es wird nichts gerechnet, nur nichts geraten), nur im Worker gelesen; die App liest den Namen nicht (sie reagiert auf die Daten 'gemischt'). Kein Eintrag in FEATURES_*.
+export const FEATURE_MISCHSATZ = 'mischsatz';
+// Klärungsweg P2: Schalter 'klaerungsdialog' (Worker-Aktion beleg_klaeren). Fehlt oder nicht lesbar = aus (featureAktiv, nicht in FEATURE_STANDARD), ohne AGB-Bindung (nur der Nutzer entscheidet), nur im Worker gelesen.
+export const FEATURE_KLAERUNGSDIALOG = 'klaerungsdialog';
 export const FEATURES_INTEGRATIONEN_2B = Object.freeze([FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG_SPERRE]);
 export const FEATURES_AGB_ERSTATTUNG = Object.freeze([FEATURE_ERSTATTUNG_KORREKTUR]);
 // Integrationen Stufe 2b-II (Fremdwährung im Kern, Kursdifferenz, Erstattungen in Fremdwährung). Beide Namen: fehlt oder nicht lesbar = aus; in der App (Lader) gilt ein

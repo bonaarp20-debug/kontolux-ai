@@ -14,6 +14,7 @@ import { regelSteuerprofil } from './regel/steuerprofil.js';
 import { regelFestschreibung } from './regel/festschreibung.js';
 import { regelMigration } from './regel/migration.js';
 import { regelKlaerungBeleg } from './regel/klaerung-beleg.js'; // KX-VD
+import { regelBelegKlaeren, regelBelegKlaerungZuruecknehmen } from './regel/beleg-klaeren.js'; // Klärungsweg P2 (Schalter klaerungsdialog)
 import { regelErstattungZuordnen } from './regel/erstattung-zuordnen.js'; // Stufe 2b-I S5 (Worker-Teil)
 import { regelZaehler, ZAEHLER_PFADE } from './regel/zaehler.js'; // KX-RB (BP-19)
 import { regelAdminFeatures } from './regel/admin-features.js';
@@ -37,7 +38,8 @@ import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLese
 import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren } from './regel/schreibweg-v2.js';
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
 import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse)
-import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattungKorrektur, istWebhookErstattungKorrektur, fremdwaehrungSperreAn, fremdwaehrungSperren } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
+import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattungKorrektur, istWebhookErstattungKorrektur, fremdwaehrungSperreAn, fremdwaehrungSperren, mischsatzAn } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
+import { mischsatzBEntscheiden, mischsatzBEingabe, mischsatzBAnwenden, mischsatzBBereit, mischsatzBSchalterAn, mischsatzBKuAnwenden, kuSteuerAusgewiesen, MISCHSATZ_B_HINWEIS, freigabeGueltig as mischsatzBFreigabeGueltig } from './regel/mischsatz-b.js'; // Mischsatz B: Shopify-Mischbestellung aufgeteilt buchen (Schalter mischsatz_b, Freigabe der Integration)
 import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
 import { plattformAuswerten, plattformFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
@@ -827,6 +829,9 @@ export default {
       if (url.pathname === '/festschreibung' || url.pathname === '/entsperren') return handleFestschreiben(url.pathname, body, env, cors);
       // KX-VD: Sammelklärung mit Doppelschreibung der Legacy-Felder (regel/klaerung-beleg.js); Token, E-Mail und Ratenlimit wie /migration
       if (url.pathname === '/migration' && body?.aktion === 'klaerung_beleg') return regelKlaerungBeleg(body, env, cors, regelAbhaengigkeiten(env));
+      // Klärungsweg P2: Klärungsdialog speichern (regel/beleg-klaeren.js, Schalter klaerungsdialog, Standard aus = 503); Token, E-Mail und Ratenlimit wie /migration
+      if (url.pathname === '/migration' && body?.aktion === 'beleg_klaeren') return regelBelegKlaeren(body, env, cors, regelAbhaengigkeiten(env));
+      if (url.pathname === '/migration' && body?.aktion === 'beleg_klaerung_zuruecknehmen') return regelBelegKlaerungZuruecknehmen(body, env, cors, regelAbhaengigkeiten(env));
       // Stufe 2b-I S5 (Worker-Teil): Nutzer ordnet eine Plattform-Erstattung ohne Bezug einem Verkauf zu (regel/erstattung-zuordnen.js, Schalter erstattung_korrektur)
       if (url.pathname === '/migration' && body?.aktion === 'erstattung_zuordnen') return regelErstattungZuordnen(body, env, cors, regelAbhaengigkeiten(env));
       if (url.pathname === '/migration') return handleMigrationAusfuehren(body, env, cors);
@@ -7782,7 +7787,7 @@ export const steuerkernZaehler = { laeufe: 0, mit_hinweisen: 0, fehler: 0, codes
 
 // Altfelder des Workers (Brutto-Betrag in EUR, mwst_satz-String) auf die Eingabe des Kerns abbilden. Nur Rohwerte, nichts erfunden:
 // unbekannter oder mehrdeutiger Satz ('keine', leer, sonstiges) wird zu 'weiss_nicht'; ein Leistungsdatum gibt es hier nicht.
-export function steuerkernEingabeAusBeleg(weg, b, stichtag) {
+export function steuerkernEingabeAusBeleg(weg, b, stichtag, profil = null) {
   const typ = String(b?.typ || 'rechnung_eingehend');
   const ausgang = typ === 'rechnung_ausgehend' || typ === 'mahnung_ausgehend';
   const brutto = Steuerkern.euroZuCent(parseFloat(b?.betrag));
@@ -7798,6 +7803,13 @@ export function steuerkernEingabeAusBeleg(weg, b, stichtag) {
   };
   if (typ === 'mahnung_ausgehend') eingabe.beleg_art = 'sonstig';
   if (iso(b?.datum)) eingabe.rechnungsdatum = iso(b.datum);
+  // Klärungsweg P1 (K6): Webhook-Einnahme im Kern-Modus 'an' bringt ihr Rechnungs- und Leistungsdatum (Bestelltag, sonst Zahltag) mit; nur im Speicher (webhookDatumFuerKern), nie ein Dokumentfeld
+  if (iso(b?.webhookTag)) { eingabe.rechnungsdatum = iso(b.webhookTag); eingabe.leistungsdatum = iso(b.webhookTag); }
+  // P1b: Kleinunternehmer-Webhook-Einnahme mit Integrationssatz 'keine': Status am Leistungstag 'ku' (bestätigtes Profil, Kern statusAm) -> Steuerwahl ohne_ust_ausgewiesen (A_KU). Nie geraten:
+  // Regelbesteuerte, unklarer Status, Fremdwährung (Betrag nicht in Euro) und Auslandskunde bleiben bei weiss_nicht (offen wie bisher). Nur mit webhookTag (Webhook-Einnahmen).
+  if (iso(b?.webhookTag) && satz === 'keine' && ausgang && profil && typeof profil === 'object'
+      && !istFremdwaehrungsText(b.buchungstext) && !b.fremdInfo && !(b.plattform_daten && b.plattform_daten.fall === 'auslandskunde')
+      && Steuerkern.statusAm(profil, iso(b.webhookTag)).status === 'ku') eingabe.steuerwahl = 'ohne_ust_ausgewiesen';
   if (b?.bezahlt && brutto !== null) eingabe.zahlung = { datum: iso(b.bezahlt_am) || stichtag, betrag_cent: brutto };
   return eingabe;
 }
@@ -7957,7 +7969,8 @@ async function schreibwegV2(env, weg, userId, token, belegRoh, felder, { nieAble
     const e = await v2Vorbereiten({
       env, weg: wegKennung, uid: userId, token, felder, belegRoh, stichtag: berlinDatumAlsString(),
       // BP-21a-W: Plattformbeleg mit Feature 'plattform' an bringt gegenpartei (Länder, USt-IdNr., unternehmer) in die Kern-Eingabe
-      eingabeFn: plattformDaten ? (w, b, st) => plattformEingabe(steuerkernEingabeAusBeleg(w, b, st), plattformDaten) : steuerkernEingabeAusBeleg,
+      // Mischsatz B: belegRoh.mischsatzB (nur bei einer Variante-B-Bestellung gesetzt) bringt Positionen je Satz und Bestelltag in die Eingabe; sonst dasselbe Objekt wie bisher
+      eingabeFn: plattformDaten ? (w, b, st, p) => mischsatzBEingabe(plattformEingabe(steuerkernEingabeAusBeleg(w, b, st, p), plattformDaten), b && b.mischsatzB) : steuerkernEingabeAusBeleg,
       fetchFn: (...a) => fetch(...a), nieAblehnen, zeit: new Date().toISOString(),
     });
     // R-PLF-04: Auslandskunde -> UNBEKANNT mit Grund auslandskunde (nur Grund/Detail, nie Beträge), REST-Felder neu kodieren
@@ -7999,6 +8012,23 @@ function nettoAusBrutto(brutto, mwst_satz) {
   if (mwst_satz === '19') return Math.round(brutto / 1.19 * 100) / 100;
   if (mwst_satz === '7')  return Math.round(brutto / 1.07 * 100) / 100;
   return brutto;
+}
+
+// Klärungsweg P1 (K6, BN3 E2): Rechnungs- und Leistungsdatum einer Webhook-Einnahme für den Kern (Berliner Kalendertag).
+// Reihenfolge: Bestelltag der Plattform (belegData.bestelltag, oder plattform_daten.leistung mit herkunft 'bestelldatum'), sonst der Zahltag (bezahlt_am; bei bezahlt ohne
+// Angabe der heutige Berliner Tag, wie writeBelegAsAdmin ihn schreibt). Ein Kandidat gilt nur als gültiger Kalendertag, nicht vor 2021-01-01 und nicht nach heute; sonst der nächste.
+// Kein brauchbares Datum: null (kein Altfeld datum, der Beleg bleibt wie bisher offen). Nur Einnahmen (rechnung_ausgehend): Erstattungen und Ausgaben behalten ihren Weg.
+// Ausgenommen (bleiben wie bisher, Kern UNBEKANNT / datum_fehlt, nicht klärbar): Mischbestellung Variante A (mwst_satz 'gemischt': mit Datum würde die Sammelklärung sie als EINEN Satz klären,
+// die Einzelheit freier_wert:gemischt entsteht nur über die Altfelder) und Belege mit Sperre ust_unklar (Fremdwährung, Kleinunternehmer mit Firmenkunde). Beide löst später die Klärung im Beleg (P2).
+// Heute liefert allein Shopify einen Bestelltag (processed_at, schon als Berliner Tag in bezahlt_am); alle anderen Handler übergeben nur den Zahltag.
+export function webhookDatumFuerKern(belegData, heute = berlinDatumAlsString()) {
+  if (!belegData || typeof belegData !== 'object' || belegData.typ !== 'rechnung_ausgehend') return null;
+  if (belegData.mwst_satz === 'gemischt' || belegData.ust_unklar === true) return null;
+  const ok = (v) => (typeof v === 'string' && istKalenderDatum(v) && v >= '2021-01-01' && v <= heute ? v : null);
+  const pl = belegData.plattform_daten && belegData.plattform_daten.leistung;
+  const plattformTag = pl && typeof pl === 'object' && pl.herkunft === 'bestelldatum' ? pl.datum : null;
+  const zahltag = belegData.bezahlt ? (belegData.bezahlt_am || heute) : null;
+  return ok(belegData.bestelltag) || ok(plattformTag) || ok(zahltag) || null;
 }
 
 // Stufe 2b-I S1: Form des Verweises 'plattform:<ID>' (wie refBereinigen in regel/plattform.js: höchstens 80 Zeichen nach dem Doppelpunkt)
@@ -8077,6 +8107,7 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
       ...(belegData.bezahlt ? { bezahlt_am: { stringValue: belegData.bezahlt_am || berlinDatumAlsString() } } : {}),
       ...(belegData.kategorie ? { kategorie: { stringValue: belegData.kategorie } } : {}),
       ...(belegData.sachkonto ? { sachkonto: { stringValue: belegData.sachkonto } } : {}),
+      ...(belegData.mischsatzB && /^\d{4}-\d{2}-\d{2}$/.test(belegData.mischsatzB.tag || '') ? { datum: { stringValue: belegData.mischsatzB.tag } } : {}), // Mischsatz B: Rechnungsdatum = Bestelltag (Drift-Wächter des Kerns)
       ...(belegData.buchungstext ? { buchungstext: { stringValue: belegData.buchungstext } } : {}),
       ...(belegData.storage_url ? { storage_url: { stringValue: belegData.storage_url } } : {}),
       ...(belegData.ust_unklar === true ? { ust_unklar: { booleanValue: true } } : {}), // Stufe 2b-I S0
@@ -8088,8 +8119,21 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
 
   // Modus 'an' (NP-05): steuer im selben PATCH; Webhook-Trichter lehnt nie ab (D7), Mängel werden UNBEKANNT
   const plattformDaten = belegData.plattform_daten || null;
-  const v2 = await schreibwegV2(env, belegData.quelle || 'webhook', userId, adminToken, { ...belegData, herkunft: 'plattform' }, metadata.fields, { nieAblehnen: true, plattformDaten });
+  // Klärungsweg P1 (K6): Altfeld datum (Rechnungs- und Leistungsdatum) = Bestelltag, sonst Zahltag, VOR dem Kern, damit der Fingerabdruck (legacy_hash) es enthält und der Drift-Wächter
+  // bei verspäteter Zustellung gültig bleibt. Variante B setzt datum selbst (Bestelltag aus mischsatzB). Gilt nur, wenn der Kern wirklich einen Steuerteil schreibt (unten sonst wieder entfernt).
+  const webhookTag = belegData.mischsatzB ? null : webhookDatumFuerKern(belegData);
+  if (webhookTag) metadata.fields.datum = { stringValue: webhookTag };
+  const v2 = await schreibwegV2(env, belegData.quelle || 'webhook', userId, adminToken, { ...belegData, herkunft: 'plattform', ...(webhookTag ? { webhookTag } : {}) }, metadata.fields, { nieAblehnen: true, plattformDaten });
   if (v2 && v2.felder) Object.assign(metadata.fields, v2.felder);
+  if (webhookTag && !(v2 && v2.steuer)) delete metadata.fields.datum; // Kern aus, kein bestätigtes Profil, kern_max aus, Ausnahme: Dokument wie vorher (byte-gleich)
+  // Mischsatz B (Fixrunde S1): Die B-Altfelder (Hinweis "übernommen", Plattform-Netto, datum) gelten nur, wenn der Kern wirklich den Steuerteil mit Positionen je Satz geschrieben hat. Sonst (Ausnahme, Lesefehler,
+  // kern_max, Blocker) zurück auf die Felder von Variante A: A-Hinweis, Netto = Brutto, kein datum, kein Steuerteil (er würde zu den Altfeldern nicht mehr passen).
+  if (belegData.mischsatzB && !(v2 && v2.steuer && v2.steuer.steuerfall === 'A_INLAND_19' && Array.isArray(v2.steuer.positionen) && v2.steuer.positionen.length >= 2)) {
+    metadata.fields.buchungstext = { stringValue: String(belegData.buchungstext || '').split(' · ').map((t) => (t === MISCHSATZ_B_HINWEIS ? MISCHSATZ_HINWEIS : t)).join(' · ') };
+    metadata.fields.betrag_netto = { doubleValue: nettoAusBrutto(belegData.betrag, 'gemischt') };
+    for (const k of ['datum', 'steuer', 'schema_version', 'nach_festschreibung']) delete metadata.fields[k];
+    console.warn('mischsatz_b_zurueck ' + JSON.stringify({ grund: v2 && v2.steuer ? 'steuerfall' : 'kein_steuerteil' }));
+  }
   // BP-21a-W: Steuerdaten der Plattform (nur bei Feature 'plattform' an gesetzt; nach dem Kern, damit legacy_hash unverändert bleibt)
   if (plattformDaten) {
     Object.assign(metadata.fields, plattformDatenFeld(plattformDaten));
@@ -8774,8 +8818,28 @@ export function resolveMwstKategorie(mwstSetting) {
 // Feld an den Regeln für dokumente (Schlüssel-Whitelist bei Änderungen) scheitern könnte. Kurz, damit Längengrenzen nicht greifen.
 export const SATZ_OFFEN_HINWEIS = 'Steuersatz offen: In der Integration ist kein Umsatzsteuersatz gewählt. Bitte im Beleg ergänzen.';
 
-// Setzt mwst_satz, kategorie und bei offenem Satz den Hinweis; liefert die Kategorie (null = offen, dann kein Sachkonto).
-export function mwstSettingAnwenden(belegData, mwstSetting) {
+// Mischsatz Variante A: Zeigt die Plattform in einer Bestellung mehrere Steuersätze (z. B. 7 % und 19 %), passt kein einzelner Satz aus der Integrationseinstellung.
+// Der Beleg bekommt mwst_satz 'gemischt' (Altfeld ohne steuer: der Kern macht daraus UNBEKANNT, der DATEV-Export lässt die Einnahme mit Warnung aus, die USt-Schätzung der
+// App zählt sie nicht), keine Kategorie, kein Sachkonto. Der Hinweis beginnt bewusst nicht mit SATZ_OFFEN_PRAEFIX (das wäre die Kennung für "Keine Angabe").
+export const MISCHSATZ_HINWEIS = 'Mehrere Steuersätze in dieser Bestellung: Kontolux nimmt keinen Satz an. Der Beleg bleibt offen, bis die Aufteilung nach Sätzen möglich ist; die Beträge je Satz findest du in deiner Plattform.';
+// Mischsatz A (S3): Meldet die Plattform nur EINEN Satz, der von der Integrationseinstellung abweicht (z. B. Einstellung 7 %, Bestellung nur 19 %), wird die Einstellung nicht gebucht. Beginnt mit
+// SATZ_OFFEN_PRAEFIX: der DATEV-Export und der Kern behandeln den Beleg wie "Satz offen"; er lässt sich in der Sammelklärung mit einem Satz klären.
+export const SATZ_ABWEICHT_HINWEIS = 'Steuersatz offen: Die Plattform meldet für diese Bestellung einen anderen Satz als in der Integration gewählt. Bitte im Beleg den Satz wählen.';
+
+export function mwstSettingAnwenden(belegData, mwstSetting, opts = {}) {
+  if (opts && opts.satzAbweicht === true && (mwstSetting === '19' || mwstSetting === '7')) {
+    belegData.mwst_satz = 'keine';
+    delete belegData.kategorie;
+    if (!String(belegData.buchungstext || '').includes(SATZ_ABWEICHT_HINWEIS)) belegData.buchungstext = belegData.buchungstext ? `${belegData.buchungstext} · ${SATZ_ABWEICHT_HINWEIS}` : SATZ_ABWEICHT_HINWEIS;
+    return null;
+  }
+  if (opts && opts.mischsatz === true && mwstSetting !== 'keine') {
+    belegData.mwst_satz = 'gemischt';
+    delete belegData.kategorie;
+    delete belegData.betrag_netto; // kein Netto aus total_tax bei mehreren Sätzen
+    if (!String(belegData.buchungstext || '').includes(MISCHSATZ_HINWEIS)) belegData.buchungstext = belegData.buchungstext ? `${belegData.buchungstext} · ${MISCHSATZ_HINWEIS}` : MISCHSATZ_HINWEIS;
+    return null;
+  }
   const { mwst_satz, kategorie, satz_offen } = resolveMwstKategorie(mwstSetting);
   belegData.mwst_satz = mwst_satz;
   if (kategorie) belegData.kategorie = kategorie;
@@ -9723,9 +9787,11 @@ async function handleMollieWebhook(request, url, env, cors) {
 
       // ── MwSt-Setting + Sachkonto — identisches Muster wie handleStripeWebhook ──────────
       // BP-21a-W: Kundenland aus shippingAddress/billingAddress/countryCode, Steuerzeilen aus lines (nur bei Feature 'plattform' an)
+      const mischsatzMollie = !fremdwaehrungCode(payment.amount?.currency) && firestoreValue(fields.mwst_setting) !== 'keine' && mollieMischsatz(payment)
+        && await mischsatzAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId }); // Mischsatz A: lines mit verschiedenen Sätzen, nur mit Schalter mischsatz
       const kategorie = plattformAn
-        ? (await steuerfallFuerPlattformBeleg('mollie', belegData, payment, { env, userId, adminToken, mwstSetting: firestoreValue(fields.mwst_setting), ref: refBereinigen('mollie', payment.id), waehrung: payment.amount?.currency || null })).kategorie
-        : mwstSettingAnwenden(belegData, firestoreValue(fields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
+        ? (await steuerfallFuerPlattformBeleg('mollie', belegData, payment, { env, userId, adminToken, mwstSetting: firestoreValue(fields.mwst_setting), ref: refBereinigen('mollie', payment.id), waehrung: payment.amount?.currency || null, mischsatz: mischsatzMollie })).kategorie
+        : mwstSettingAnwenden(belegData, firestoreValue(fields.mwst_setting), { mischsatz: mischsatzMollie }); // R2: ohne Wahl kein Satz (satz_offen)
       // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
       const fremdKategorie = fremdwaehrungAnwenden(belegData, payment.amount?.currency, firestoreValue(fields.mwst_setting)) ? (belegData.kategorie || null) : kategorie;
       fremdPlattformVormerken(belegData, 'mollie', { payment }); // Stufe 2b-II W2: settlementAmount in EUR (wirkt nur, wenn fremdwaehrungAnwenden vorgemerkt hat)
@@ -11516,7 +11582,7 @@ async function plattformFeatureAktiv(adminToken, userId) {
  * @returns {Promise<{kategorie: string|null, fall: string, land: string|null}>}
  */
 async function steuerfallFuerPlattformBeleg(plattform, belegData, payload, { env, userId, adminToken, mwstSetting, extra = {}, ref = null, bezugRef = null,
-  original, waehrung = null, waehrungKunde = null, leistungHerkunft = 'zahlungsdatum', hinweise = [], ohneSteuer = false }) {
+  original, waehrung = null, waehrungKunde = null, leistungHerkunft = 'zahlungsdatum', hinweise = [], ohneSteuer = false, mischsatz = false, satzAbweicht = false }) {
   let orig = original;
   const hw = [...hinweise];
   if (bezugRef && orig === undefined) {
@@ -11541,7 +11607,7 @@ async function steuerfallFuerPlattformBeleg(plattform, belegData, payload, { env
       const h = hinweisAusland(r.land);
       belegData.buchungstext = belegData.buchungstext ? `${belegData.buchungstext} · ${h}` : h;
     } else {
-      kategorie = mwstSettingAnwenden(belegData, mwstSetting);
+      kategorie = mwstSettingAnwenden(belegData, mwstSetting, { mischsatz, satzAbweicht });
       if (r.fall === 'land_fehlt' && kategorie) belegData.buchungstext = belegData.buchungstext ? `${belegData.buchungstext} · ${HINWEIS_LAND_FEHLT}` : HINWEIS_LAND_FEHLT;
     }
   }
@@ -11607,6 +11673,59 @@ export function shopifyEinheitlicherSatz(payload) {
   for (const p of Array.isArray(payload.line_items) ? payload.line_items : []) sammle(p && p.tax_lines);
   for (const v of Array.isArray(payload.shipping_lines) ? payload.shipping_lines : []) sammle(v && v.tax_lines);
   return raten.size <= 1;
+}
+
+/** Mischsatz A: Zeigt die Shopify-Bestellung mehrere Steuersätze (Steuerzeilen mit Betrag über 0 in Bestellung, Positionen oder Versand)? Gegenstück zu shopifyEinheitlicherSatz. */
+export function shopifyMischsatz(payload) { return !shopifyEinheitlicherSatz(payload || {}); }
+
+/**
+ * Mischsatz A (S4): Steuersätze (in Hundertstel Prozent) der Steuerzeilen mit Betrag über 0, wie in shopifyEinheitlicherSatz (Bestellung, Positionen, Versand). 0 % zählt hier NICHT als Satz
+ * (eine Nullzeile ist kein Steuersatz). Gegenstück bei Mollie (mollieMischsatz): dort zählt 0 %, weil jede Zeile ihren Satz ausdrücklich trägt.
+ */
+export function shopifySaetze(payload) {
+  const raten = new Set();
+  const sammle = (linien) => {
+    for (const l of Array.isArray(linien) ? linien : []) {
+      if (!l) continue;
+      const preis = parseFloat(l.price); const rate = parseFloat(l.rate);
+      if (Number.isFinite(preis) && preis <= 0) continue;
+      if (Number.isFinite(rate)) raten.add(Math.round(rate * 10000));
+    }
+  };
+  sammle(payload && payload.tax_lines);
+  for (const p of Array.isArray(payload && payload.line_items) ? payload.line_items : []) sammle(p && p.tax_lines);
+  for (const v of Array.isArray(payload && payload.shipping_lines) ? payload.shipping_lines : []) sammle(v && v.tax_lines);
+  return [...raten];
+}
+
+/**
+ * Mischsatz A (S4): Steuerpflichtige Position (Steuerzeile mit Betrag über 0 und Satz über 0) neben einer Position, die Shopify ausdrücklich als nicht steuerpflichtig meldet
+ * (line_items[].taxable === false, Preis über 0): das ist 19 % (oder 7 %) plus steuerfrei, also eine Mischung. Beleg: Shopify Admin REST, Order, line_items[].taxable: "Whether the item was taxable."
+ * (shopify.dev/docs/api/admin-rest/latest/resources/order, 30.11.2026). Dass tax_lines bei taxable false leer ist, sagt die Doku nicht; deshalb zählt nur das ausdrückliche false (nicht fehlend).
+ * Eine Bestellung ganz ohne Steuerzeile (z. B. steuerbefreiter Kunde) ist keine Mischung.
+ */
+export function shopifySteuerfreiNeben(payload) {
+  const posten = Array.isArray(payload && payload.line_items) ? payload.line_items : [];
+  const steuerpflichtig = shopifySaetze(payload).some((bp) => bp > 0);
+  if (!steuerpflichtig) return false;
+  return posten.some((p) => p && p.taxable === false && parseFloat(p.price) > 0 && !(parseFloat(p.quantity) <= 0));
+}
+
+/**
+ * Mischsatz A: Zeigt die Mollie-Zahlung in lines[] mehrere Sätze? Maßgeblich sind die vatRate-Werte der Zeilen mit Betrag ungleich 0 (auch 0 % zählt, wenn eine andere Zeile
+ * einen Satz hat). Zeilen ohne lesbare vatRate sagen nichts aus (nicht raten). Ohne lines: nicht erkennbar, dann gilt wie bisher der Satz der Integration.
+ */
+export function mollieMischsatz(payment) {
+  const lines = payment && Array.isArray(payment.lines) ? payment.lines : [];
+  const raten = new Set();
+  for (const l of lines) {
+    if (!l || typeof l !== 'object') continue;
+    const betrag = parseFloat(l.totalAmount && l.totalAmount.value);
+    if (Number.isFinite(betrag) && betrag === 0) continue;
+    const rate = parseFloat(l.vatRate);
+    if (Number.isFinite(rate)) raten.add(Math.round(rate * 100));
+  }
+  return raten.size > 1;
 }
 
 function shopifyEventToBeleg(topic, payload) {
@@ -11760,6 +11879,16 @@ async function handleShopifyWebhook(request, url, env, cors) {
     // BP-21a-W: Kundenland, Steuerzeilen, Währung, Erstattung mit Bezug (nur bei Feature 'plattform' an)
     const plattformAn = await plattformFeatureAktiv(adminToken, userId); // KX-EB A6
     let pfKategorie = null;
+    // Mischsatz A: mehrere Sätze in der Bestellung (nur Einnahmen in Euro; Fremdwährung behält ihren eigenen Weg)
+    const shopSetting = firestoreValue(configFields.mwst_setting);
+    let mischsatzShopify = false; let satzAbweichtShopify = false;
+    if (topic === 'orders/paid' && !fremdwaehrungCode(payload.currency) && shopSetting !== 'keine') {
+      const roh = shopifyMischsatz(payload) || shopifySteuerfreiNeben(payload);
+      const sz = roh ? [] : shopifySaetze(payload);
+      const abweichRoh = !roh && sz.length === 1 && (shopSetting === '19' || shopSetting === '7') && sz[0] !== Number(shopSetting) * 100;
+      // Der Schalter wird nur gelesen, wenn eine Mischung oder Abweichung erkannt ist (sonst keine zusätzliche Unteranfrage)
+      if ((roh || abweichRoh) && await mischsatzAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) { mischsatzShopify = roh; satzAbweichtShopify = abweichRoh; }
+    }
     if (plattformAn) {
       const istErst = topic === 'refunds/create';
       const erstWaehrung = Array.isArray(payload.transactions) && payload.transactions[0] ? payload.transactions[0].currency : null;
@@ -11767,13 +11896,14 @@ async function handleShopifyWebhook(request, url, env, cors) {
         env, userId, adminToken, mwstSetting: firestoreValue(configFields.mwst_setting),
         ref: istErst ? null : refBereinigen('shopify', payload.id), bezugRef: istErst ? refBereinigen('shopify', payload.order_id) : null,
         waehrung: payload.currency || erstWaehrung, waehrungKunde: payload.presentment_currency || null, leistungHerkunft: istErst ? 'erstattungsdatum' : 'bestelldatum',
+        mischsatz: mischsatzShopify, satzAbweicht: satzAbweichtShopify,
       }));
     }
     // Fremdwährung (Stufe 1): total_price ist der Betrag in Shopwährung. Ist sie nicht EUR: kennzeichnen, Satz offen lassen, nicht umrechnen.
     const waehrungShopify = payload.currency || (Array.isArray(payload.transactions) && payload.transactions[0] ? payload.transactions[0].currency : null);
     if (belegData.typ === 'rechnung_eingehend') fremdwaehrungAnwenden(belegData, waehrungShopify, null);
     if (belegData.typ === 'rechnung_ausgehend') {
-      let kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(configFields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
+      let kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(configFields.mwst_setting), { mischsatz: mischsatzShopify, satzAbweicht: satzAbweichtShopify }); // R2: ohne Wahl kein Satz (satz_offen)
       // Gegenlesung AR (M2): rechnen nur mit bestätigter Freigabe (O1/O2); sonst gilt der Stand von Stufe 1 bzw. das heutige Verhalten. Im Zweifel klären: unbekanntes Gateway = Managed-Markets-Klärung,
       // channel_liable aus tax_lines[] (nicht auf Bestellebene) = kein fremd, Beleg bleibt in der Klärung.
       const shopFrei = shopifyFremdFreigegeben(env);
@@ -11805,6 +11935,19 @@ async function handleShopifyWebhook(request, url, env, cors) {
       // Stufe 2a (f): Passt das Netto der Plattform nicht zum Satz des Belegs (gewählter Satz, Auslandskunde, Fremdwährung), wird es weggelassen: kein falscher Wert.
       // Dritte Korrekturrunde (U-N9): nur bei einem aus der Integration gewählten Satz (19, 7); stammt der Satz nicht aus der Integration (offen, Auslandskunde), bleibt das richtige Plattform-Netto erhalten.
       if (belegData.betrag_netto != null && (belegData.mwst_satz === '19' || belegData.mwst_satz === '7' || firestoreValue(configFields.mwst_setting) === 'keine') && Math.abs(belegData.betrag_netto - nettoAusBrutto(belegData.betrag, belegData.mwst_satz)) > 0.02) delete belegData.betrag_netto;
+      // Mischsatz B (Schalter mischsatz_b, Freigabe der Integration, Feature plattform, Kern-Modus an): Mischbestellung aufgeteilt buchen. Gelesen wird erst, wenn Variante A die Mischung erkannt hat
+      // und alle reinen Prüfungen bestanden sind; jede Abweichung lässt den Beleg in Variante A (offen). Fremdwährung ist hier nie gesetzt (mischsatzShopify nur für Euro).
+      if (mischsatzShopify && plattformAn && topic === 'orders/paid' && belegData.mwst_satz === 'gemischt' && !belegData.fremdInfo
+          && mischsatzBFreigabeGueltig(firestoreValue(configFields.mischsatz_b_bestaetigt_am), firestoreValue(configFields.mischsatz_b_hinweis_version))) {
+        const eb = mischsatzBEntscheiden({ payload, daten: belegData.plattform_daten, bezahltAm: belegData.bezahlt_am });
+        if (eb.b && await mischsatzBBereit({ env, token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) { mischsatzBAnwenden(belegData, eb, { aHinweis: MISCHSATZ_HINWEIS }); kategorie = null; }
+      }
+      // E7 (BN3): Kleinunternehmer, dem Shopify Steuer ausweist: Hinweis; bei erkennbarem Firmenkunden bleibt der Beleg offen. Nur mit Schalter mischsatz_b.
+      if (topic === 'orders/paid' && shopSetting === 'keine' && !fremdwaehrungCode(payload.currency) && belegData.mwst_satz === 'keine'
+          && !(belegData.plattform_daten && belegData.plattform_daten.fall === 'auslandskunde') && kuSteuerAusgewiesen(payload)
+          && await mischsatzBSchalterAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) {
+        if (mischsatzBKuAnwenden(belegData, payload).offen) kategorie = null;
+      }
       try {
         const profilDoc = await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken);
         const skr = firestoreValue(profilDoc?.fields?.datev_skr) || 'SKR03';

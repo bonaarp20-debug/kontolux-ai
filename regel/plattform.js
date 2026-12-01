@@ -244,17 +244,14 @@ export function plattformSteuerAusEvent(plattform, payload, extra = {}) {
       return { quelle: 'mollie', steuer_cent: pos.reduce((a, x) => a + x.ust_cent, 0), saetze: pos.map((x) => x.satz_bp).filter((x) => x > 0), positionen: pos };
     }
     if (plattform === 'paypal') {
+      // Orders v2 (developer.paypal.com/api/orders/v2/definitions/purchase_unit): Item hat name, unit_amount, tax (Betrag je Stück), quantity usw., KEIN tax_rate.
+      // Ein Satz je Position ist daher nicht übernehmbar und wird nicht aus Beträgen errechnet (E3 offen): keine Positionen, keine Sätze. Gespeichert bleibt der
+      // Gesamtbetrag der Steuer (tax_total).
       const o = istObjekt(extra.order) ? extra.order : null;
       if (!o) return null;
       const units = Array.isArray(o.purchase_units) ? o.purchase_units.filter(istObjekt) : [];
       const steuer = units.reduce((a, u) => a + (zuCent(u.amount?.breakdown?.tax_total?.value) || 0), 0);
-      const items = units.flatMap((u) => (Array.isArray(u.items) ? u.items.filter(istObjekt) : []));
-      const pos = gruppiere(items.map((it) => {
-        const menge = Number(it.quantity) > 0 ? Number(it.quantity) : 1;
-        const netto = (zuCent(it.unit_amount?.value) ?? 0) * menge; const ust = (zuCent(it.tax?.value) ?? 0) * menge;
-        return { satz_bp: bpAusProzent(it.tax_rate), brutto_cent: netto + ust, netto_cent: netto, ust_cent: ust };
-      }));
-      return { quelle: 'paypal', steuer_cent: steuer, saetze: pos.map((x) => x.satz_bp).filter((x) => x > 0), positionen: pos };
+      return { quelle: 'paypal', steuer_cent: steuer, saetze: [] };
     }
     if (plattform === 'ablefy') {
       const satz = bpAusProzent(p.vat_rate); const brutto = zuCent(p.revenue); const ust = zuCent(p.vat_amount);
