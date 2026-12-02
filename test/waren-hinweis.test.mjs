@@ -111,4 +111,10 @@ test('WH10 H6a: Auslands-Kontextzeilen werden wie ihre Inlandszeilen nach Modul 
   assert.ok(!nurTools.includes('AN-1') && !nurTools.includes('AN-3'), nurTools);
   const nurZi = filterProfilForModules([ZI, AA].join('. '), ['tools']);
   assert.ok(nurZi.includes(ZI) && !nurZi.includes('AN-1'), 'Angebotszeile hing nicht mehr an der Zeitenzeile: ' + nurZi);
+  for (const [zeile, mod] of [[ZA, 'tools'], [RA, 'tools']]) {
+    const r = filterProfilForModules([AA, zeile].join('. '), [mod]);
+    assert.ok(r.includes(zeile) && !r.includes('AN-1'), 'eigener Abschnitt, nicht mit dem Angebot entfernt: ' + r);
+  }
+  const r2 = filterProfilForModules([ZA, AA].join('. '), ['rechnungen']);
+  assert.ok(r2.includes(AA) && !r2.includes('Muster AG: 2h'), r2);
 });
