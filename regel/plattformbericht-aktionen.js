@@ -11,7 +11,6 @@ import { wirkPerioden } from './schreibweg-v2.js';
 import { belegIdBilden, stornoBelegId, stornoRechnungsnr, regelId } from './plattformbericht-plan.js';
 import { belegSignieren, belegSigPruefen } from './plattformbericht-signatur.js';
 import { berichtBelegPruefen } from './beleg-echtheit.js';
-import { belegZaehlerPfad } from './integr-fundament.js';
 import { PF, PLATTFORM_NAMEN, indexSchreiben, tagesbewegungSchreiben, protokollStatus, auszahlungsStatus } from './plattformbericht-daten.js';
 import { ERINNERUNG_FASSUNGEN, PLATTFORM_FELDER_EINSTELLUNGEN, PLATTFORMEN_ALLE } from './plattformbericht-form.js';
 import { PROFILE_V6 } from './plattformbericht-profile-v6-daten.js';
@@ -29,7 +28,6 @@ const fehl = (c, status, code, extra = {}) => ({ antwort: fehlerAntwort(status, 
 const festAntwort = (c, k) => fehl(c, 409, 'FESTGESCHRIEBEN', { zeitraum: k.fest.zeitraum, weg: 'entsperren', wege: ['entsperren', 'ausnehmen'] });
 const sha24 = async (t) => (await sha256Hex(t)).slice(0, 24);
 const wartMs = (k, zeit) => { const ut = k.settingsDok && k.settingsDok.updateTime ? Date.parse(k.settingsDok.updateTime) : NaN; const rest = 1000 - (Date.parse(zeit) - ut); return Number.isFinite(ut) && rest > 0 && rest <= 1000 ? Math.ceil(rest) : 0; };
-const zaehler = (c, anzahl, zeilen) => { const monat = c.heute.slice(0, 7); return schreibe.erhoehen(belegZaehlerPfad(c.uid, monat), { monat, aktualisiert_am: zeitstempel(c.zeit) }, ['monat', 'aktualisiert_am'], { anzahl, zeilen }); };
 const protokollRoh = (k) => (k.protokollDok && istObjekt(k.protokollDok.daten) ? k.protokollDok.daten : null);
 
 // ── nachtrag (Vertrag 7.4) ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -72,7 +70,6 @@ export async function aktionNachtrag(c, w) {
   const p = { ...alt, nachtraege: [...(Array.isArray(alt.nachtraege) ? alt.nachtraege : []), { z: a.z, am: zeit, bestritten: a.bestritten }], offene_rueckbuchungen: (Array.isArray(alt.offene_rueckbuchungen) ? alt.offene_rueckbuchungen : []).filter((x) => x !== a.z), beleg_ids: mengeMit(alt.beleg_ids, [id]), aktualisiert_am: zeitstempel(zeit) };
   p.status = protokollStatus(p);
   writes.push(schreibe.setzen(PF.protokoll(uid, a.import_id), p, { updateTime: k.protokollDok.updateTime }));
-  writes.push(zaehler(c, 1, 0));
   writes.push(...(await auditKette(uid, k.kopfDok, [{ aktion: 'bericht_nachtrag', ziel: `plattformimporte/${a.import_id}`, details: { import_id: a.import_id, tag: a.tag, z: a.z, beleg_id: id, bestritten: a.bestritten } }], zeit)).writes);
   return { writes, warteMs: wartMs(k, zeit), erfolg: () => antwort({ ok: true, ergebnis: 'gebucht', beleg_id: id, z: a.z, protokoll: { status: p.status } }, 200, c.cors) };
 }
@@ -252,7 +249,6 @@ export async function aktionZurueckziehen(c, w) {
   const p = { ...alt, teile_gebucht: teileOhneTag, tage_gebucht: (Array.isArray(alt.tage_gebucht) ? alt.tage_gebucht : []).filter((t) => t !== a.tag), tage_zurueckgezogen: mengeMit(alt.tage_zurueckgezogen, [a.tag]).sort(), offene_rueckbuchungen: (Array.isArray(alt.offene_rueckbuchungen) ? alt.offene_rueckbuchungen : []).filter((z) => !entf.has(String(z).slice(0, 16))), aktualisiert_am: zeitstempel(zeit) };
   p.status = protokollStatus(p);
   writes.push(schreibe.setzen(PF.protokoll(uid, a.import_id), p, { updateTime: k.protokollDok.updateTime }));
-  writes.push(zaehler(c, stornos.length, 0));
   writes.push(...(await auditKette(uid, k.kopfDok, [{ aktion: 'bericht_zurueckziehen', ziel: `plattformimporte/${a.import_id}`, details: { import_id: a.import_id, tag: a.tag, storno_belege: stornos.length, pakete: meine.length, zeilen: entfernen.length } }], zeit)).writes);
   // M3: Zeiträume der Umsatzsteuer, die schon vorbei und nicht festgeschrieben sind: die App kann "Voranmeldung für diesen Zeitraum ggf. berichtigen" anzeigen (Text in der App, Paket 4)
   const vergangen = [...alleUstPerioden].filter((p) => { try { return Steuerkern.periodenEnde(p.slice(4)) < c.heute; } catch { return false; } }).sort();

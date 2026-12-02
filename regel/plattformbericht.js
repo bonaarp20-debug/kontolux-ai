@@ -23,7 +23,6 @@ import { planBilden, deckungBenoetigt, importId as importIdBilden, UNTERANFRAGEN
 import { anfrageFormPruefen } from './plattformbericht-form.js';
 import { PROFILE_V6, UNGEPRUEFT_FASSUNGEN } from './plattformbericht-profile-v6-daten.js';
 import { paketSignieren, belegSignieren, schluesselVorhanden } from './plattformbericht-signatur.js';
-import { belegZaehlerPfad } from './integr-fundament.js';
 import { heuteBerlin } from './oss-meldung.js';
 import {
   PF, PLATTFORM_NAMEN, COMMIT_SCHREIBVORGAENGE_MAX, indexPfade, indexLesen, indexSchreiben, festPeriodenLesen, festschreibungFuerTag, tagesbewegungSchreiben, protokollFortschreiben,
@@ -553,10 +552,7 @@ async function buchen(c) {
   const zeilenNeu = plan.zeilen_plan.filter((z) => z.verpackt && zeilenMap.has(z.z)).map((z) => ({ ...zeilenMap.get(z.z), klasse: z.klasse }));
   const protokoll = protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu, neuBelege, neuPakete, tagGebucht, ausgenommen: plan.ausgenommen, zeit, nachgefiltert: c.nachgefiltert, original: a.original, ungeprueftHinweisVersion: c.ungeprueftHinweisVersion, ...(c.zeilenEnt ? { entscheidung: c.zeilenEnt.protokoll } : {}) });
   writes.push(schreibe.setzen(PF.protokoll(uid, importIdWert), protokoll, k.protokollDok ? { updateTime: k.protokollDok.updateTime } : { exists: false }));
-  // Zähler (nur Messung): Belege und neu indexierte Zeilen
-  const neuIndexiert = Object.keys(plan.index_eintraege).filter((z16) => !(z16 in k.ix.zeilen)).length;
-  const monat = heute.slice(0, 7);
-  writes.push(schreibe.erhoehen(belegZaehlerPfad(uid, monat), { monat, aktualisiert_am: zeitstempel(zeit) }, ['monat', 'aktualisiert_am'], { anzahl: belegDokumente.length, zeilen: neuIndexiert }));
+  // Kein Belegzähler (Entscheidung Jona 02.12.2026: es gibt nur Nachrichten- und Upload-Limits; der frühere Mess-Zähler hatte keinen Leser in der App)
   // Audit (nur IDs, Tage und Zähler)
   const audit = await auditKette(uid, k.kopfDok, [{
     aktion: c.zeilenEnt ? 'bericht_zeile_entscheidung' : 'bericht_import', ziel: `plattformimporte/${importIdWert}`,

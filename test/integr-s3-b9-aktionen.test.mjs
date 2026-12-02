@@ -67,7 +67,7 @@ test('nachtrag: bucht genau einen Korrekturbeleg zur offenen Rückbuchung (eigen
   assert.deepEqual(p.nachtraege.map((n) => [n.z, n.bestritten]), [[rb.z, false]]);
   assert.deepEqual(p.offene_rueckbuchungen, []);
   assert.ok(p.beleg_ids.includes(id));
-  assert.equal(fs.lies(P.zaehler('2026-11')), undefined, 'kein Belegzähler (02.12.2026)');
+  assert.equal(fs.lies(P.zaehler('2026-11')) ?? null, null, 'kein Belegzähler (02.12.2026)');
   const e = fs.lies(`users/${UID}/audit_v2/e0000000002`);
   assert.equal(e.aktion, 'bericht_nachtrag');
   assert.equal(JSON.stringify(e).includes('11900'), false);
