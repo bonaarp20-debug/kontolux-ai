@@ -15,6 +15,7 @@ import { regelFestschreibung } from './regel/festschreibung.js';
 import { regelMigration } from './regel/migration.js';
 import { regelKlaerungBeleg } from './regel/klaerung-beleg.js'; // KX-VD
 import { regelBelegKlaeren, regelBelegKlaerungZuruecknehmen, KLAER_QUELLEN } from './regel/beleg-klaeren.js'; // Klärungsweg P2 (Schalter klaerungsdialog)
+import { regelBelegFremdKlaeren, regelBelegFremdKlaerungZuruecknehmen } from './regel/fremd-klaeren.js'; // Klärungsweg P6 (Schalter klaerung_fremd)
 import { sammelbelegDoppelt, klaerungsdialogAn, DOPPELT_HINWEIS, DOPPELT_NETZ_HINWEIS, DOPPELT_FEHLER_HINWEIS } from './regel/klaerung-bericht.js'; // Klärungsweg P5a Teil 2
 import { regelErstattungZuordnen } from './regel/erstattung-zuordnen.js'; // Stufe 2b-I S5 (Worker-Teil)
 import { regelZaehler, ZAEHLER_PFADE } from './regel/zaehler.js'; // KX-RB (BP-19)
@@ -833,6 +834,9 @@ export default {
       // Klärungsweg P2: Klärungsdialog speichern (regel/beleg-klaeren.js, Schalter klaerungsdialog, Standard aus = 503); Token, E-Mail und Ratenlimit wie /migration
       if (url.pathname === '/migration' && body?.aktion === 'beleg_klaeren') return regelBelegKlaeren(body, env, cors, regelAbhaengigkeiten(env));
       if (url.pathname === '/migration' && body?.aktion === 'beleg_klaerung_zuruecknehmen') return regelBelegKlaerungZuruecknehmen(body, env, cors, regelAbhaengigkeiten(env));
+      // Klärungsweg P6: Fremdwährung klären (regel/fremd-klaeren.js, Schalter klaerung_fremd, Standard aus = 503); Rücknahme ohne Schalterprüfung
+      if (url.pathname === '/migration' && body?.aktion === 'beleg_fremd_klaeren') return regelBelegFremdKlaeren(body, env, cors, regelAbhaengigkeiten(env));
+      if (url.pathname === '/migration' && body?.aktion === 'beleg_fremd_klaerung_zuruecknehmen') return regelBelegFremdKlaerungZuruecknehmen(body, env, cors, regelAbhaengigkeiten(env));
       // Stufe 2b-I S5 (Worker-Teil): Nutzer ordnet eine Plattform-Erstattung ohne Bezug einem Verkauf zu (regel/erstattung-zuordnen.js, Schalter erstattung_korrektur)
       if (url.pathname === '/migration' && body?.aktion === 'erstattung_zuordnen') return regelErstattungZuordnen(body, env, cors, regelAbhaengigkeiten(env));
       if (url.pathname === '/migration') return handleMigrationAusfuehren(body, env, cors);

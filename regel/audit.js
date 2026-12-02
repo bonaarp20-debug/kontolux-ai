@@ -18,6 +18,8 @@ export const AUDIT_AKTIONEN = ['steuerprofil_anlegen', 'steuerprofil_eintrag', '
   'erstattung_zuordnen',
   // Klärungsweg P2: Nutzer bestätigt die Beträge je Satz eines offenen Webhook-Belegs (details nur IDs, Sätze und Zähler, keine Beträge)
   'beleg_klaeren', 'beleg_klaerung_zuruecknehmen',
+  // Klärungsweg P6: Nutzer klärt eine Einnahme in Fremdwährung (Beträge je Satz, Monatskurs), details nur IDs und Zähler
+  'beleg_fremd_klaeren', 'beleg_fremd_klaerung_zuruecknehmen',
   // WORKER-C (Release C, BP-29): Abgabe-Schnappschuss eines OSS-Quartals (regel/oss-meldung.js), details ohne Beträge
   'oss_abgabe',
   // KASSE-P1b (Baukonzept 2.12 M13): Kassenbuch, details nur mit Zählern und IDs, keine Beträge

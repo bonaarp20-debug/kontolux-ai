@@ -57,7 +57,7 @@ export const FEATURES_MAX = 40;
 // Diese Funktionen hängen am Kern und gehen bei kern_max 'aus' mit aus
 // KASSE-P1b: auch das Kassenbuch (Tagesabschluss-Belege sind reine Kern-Belege v2, ohne Kern gäbe es keine Wirkung)
 // Stufe 2b-II (W6): auch fremdwaehrung (Umrechnung und Kursdifferenz sind Kern-Wirkungen K5 bis K8). ust_kurse (Kurstabelle) hängt nicht am Kern: sie hat keine Zahlenwirkung.
-const KERN_ABHAENGIG = ['migration', 'festschreibung', 'kasse', 'erstattung_korrektur', 'fremdwaehrung', 'bericht_import', 'bericht_import_paypal', 'bericht_import_ungeprueft', 'klaerungsdialog']; // Klärungsweg P3 (Opus-Lesung Merge): kern_max 'aus' stoppt Klärung und Vorschau; die Rücknahme prüft den Schalter nicht (Notaus sperrt den Rückweg nie). Stufe 2b-I: der Korrekturbeleg ist ein Kern-Beleg v2, kern_max 'aus' schaltet ihn mit ab
+const KERN_ABHAENGIG = ['migration', 'festschreibung', 'kasse', 'erstattung_korrektur', 'fremdwaehrung', 'bericht_import', 'bericht_import_paypal', 'bericht_import_ungeprueft', 'klaerungsdialog', 'klaerung_fremd']; // Klärungsweg P6: klaerung_fremd ebenso. Klärungsweg P3 (Opus-Lesung Merge): kern_max 'aus' stoppt Klärung und Vorschau; die Rücknahme prüft den Schalter nicht (Notaus sperrt den Rückweg nie). Stufe 2b-I: der Korrekturbeleg ist ein Kern-Beleg v2, kern_max 'aus' schaltet ihn mit ab
 // Standard ohne lesbare Konfiguration: Schreibwege auf Belege und Perioden bleiben aus (tot geschaltet bis zur Freigabe,
 // migration-rollout.md 6.1 Schritt 3). Das Steuerprofil ist eine Nutzerangabe ohne Belegwirkung und bleibt an.
 const FEATURE_STANDARD = { steuerprofil: true, migration: false, festschreibung: false };
@@ -210,7 +210,8 @@ export const FEATURES_KASSE = Object.freeze(['kasse', 'kasse_ki', FEATURE_KASSE_
 // Hängt am Kern (KERN_ABHAENGIG). Auch mit dem Schalter braucht jede Aktion die gespeicherte Bestätigung des Nutzers (UNGEPRUEFT_NICHT_BESTAETIGT).
 export const FEATURES_BERICHT = Object.freeze(['bericht_import', 'bericht_import_paypal', 'bericht_erinnerung', 'bericht_import_ungeprueft']);
 // Klärungsweg P3 (Opus-Lesung Merge): Kontenliste auch für klaerungsdialog, damit ein Gate mit einem Testkonto nicht 'an für alle Kunden' heißt. Ohne Eintrag unverändert (global an = alle); fehlender Name = aus.
-export const FEATURES_KLAERUNG = Object.freeze(['klaerungsdialog']); // gleich FEATURE_KLAERUNGSDIALOG (unten definiert)
+// Klärungsweg P6: auch klaerung_fremd (Fremdwährung klären) bekommt eine Kontenliste.
+export const FEATURES_KLAERUNG = Object.freeze(['klaerungsdialog', 'klaerung_fremd']); // gleich FEATURE_KLAERUNGSDIALOG und FEATURE_KLAERUNG_FREMD (unten definiert)
 export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG]);
 // Mindestfassung der Nutzungsbedingungen für den Berichtsimport (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS und Kassenbuch). Datenvertrag 7.1 Schritt 4: FAIL-CLOSED:
 // null (leer) schaltet nichts frei, der Endpunkt antwortet 403 AGB_FASSUNG. Die Paid-Start-Fassung bestimmen Jona und B2 (Frage O5); sie wird hier an EINER Stelle gesetzt.
@@ -241,6 +242,9 @@ export const FEATURE_ERSTATTUNG_ALTFALL = 'erstattung_altfall';
 export const FEATURE_MISCHSATZ = 'mischsatz';
 // Klärungsweg P2: Schalter 'klaerungsdialog' (Worker-Aktion beleg_klaeren). Fehlt oder nicht lesbar = aus (featureAktiv, nicht in FEATURE_STANDARD), ohne AGB-Bindung (nur der Nutzer entscheidet), nur im Worker gelesen.
 export const FEATURE_KLAERUNGSDIALOG = 'klaerungsdialog';
+// Klärungsweg P6: Schalter 'klaerung_fremd' (Worker-Aktion beleg_fremd_klaeren, regel/fremd-klaeren.js). Fehlt oder nicht lesbar = aus, hängt am Kern; wirkt nur zusammen mit klaerungsdialog und der
+// Kern-Option fremdwaehrung des Kontos (Schalter fremdwaehrung und Zustimmung). Ohne eigene AGB-Bindung (die trägt fremdwaehrung). Kontenliste über FEATURES_KLAERUNG.
+export const FEATURE_KLAERUNG_FREMD = 'klaerung_fremd';
 export const FEATURES_INTEGRATIONEN_2B = Object.freeze([FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG_SPERRE]);
 export const FEATURES_AGB_ERSTATTUNG = Object.freeze([FEATURE_ERSTATTUNG_KORREKTUR]);
 // Integrationen Stufe 2b-II (Fremdwährung im Kern, Kursdifferenz, Erstattungen in Fremdwährung). Beide Namen: fehlt oder nicht lesbar = aus; in der App (Lader) gilt ein
