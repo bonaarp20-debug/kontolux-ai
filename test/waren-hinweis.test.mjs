@@ -27,7 +27,7 @@ test('WH1 jede Firma außerhalb Deutschlands: erst die feste Auswahl, nie aus de
 });
 
 test('WH2 Ware oder beides: kein RECHNUNG_ERSTELLEN, Fundstellen, Ausweg mit den wörtlichen Auswahlen (M1), EU und Ausfuhr', () => {
-  const w = RC.slice(RC.indexOf('2 oder 3'), RC.indexOf('Bleibt die Ware in Deutschland →'));
+  const w = RC.slice(RC.indexOf('2 oder 3'), RC.indexOf('Ware bleibt in Deutschland →'));
   assert.ok(w.length > 50, RC);
   assert.match(w, /keinen RECHNUNG_ERSTELLEN-Befehl/);
   assert.match(w, /§ 14a Abs\. 3/); assert.match(w, /§ 14 Abs\. 4 Satz 1 Nr\. 8/);
@@ -41,7 +41,7 @@ test('WH2 Ware oder beides: kein RECHNUNG_ERSTELLEN, Fundstellen, Ausweg mit den
 });
 
 test('WH3 S4 Folgewege: Ware bleibt in Deutschland, doch Dienstleistung, Dienstleistung ins Drittland', () => {
-  assert.match(RC, /Bleibt die Ware in Deutschland → wie bei einem deutschen Kunden[^.]*empfaenger_ust_id und art weglassen/);
+  assert.match(RC, /Ware bleibt in Deutschland → wie Inland, ohne empfaenger_ust_id und art/);
   assert.match(RC, /doch Dienstleistung → wie 1/);
   // „1 und Kunde außerhalb der EU“: seit Zweig drittland-leistung kein Befehl (test/drittland-leistung.test.mjs)
 });

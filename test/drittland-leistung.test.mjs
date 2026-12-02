@@ -12,10 +12,19 @@ test('DL1 Antwort 1 bei Kunde außerhalb der EU: kein Befehl, Text mit Fundstell
   const s = RC.slice(RC.indexOf('1 und Kunde außerhalb der EU →'), RC.indexOf('1 und Kunde im EU-Ausland →'));
   assert.ok(s.length > 50, RC);
   assert.match(s, /keinen Befehl/);
-  assert.match(s, /§ 3a Abs\. 2 UStG/); assert.match(s, /§ 3a Abs\. 3 UStG/);
+  assert.match(s, /in der Regel der Sitz des Kunden \(§ 3a Abs\. 2 UStG\)/, 'H-B4');
+  assert.match(s, /\(§ 3a Abs\. 3 ff\., §§ 3b, 3e UStG\)/, 'S-B1: Ausnahmen laut ustg-3a.md Abs. 2 „vorbehaltlich der Absätze 3 bis 8 und der §§ 3b und 3e“');
   assert.match(s, /„Dienstleistung an ein Unternehmen außerhalb der EU“/);
   assert.match(s, /Zeile 36, Kz 45/); assert.match(s, /19 % oder 7 %/);
   assert.match(s, /Ort in Deutschland → wie Inland, ohne empfaenger_ust_id und art/);
   assert.doesNotMatch(s, /Steuerberater|korrekt|geprüft|du musst/i);
   assert.doesNotMatch(RC, /1 und Kunde außerhalb der EU → wie bei einem deutschen Kunden/);
+});
+
+test('DL2 M1 (BY): Tokenbudget mit Luft für den künftigen Land-Satz (mindestens 30 Token unter der Grenze in chat_alle)', async () => {
+  const { messen, BUDGET_FAKTOR } = await import('./prompt-messung.mjs');
+  const { readFileSync } = await import('node:fs');
+  const b = JSON.parse(readFileSync(new URL('./prompt-baseline.json', import.meta.url), 'utf8')).zusammenstellungen.chat_alle;
+  const z = messen().zusammenstellungen.chat_alle;
+  assert.ok(Math.floor(b.token_gesamt * BUDGET_FAKTOR) - z.token_gesamt >= 30 + 32, `Luft ${Math.floor(b.token_gesamt * BUDGET_FAKTOR) - z.token_gesamt}`);
 });
