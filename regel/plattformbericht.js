@@ -18,18 +18,19 @@ import { auditKette, kopfPfad } from './audit.js';
 import { profilBereit, v2Entscheiden, wirkPerioden } from './schreibweg-v2.js';
 import { effektiverKernModus } from './kern-modus.js';
 import { legacyHash, steuerGueltig } from './drift.js';
-import { originalFinden, korrekturBauen } from './erstattung-korrektur.js';
+import { originalFinden, korrekturBauen, stornierteBerichtIds } from './erstattung-korrektur.js';
 import { planBilden, deckungBenoetigt, importId as importIdBilden, UNTERANFRAGEN_MAX } from './plattformbericht-plan.js';
 import { anfrageFormPruefen } from './plattformbericht-form.js';
 import { PROFILE_V6, UNGEPRUEFT_FASSUNGEN } from './plattformbericht-profile-v6-daten.js';
 import { paketSignieren, belegSignieren, schluesselVorhanden } from './plattformbericht-signatur.js';
-import { belegZaehlerPfad } from './integr-fundament.js';
 import { heuteBerlin } from './oss-meldung.js';
 import {
   PF, PLATTFORM_NAMEN, COMMIT_SCHREIBVORGAENGE_MAX, indexPfade, indexLesen, indexSchreiben, festPeriodenLesen, festschreibungFuerTag, tagesbewegungSchreiben, protokollFortschreiben,
   auszahlungsStatus,
 } from './plattformbericht-daten.js';
 import { aktionNachtrag, aktionZurueckziehen, aktionAuszahlungBank, aktionMonatVollstaendig, aktionEinstellungen, istWiderruf } from './plattformbericht-aktionen.js';
+import { FEATURE_ZEILEN } from './plattformbericht-zeilen-form.js';
+import { aktionZeileVorschau, aktionZeileEntscheiden, aktionZeilenAusnehmen } from './plattformbericht-zeilen.js';
 
 export const PLATTFORMBERICHT_PFAD = '/plattformbericht';
 export const BODY_MAX_ZEICHEN = 1500000; // Vertrag 11: JSON-Text des Bodys, technische Grenze je Aufruf (kein Kundenlimit)
@@ -66,7 +67,7 @@ export async function regelPlattformbericht(body, env, cors = {}, deps = {}) {
     const aktionRoh = body.aktion;
     if (!widerruf) {
       if (!featureAktiv(config, FEATURE_IMPORT)) return featureAusAntwort(cors);
-      if ((aktionRoh === 'vorschau' || aktionRoh === 'buchen') && body.plattform === 'paypal' && !featureAktiv(config, FEATURE_IMPORT_PAYPAL)) return fehlerMit(403, 'PAYPAL_NUR_LESEN', cors);
+      if ((aktionRoh === 'vorschau' || aktionRoh === 'buchen' || aktionRoh === 'zeile_vorschau' || aktionRoh === 'zeile_entscheiden' || aktionRoh === 'zeilen_ausnehmen') && body.plattform === 'paypal' && !featureAktiv(config, FEATURE_IMPORT_PAYPAL)) return fehlerMit(403, 'PAYPAL_NUR_LESEN', cors);
       const profilDok = gelesen.get(PF.profil(uid));
       if (!profilBereit(profilDok && istObjekt(profilDok.daten) ? profilDok.daten : null)) return fehlerMit(403, 'PROFIL_FEHLT', cors);
       const mindest = deps.agbMindestfassungBericht !== undefined ? deps.agbMindestfassungBericht : AGB_MINDESTFASSUNG_BERICHT;
@@ -80,7 +81,7 @@ export async function regelPlattformbericht(body, env, cors = {}, deps = {}) {
       const pd = await fs.get(PF.protokoll(uid, body.import_id));
       korrekturFrei = Boolean(pd && istObjekt(pd.daten) && pd.daten.plattform === body.plattform);
     }
-    const f = anfrageFormPruefen(body, { ungeprueft: korrekturFrei || featureAktiv(config, FEATURE_IMPORT_UNGEPRUEFT) });
+    const f = anfrageFormPruefen(body, { ungeprueft: korrekturFrei || featureAktiv(config, FEATURE_IMPORT_UNGEPRUEFT), zeilen: featureAktiv(config, FEATURE_ZEILEN) });
     if (!f.ok) return formFehlerAntwort(f.fehler, cors);
     // Version 6: ein ungeprüftes Profil braucht die gespeicherte Bestätigung des Nutzers (einstellungen, ungeprueft_hinweis_bestaetigt) für JEDE Aktion außer einstellungen. Vor jeder weiteren Arbeit, nichts geschrieben.
     const profilV6 = f.aktion !== 'einstellungen' && typeof f.anfrage.plattform === 'string' && Object.hasOwn(PROFILE_V6, f.anfrage.plattform) ? PROFILE_V6[f.anfrage.plattform] : null;
@@ -95,15 +96,19 @@ export async function regelPlattformbericht(body, env, cors = {}, deps = {}) {
     }
     // Version 6, O29: Profile mit Kopfherkunft dritt oder vermutet und Wiederverkäufer (SumUp, Digistore24, CopeCart): nur Vorschau, der Worker bucht nie (Daten nur_vorschau)
     if (profilV6 && profilV6.nur_vorschau === true && f.aktion === 'buchen') return fehlerMit(403, 'NUR_VORSCHAU', cors, { plattform: f.anfrage.plattform, meldung: NUR_VORSCHAU_MELDUNG });
+    if (profilV6 && profilV6.nur_vorschau === true && f.aktion === 'zeile_entscheiden') return fehlerMit(403, 'NUR_VORSCHAU', cors, { plattform: f.anfrage.plattform, meldung: NUR_VORSCHAU_MELDUNG }); // P5b: auch eine Entscheidung je Zeile bucht
     const profilDok = gelesen.get(PF.profil(uid));
     const profil = profilDok && istObjekt(profilDok.daten) ? profilDok.daten : null;
     const c = { fs, uid, body: f.anfrage, aktion: f.aktion, cors, zeit, heute, profil, config, configRoh, deps, env, nachgefiltert: f.werte_nachgefiltert, widerruf, profilV6, ungeprueftHinweisVersion };
     if (f.aktion === 'vorschau') return await vorschau(c);
     if (f.aktion === 'einstellungen') return await mitWiederholung(c, () => aktionEinstellungen(c));
+    if (f.aktion === 'zeile_vorschau') { const r = await aktionZeileVorschau(c, werkzeuge); return r.antwort; } // P5b: schreibt nichts
     // schreibende Aktionen: Kern an und Signaturschlüssel (fail-closed, vor jeder Arbeit)
     if (effektiverKernModus(env, configRoh) !== 'an') return antwort({ ok: false, fehler: [{ code: 'VORUEBERGEHEND_ABGESCHALTET', grund: 'KERN_AUS' }] }, 503, cors);
     if (!schluesselVorhanden(env)) return fehlerMit(503, 'SCHLUESSEL_FEHLT', cors);
     if (f.aktion === 'buchen') return await mitWiederholung(c, () => buchen(c));
+    if (f.aktion === 'zeile_entscheiden') return await mitWiederholung(c, () => aktionZeileEntscheiden(c, werkzeuge));
+    if (f.aktion === 'zeilen_ausnehmen') return await mitWiederholung(c, () => aktionZeilenAusnehmen(c, werkzeuge));
     if (f.aktion === 'nachtrag') return await mitWiederholung(c, () => aktionNachtrag(c, werkzeuge));
     if (f.aktion === 'zurueckziehen') return await mitWiederholung(c, () => aktionZurueckziehen(c, werkzeuge));
     if (f.aktion === 'auszahlung_bank') return await mitWiederholung(c, () => aktionAuszahlungBank(c));
@@ -155,6 +160,11 @@ async function abfrageIn(fs, uid, feld, werte) {
   return out;
 }
 const idVon = (d) => String(d.pfad).split('/').pop();
+// B15 M1: Ein zurückgezogener Berichtsbeleg (beleg_pb_ mit Storno-Gegenbeleg beleg_pbs_) deckt nichts mehr; sonst bliebe nach dem Zurückziehen jede Erstattung "schon gedeckt" und der Tag nicht neu buchbar.
+async function ohneZurueckgezogene(fs, uid, liste) {
+  const weg = await stornierteBerichtIds(fs, uid, liste.map(idVon));
+  return weg.size ? liste.filter((d) => !weg.has(idVon(d))) : liste;
+}
 
 // Altbestand ohne plattform_ref: Belege des Tages (Gleichheit bezahlt_am, höchstens 10 Seiten). Ergebnis { liste, vollstaendig }
 async function altbestandDesTages(fs, uid, tag) {
@@ -210,16 +220,18 @@ async function deckungErmitteln(c, bedarf, zeilenMap, ix) {
     const ohneObjekt = erst.filter((z) => !z.objekt_ref);
     for (const z of ohneObjekt) deckung[z.z] = { ergebnis: 'moeglicherweise_gedeckt', quelle: null };
     const mitObjekt = erst.filter((z) => z.objekt_ref);
-    const e1 = mitObjekt.length ? await abfrageIn(fs, uid, 'plattform_ref', [...new Set(mitObjekt.map((z) => `${plattform}:${z.objekt_ref}`))]) : [];
+    const e1 = mitObjekt.length ? await ohneZurueckgezogene(fs, uid, await abfrageIn(fs, uid, 'plattform_ref', [...new Set(mitObjekt.map((z) => `${plattform}:${z.objekt_ref}`))])) : [];
     const origIds = new Set(); for (const z of mitObjekt) if (z.bezug_ref) for (const d of nachRef(`${plattform}:${z.bezug_ref}`, (x) => x.typ === 'rechnung_ausgehend')) origIds.add(idVon(d));
-    const e1b = origIds.size ? await abfrageIn(fs, uid, 'ursprung_id', [...origIds]) : [];
+    const e1b = origIds.size ? await ohneZurueckgezogene(fs, uid, await abfrageIn(fs, uid, 'ursprung_id', [...origIds])) : [];
     const tagVon = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d.bezahlt_am)) ? d.bezahlt_am : d.datum);
     for (const z of mitObjekt) {
       const w = e1.filter((d) => d.daten.plattform_ref === `${plattform}:${z.objekt_ref}` && d.daten.typ === 'rechnung_eingehend' && d.daten.erstattung === true);
       if (w.length === 1) { deckung[z.z] = gleicherBetrag(w[0].daten.betrag, z.brutto_cent) ? { ergebnis: 'gedeckt', quelle: 'korrekturbeleg', beleg_id: idVon(w[0]) } : { ergebnis: 'betrag_weicht_ab', quelle: 'korrekturbeleg', beleg_id: idVon(w[0]) }; continue; }
       if (w.length > 1) { deckung[z.z] = { ergebnis: 'moeglicherweise_gedeckt', quelle: 'korrekturbeleg' }; continue; }
       const eigene = new Set(z.bezug_ref ? nachRef(`${plattform}:${z.bezug_ref}`, (x) => x.typ === 'rechnung_ausgehend').map(idVon) : []);
-      const b = e1b.filter((d) => eigene.has(d.daten.ursprung_id) && d.daten.typ === 'rechnung_eingehend' && tagVon(d.daten) === a.tag && gleicherBetrag(d.daten.betrag, z.brutto_cent));
+      // Gegenlesung BQ Muss 2: stammt die Kennung von der Eingabe des Nutzers (P5b objekt_ref_angeben), zählt jede nicht zurückgezogene Erstattung zum selben Original, gleich an welchem Tag und mit welchem Betrag
+      const vomNutzer = Boolean(c.zeilenEnt && c.zeilenEnt.plan && istObjekt(c.zeilenEnt.plan[z.z]) && c.zeilenEnt.plan[z.z].art === 'objekt_ref_angeben');
+      const b = e1b.filter((d) => eigene.has(d.daten.ursprung_id) && d.daten.typ === 'rechnung_eingehend' && (vomNutzer || (tagVon(d.daten) === a.tag && gleicherBetrag(d.daten.betrag, z.brutto_cent))));
       deckung[z.z] = b.length ? { ergebnis: 'moeglicherweise_gedeckt', quelle: 'korrekturbeleg' } : { ergebnis: 'nicht_gedeckt', quelle: null };
     }
   }
@@ -271,10 +283,11 @@ function zeilenPlanEingabe(c, k, importIdWert) {
     zeilen: a.zeilen, summen_app: a.summen_app, ...(a.saldo_vor_cent ? { saldo_vor_cent: a.saldo_vor_cent } : {}), auszahlungen: a.auszahlungen || [], zusatz_version: a.zusatz_version,
     bestaetigungen: vorschauModus ? {} : (a.bestaetigungen || {}), tage_ausnehmen: vorschauModus ? [] : (a.tage_ausnehmen || []),
     kontext: {
-      steuerstatus: k.steuerstatus, regeln: istObjekt(k.status.regeln) ? k.status.regeln : {}, deckung: {}, gebuehr_altbestand: [], index: { zeilen: k.ix.zeilen, pakete_anzahl: k.ix.pakete_anzahl },
+      steuerstatus: k.steuerstatus, regeln: c.zeilenEnt ? { ...(istObjekt(k.status.regeln) ? k.status.regeln : {}), ...c.zeilenEnt.regeln } : (istObjekt(k.status.regeln) ? k.status.regeln : {}), deckung: {}, gebuehr_altbestand: [], index: { zeilen: k.ix.zeilen, pakete_anzahl: k.ix.pakete_anzahl, generation: k.ix.zurueckgezogen_pakete.length },
       festschreibung: k.fest, korrektur: {}, einstellungen: k.einstellungen,
       paket_zaehler_start: 1 + k.ix.pakete.filter((p) => p.quelle_ref === importIdWert).length,
       ...(c.deps.grenzen ? { grenzen: c.deps.grenzen } : {}),
+      ...(c.zeilenEnt ? { entscheidungen: c.zeilenEnt.plan } : {}),
     },
   };
 }
@@ -368,6 +381,7 @@ async function planLaufen(c) {
   const zeilenMap = new Map(); for (const z of a.zeilen) if (!zeilenMap.has(z.z)) zeilenMap.set(z.z, z);
   eingabe.kontext.deckung = await deckungErmitteln(c, bedarf, zeilenMap, k.ix);
   eingabe.kontext.gebuehr_altbestand = a.plattform === 'stripe' ? await gebuehrAltbestand(c.fs, c.uid, bedarf.gebuehr_refs) : [];
+  if (c.zeilenEnt) for (const zz of c.zeilenEnt.deckung_ueberschreiben) { const d = eingabe.kontext.deckung[zz]; if (d && d.ergebnis === 'moeglicherweise_gedeckt') eingabe.kontext.deckung[zz] = { ergebnis: 'nicht_gedeckt', quelle: null }; } // P5b fehlt_buchen: nur für die entschiedene Zeile
   let plan = await planBilden(eingabe);
   const korrekturErg = new Map();
   if (plan.ok && plan.belege.some((b) => b.korrektur)) {
@@ -378,9 +392,10 @@ async function planLaufen(c) {
     }
     if (Object.keys(gruende).length) { eingabe.kontext.korrektur = gruende; plan = await planBilden(eingabe); } // zweiter Planlauf: die Zeile wird KORREKTUR_<GRUND>, der Beleg entfällt
   }
+  if (c.zeilenEnt && Array.isArray(plan.regeln_angewandt)) plan.regeln_angewandt = plan.regeln_angewandt.filter((x) => !c.zeilenEnt.regel_ids.includes(x.regel_id)); // die Hilfsregel dieser einen Zeile ist keine gespeicherte Regel
   return { plan, korrekturErg, importIdWert, k, zeilenMap };
 }
-const werkzeuge = { kontextLesen, korrekturErmitteln, korrekturDokument, belegFertig };
+const werkzeuge = { kontextLesen, korrekturErmitteln, korrekturDokument, belegFertig, planLaufen, buchen, planFehlerAntwort, deckungErmitteln };
 
 function planFehlerAntwort(f, c, plan, { vorschau = false } = {}) {
   const { code, ...rest } = f;
@@ -442,7 +457,7 @@ async function buchen(c) {
   if (r.antwort) return { antwort: r.antwort };
   const { plan, korrekturErg, importIdWert, k, zeilenMap } = r;
   if (plan.fehler.length) return { antwort: planFehlerAntwort(plan.fehler[0], c, plan) };
-  const arch = await archivPruefen(c, k, importIdWert);
+  const arch = c.zeilenEnt ? null : await archivPruefen(c, k, importIdWert); // P5b: die Originaldatei ist beim Import geprüft und abgelegt worden, eine Entscheidung ändert sie nicht
   if (arch) return arch;
   const alt = k.protokollDok && istObjekt(k.protokollDok.daten) ? k.protokollDok.daten : null;
   // Ein späterer Aufruf desselben import_id mit abweichenden Spaltenzahlen ist FORM (feld spalten); verglichen wird Feld für Feld (Reihenfolge der Schlüssel ohne Bedeutung)
@@ -461,12 +476,19 @@ async function buchen(c) {
   // Nichts zu schreiben
   if (!plan.schreibt && !plan.ausgenommen) {
     const gebucht = alt && alt.status === 'gebucht';
-    return { antwort: antwort({
+    // B15 Reste M-A: ein Teil, der nichts Neues enthält (alles schon durch einen anderen Import gebucht) und auf nichts wartet, gilt als erledigt; sonst bliebe ein Tag mit mehreren Teilen für immer unfertig. Nur das Protokoll wird fortgeschrieben.
+    const teilNr = Number.isInteger(a.teil) ? a.teil : 1;
+    const vermerken = Boolean(alt && k.protokollDok) && tagGebucht && (Number.isInteger(a.teile) ? a.teile : 1) > 1 && !((istObjekt(alt.teile_gebucht) && Array.isArray(alt.teile_gebucht[a.tag]) ? alt.teile_gebucht[a.tag] : []).includes(teilNr)) && !(alt.tage_gebucht || []).includes(a.tag) && !(alt.tage_zurueckgezogen || []).includes(a.tag); // ein zurückgezogener Tag ohne neue Pakete gilt nicht als gebucht
+    let vermerkt = null;
+    if (vermerken) vermerkt = protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu: [], neuBelege: [], neuPakete: [], tagGebucht, ausgenommen: false, zeit, nachgefiltert: 0, original: a.original, ungeprueftHinweisVersion: c.ungeprueftHinweisVersion });
+    const nz = {
       ok: true, ...profilAntwort(c), ergebnis: 'nichts_zu_buchen', ...(gebucht ? { grund: 'IMPORT_SCHON_GEBUCHT' } : {}), import_id: importIdWert, tag: a.tag, teil: a.teil, teile: a.teile, pakete: [], belege: [],
       zeilen: { neu: 0, schon_gebucht: plan.zeilen.schon_gebucht, offen: plan.zeilen.offen, pruefen: plan.zeilen.pruefen }, gebuehren_offen: gebuehrenOffenAnreichern(plan, k),
       offene_rueckbuchungen: plan.offene_rueckbuchungen, hinweise: plan.hinweise, auszahlungen: [],
-      protokoll: { status: alt ? alt.status : 'teilweise', tage_gebucht: alt && Array.isArray(alt.tage_gebucht) ? alt.tage_gebucht.length : 0, tage_erwartet: a.tage_erwartet.length },
-    }, 200, cors) };
+      protokoll: { status: vermerkt ? vermerkt.status : (alt ? alt.status : 'teilweise'), tage_gebucht: vermerkt ? vermerkt.tage_gebucht.length : (alt && Array.isArray(alt.tage_gebucht) ? alt.tage_gebucht.length : 0), tage_erwartet: a.tage_erwartet.length },
+    };
+    if (!vermerkt) return { antwort: antwort(nz, 200, cors) };
+    return { writes: [schreibe.setzen(PF.protokoll(uid, importIdWert), vermerkt, { updateTime: k.protokollDok.updateTime })], warteMs: 0, erfolg: () => antwort(nz, 200, cors) };
   }
   // Pakete signieren, Belege bauen
   const writes = [];
@@ -530,22 +552,20 @@ async function buchen(c) {
   }
   // Protokoll
   const zeilenNeu = plan.zeilen_plan.filter((z) => z.verpackt && zeilenMap.has(z.z)).map((z) => ({ ...zeilenMap.get(z.z), klasse: z.klasse }));
-  const protokoll = protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu, neuBelege, neuPakete, tagGebucht, ausgenommen: plan.ausgenommen, zeit, nachgefiltert: c.nachgefiltert, original: a.original, ungeprueftHinweisVersion: c.ungeprueftHinweisVersion });
+  const protokoll = protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu, neuBelege, neuPakete, tagGebucht, ausgenommen: plan.ausgenommen, zeit, nachgefiltert: c.nachgefiltert, original: a.original, ungeprueftHinweisVersion: c.ungeprueftHinweisVersion, ...(c.zeilenEnt ? { entscheidung: c.zeilenEnt.protokoll } : {}) });
   writes.push(schreibe.setzen(PF.protokoll(uid, importIdWert), protokoll, k.protokollDok ? { updateTime: k.protokollDok.updateTime } : { exists: false }));
-  // Zähler (nur Messung): Belege und neu indexierte Zeilen
-  const neuIndexiert = Object.keys(plan.index_eintraege).filter((z16) => !(z16 in k.ix.zeilen)).length;
-  const monat = heute.slice(0, 7);
-  writes.push(schreibe.erhoehen(belegZaehlerPfad(uid, monat), { monat, aktualisiert_am: zeitstempel(zeit) }, ['monat', 'aktualisiert_am'], { anzahl: belegDokumente.length, zeilen: neuIndexiert }));
+  // Kein Belegzähler (Entscheidung Jona 02.12.2026: es gibt nur Nachrichten- und Upload-Limits; der frühere Mess-Zähler hatte keinen Leser in der App)
   // Audit (nur IDs, Tage und Zähler)
   const audit = await auditKette(uid, k.kopfDok, [{
-    aktion: 'bericht_import', ziel: `plattformimporte/${importIdWert}`,
-    details: { import_id: importIdWert, tag: a.tag, plattform: a.plattform, pakete: neuPakete.length, belege: belegDokumente.length, zeilen: zeilenNeu.length, regeln: (plan.regeln_angewandt || []).map((x) => x.regel_id).slice(0, 20), ausgenommen: plan.ausgenommen === true },
+    aktion: c.zeilenEnt ? 'bericht_zeile_entscheidung' : 'bericht_import', ziel: `plattformimporte/${importIdWert}`,
+    details: { import_id: importIdWert, tag: a.tag, plattform: a.plattform, pakete: neuPakete.length, belege: belegDokumente.length, zeilen: zeilenNeu.length, regeln: (plan.regeln_angewandt || []).map((x) => x.regel_id).slice(0, 20), ausgenommen: plan.ausgenommen === true, ...(c.zeilenEnt ? { z: c.zeilenEnt.protokoll.z16, entscheidung: c.zeilenEnt.protokoll.wert.art } : {}) },
   }], zeit);
   writes.push(...audit.writes);
   const warteMs = abstandMs(k, zeit, a.tag, plan);
   const ergebnis = plan.ausgenommen ? 'nichts_zu_buchen' : (wartend || plan.offene_rueckbuchungen.length ? 'teilweise' : 'gebucht');
   return {
     writes, warteMs,
+    daten: { belege: belegDokumente.map((b) => ({ beleg_id: b.id, bericht_art: b.daten.bericht_art, summe_cent: plan.belege.find((x) => x.beleg_id === b.id).summe_cent })), pakete: neuPakete, protokoll_status: protokoll.status },
     erfolg: () => antwort({
       ok: true, ...profilAntwort(c), ergebnis, ...(plan.ausgenommen ? { ausgenommen: true } : {}), import_id: importIdWert, tag: a.tag, teil: a.teil, teile: a.teile, pakete: neuPakete,
       belege: belegDokumente.map((b) => ({ beleg_id: b.id, bericht_art: b.daten.bericht_art, summe_cent: plan.belege.find((x) => x.beleg_id === b.id).summe_cent })),

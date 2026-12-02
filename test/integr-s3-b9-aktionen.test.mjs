@@ -67,7 +67,7 @@ test('nachtrag: bucht genau einen Korrekturbeleg zur offenen Rückbuchung (eigen
   assert.deepEqual(p.nachtraege.map((n) => [n.z, n.bestritten]), [[rb.z, false]]);
   assert.deepEqual(p.offene_rueckbuchungen, []);
   assert.ok(p.beleg_ids.includes(id));
-  assert.equal(fs.lies(P.zaehler('2026-11')).anzahl, 2, 'Gebührenbeleg und Korrekturbeleg');
+  assert.equal(fs.lies(P.zaehler('2026-11')) ?? null, null, 'kein Belegzähler (02.12.2026)');
   const e = fs.lies(`users/${UID}/audit_v2/e0000000002`);
   assert.equal(e.aktion, 'bericht_nachtrag');
   assert.equal(JSON.stringify(e).includes('11900'), false);
@@ -157,10 +157,9 @@ test('zurueckziehen (DE_UST_AUSGEWIESEN): Storno-Gegenbeleg beleg_pbs_ mit Datum
   const r2 = await post(fs, basis('zurueckziehen', { import_id: IMP, tag: TAG }));
   assert.deepEqual([r2.status, r2.j.ergebnis], [200, 'nichts_zu_tun']);
   assert.equal(abbild(fs), vorher);
-  // erneuter Import derselben Zeilen: die Belege existieren schon (deterministische IDs): BELEG_VORHANDEN, nichts geschrieben
+  // B15 M1: erneuter Import derselben Zeilen nach dem Zurückziehen: der Tag hat eine neue Generation, die Belege bekommen neue IDs (kein BELEG_VORHANDEN mehr; Original und Storno bleiben stehen)
   const r3 = await post(fs, anfrage('buchen', [verkauf()], { bestaetigungen: best('DE_UST_AUSGEWIESEN', 1190) }));
-  assert.deepEqual([r3.status, r3.j.fehler[0].code, r3.j.beleg_id], [409, 'BELEG_VORHANDEN', orig]);
-  assert.equal(abbild(fs), vorher);
+  assert.deepEqual([r3.status, r3.j.ergebnis], [200, 'gebucht']); assert.ok(r3.j.belege.every((b) => b.beleg_id !== orig));
 });
 
 test('zurueckziehen: auch RC_13B_EU und STEUERFREI_LAUT_ANBIETER werden zurückgezogen (der Kern rechnet das Paar auf null), vorher 409 kern_kann_nicht_spiegeln', async () => {

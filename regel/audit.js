@@ -35,7 +35,7 @@ export const AUDIT_AKTIONEN = ['steuerprofil_anlegen', 'steuerprofil_eintrag', '
   // Stufe 3 (B13): Erinnerungsmail zum Bericht-Import: Merker gesetzt oder zurückgenommen, Abmeldung über den Link (details nur Monat, Zähler, Weg; nie Adresse)
   'bericht_erinnerung', 'bericht_erinnerung_abmeldung',
   // Stufe 3 (B9): Bericht-Import (Aktionen von POST /plattformbericht); details nur mit IDs, Tagen, Zählern und Feldnamen, nie Beträge, Adressen oder Zeileninhalte
-  'bericht_import', 'bericht_nachtrag', 'bericht_zurueckziehen', 'bericht_auszahlung_bank', 'bericht_monat', 'bericht_einstellungen', 'bericht_regel', 'bericht_einwilligung'];
+  'bericht_import', 'bericht_nachtrag', 'bericht_zurueckziehen', 'bericht_auszahlung_bank', 'bericht_monat', 'bericht_einstellungen', 'bericht_regel', 'bericht_einwilligung', 'bericht_zeile_entscheidung', 'bericht_zeilen_ausgenommen'];
 
 export function kopfPfad(uid) {
   return `users/${uid}/audit_v2/_kopf`;

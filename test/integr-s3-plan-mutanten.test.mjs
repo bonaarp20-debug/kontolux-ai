@@ -63,11 +63,11 @@ const MUTANTEN = [
   ['M28 Einnahme ohne Bestätigung wird gebucht', "if (c.main === 'einnahme' && !einnahmeOk) return 'BESTAETIGUNG_FEHLT';", ''],
   ['M29 Erstattung ohne Tagesbestätigung wird gebucht', "if (c.main === 'korrektur' && c.art === 'erstattung' && !erstattungOk) return 'BESTAETIGUNG_FEHLT';", ''],
   ['M30 Objekt-Ref fehlt: Zeile wird als offen gebucht', "if (korrekturArt && !z.objekt_ref) { zaehlDeckung.moeglicherweise_gedeckt += 1; return pr('OBJEKT_REF_FEHLT'); }", ''],
-  ['M31 Beleg-ID hängt an der Antwort bestritten', "land: g.land, waehrung: 'EUR', zs: g.zs });", "land: g.land, waehrung: 'EUR', zs: g.bericht_art === 'korrektur' ? [...g.zs, String(g.comps[0].c.bestritten)] : g.zs });"],
+  ['M31 Beleg-ID hängt an der Antwort bestritten', "land: g.land, waehrung: 'EUR', zs: g.zs, generation: Number.isInteger(index.generation) ? index.generation : 0 });", "land: g.land, waehrung: 'EUR', zs: g.bericht_art === 'korrektur' ? [...g.zs, String(g.comps[0].c.bestritten)] : g.zs, generation: Number.isInteger(index.generation) ? index.generation : 0 });"],
   ['M32 Index ohne Paketposition', 'index_eintraege[g.o.z.slice(0, 16)] = `${g.c.paketPos}:${g.c.s}`;', 'index_eintraege[g.o.z.slice(0, 16)] = `0:${g.c.s}`;'],
   // Korrektur nach Gegenlesung AW (Baustein C)
   ['M33 Gebühr geht bei allen Steuerarten als netto_cent an den Kern', "...(steuerart === 'RC_13B_EU' ? { netto_cent: g.summe_cent, gegenpartei: { land: ANBIETER_LAND[e.profil_id] } } : { brutto_cent: g.summe_cent })", '...{ netto_cent: g.summe_cent }'],
-  ['M34 Tagesindex fehlt ohne Folge', "if (!istObj(ix) || !istObj(ix.zeilen) || !ganz(ix.pakete_anzahl) || ix.pakete_anzahl < 0) return fe('kontext.index');", ''],
+  ['M34 Tagesindex fehlt ohne Folge', "if (!istObj(ix) || !istObj(ix.zeilen) || !ganz(ix.pakete_anzahl) || ix.pakete_anzahl < 0 || (ix.generation !== undefined && (!ganz(ix.generation) || ix.generation < 0))) return fe('kontext.index');", ''],
   ['M35 Festschreibung fehlt ohne Folge', "if (!istObj(ctx.festschreibung) || typeof ctx.festschreibung.festgeschrieben !== 'boolean') return fe('kontext.festschreibung');", ''],
   ['M36 Steuerstatus fehlt ohne Folge', "if (!['regel', 'ku', 'kleinunternehmer'].includes(ctx.steuerstatus)) return fe('kontext.steuerstatus');", ''],
   ['M37 Gebühr-Altbestand fehlt ohne Folge', "if (e.plattform === 'stripe' && !Array.isArray(ctx.gebuehr_altbestand)) return fe('kontext.gebuehr_altbestand');", ''],
@@ -96,7 +96,7 @@ const MUTANTEN = [
   ['M59 Wert 0 gilt als ungleich 0', '&& NULL_TEXT.test(v));', '&& false);'],
   ['M60 unlesbarer Zusatzwert gilt als 0', 'return !(typeof v === \'string\' && BETRAG_TEXT.test(v) && NULL_TEXT.test(v));', 'return typeof v === \'string\' && BETRAG_TEXT.test(v) && !NULL_TEXT.test(v);'],
   ['M61 Liste gilt für alle Profile', 'ZUSATZ_PRUEFEN_WENN_UNGLEICH_NULL[profilId] || []', 'ZUSATZ_PRUEFEN_WENN_UNGLEICH_NULL.paypal_aktivitaet'],
-  ['M62 ZUSATZBETRAG wird nie gesetzt', "if (zusatzBetrag(z, e.profil_id)) return pr('ZUSATZBETRAG');", ''],
+  ['M62 ZUSATZBETRAG wird nie gesetzt', "if (zusatzBetrag(z, e.profil_id) && !(ent && ent.art === 'zusatz_geklaert')) return pr('ZUSATZBETRAG');", ''], // Anker seit P5b mit dem Zusatz für die Entscheidung zusatz_geklaert
   ['M63 ZUSATZBETRAG geht GEBUEHR_MIT_STEUER vor', "if (steuerEinbehalt(z)) return pr('GEBUEHR_MIT_STEUER');", "if (zusatzBetrag(z, e.profil_id)) return pr('ZUSATZBETRAG'); if (steuerEinbehalt(z)) return pr('GEBUEHR_MIT_STEUER');"],
   ['M64 Hinweis zählt Zeilen mit Index f', "(c.s !== 'p' && c.s !== 'w')", "(c.s !== 'p' && c.s !== 'w' && c.s !== 'f')"],
   ['M65 Hinweis zählt Rückgaben mit', 'if (betrag <= 0) continue;', 'if (betrag === 0) continue;'],

@@ -11,7 +11,6 @@ import { wirkPerioden } from './schreibweg-v2.js';
 import { belegIdBilden, stornoBelegId, stornoRechnungsnr, regelId } from './plattformbericht-plan.js';
 import { belegSignieren, belegSigPruefen } from './plattformbericht-signatur.js';
 import { berichtBelegPruefen } from './beleg-echtheit.js';
-import { belegZaehlerPfad } from './integr-fundament.js';
 import { PF, PLATTFORM_NAMEN, indexSchreiben, tagesbewegungSchreiben, protokollStatus, auszahlungsStatus } from './plattformbericht-daten.js';
 import { ERINNERUNG_FASSUNGEN, PLATTFORM_FELDER_EINSTELLUNGEN, PLATTFORMEN_ALLE } from './plattformbericht-form.js';
 import { PROFILE_V6 } from './plattformbericht-profile-v6-daten.js';
@@ -29,7 +28,6 @@ const fehl = (c, status, code, extra = {}) => ({ antwort: fehlerAntwort(status, 
 const festAntwort = (c, k) => fehl(c, 409, 'FESTGESCHRIEBEN', { zeitraum: k.fest.zeitraum, weg: 'entsperren', wege: ['entsperren', 'ausnehmen'] });
 const sha24 = async (t) => (await sha256Hex(t)).slice(0, 24);
 const wartMs = (k, zeit) => { const ut = k.settingsDok && k.settingsDok.updateTime ? Date.parse(k.settingsDok.updateTime) : NaN; const rest = 1000 - (Date.parse(zeit) - ut); return Number.isFinite(ut) && rest > 0 && rest <= 1000 ? Math.ceil(rest) : 0; };
-const zaehler = (c, anzahl, zeilen) => { const monat = c.heute.slice(0, 7); return schreibe.erhoehen(belegZaehlerPfad(c.uid, monat), { monat, aktualisiert_am: zeitstempel(c.zeit) }, ['monat', 'aktualisiert_am'], { anzahl, zeilen }); };
 const protokollRoh = (k) => (k.protokollDok && istObjekt(k.protokollDok.daten) ? k.protokollDok.daten : null);
 
 // ── nachtrag (Vertrag 7.4) ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -50,7 +48,7 @@ export async function aktionNachtrag(c, w) {
   if (!z || z.art !== 'rueckbuchung') return fehl(c, 400, 'FORM', { feld: 'z' });
   if (k.fest.festgeschrieben) return festAntwort(c, k);
   const name = PLATTFORM_NAMEN[a.plattform];
-  const id = await belegIdBilden({ uid, plattform: a.plattform, konto_ref: a.konto_ref, tag: a.tag, bericht_art: 'korrektur', steuerschluessel: 'korrektur/-/-/-', land: '-', waehrung: 'EUR', zs: [a.z] });
+  const id = await belegIdBilden({ uid, plattform: a.plattform, konto_ref: a.konto_ref, tag: a.tag, bericht_art: 'korrektur', steuerschluessel: 'korrektur/-/-/-', land: '-', waehrung: 'EUR', zs: [a.z], generation: k.ix.zurueckgezogen_pakete.length });
   const cent = Math.abs(z.brutto_cent);
   const b = {
     beleg_id: id, bericht_art: 'korrektur', buchungstext: `${name} Rückbuchung ${datumDe(a.tag)}`, aufbewahrung_bis: `${Number(a.tag.slice(0, 4)) + 10}-12-31`,
@@ -72,7 +70,6 @@ export async function aktionNachtrag(c, w) {
   const p = { ...alt, nachtraege: [...(Array.isArray(alt.nachtraege) ? alt.nachtraege : []), { z: a.z, am: zeit, bestritten: a.bestritten }], offene_rueckbuchungen: (Array.isArray(alt.offene_rueckbuchungen) ? alt.offene_rueckbuchungen : []).filter((x) => x !== a.z), beleg_ids: mengeMit(alt.beleg_ids, [id]), aktualisiert_am: zeitstempel(zeit) };
   p.status = protokollStatus(p);
   writes.push(schreibe.setzen(PF.protokoll(uid, a.import_id), p, { updateTime: k.protokollDok.updateTime }));
-  writes.push(zaehler(c, 1, 0));
   writes.push(...(await auditKette(uid, k.kopfDok, [{ aktion: 'bericht_nachtrag', ziel: `plattformimporte/${a.import_id}`, details: { import_id: a.import_id, tag: a.tag, z: a.z, beleg_id: id, bestritten: a.bestritten } }], zeit)).writes);
   return { writes, warteMs: wartMs(k, zeit), erfolg: () => antwort({ ok: true, ergebnis: 'gebucht', beleg_id: id, z: a.z, protokoll: { status: p.status } }, 200, c.cors) };
 }
@@ -138,11 +135,12 @@ export async function aktionZurueckziehen(c, w) {
   const k = await w.kontextLesen(c, a.import_id);
   const alt = protokollRoh(k);
   if (!alt || alt.plattform !== a.plattform) return fehl(c, 404, 'IMPORT_UNBEKANNT');
-  if ((alt.tage_zurueckgezogen || []).includes(a.tag)) return { antwort: antwort({ ok: true, import_id: a.import_id, tag: a.tag, ergebnis: 'nichts_zu_tun', storno_belege: [], protokoll: { status: alt.status, tage_zurueckgezogen: alt.tage_zurueckgezogen.length } }, 200, c.cors) };
-  if (!(alt.tage_gebucht || []).includes(a.tag) && !(alt.tage_ausgenommen || []).includes(a.tag)) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'nicht_gebucht' });
+  // B15 Reste M-A/M-B: ob ein Tag zurückziehbar ist, hängt an den nicht zurückgezogenen Paketen dieses Imports am Tag, nicht an tage_gebucht oder tage_zurueckgezogen: ein halb gebuchter Tag (Teil 1 von 2) ist zurückziehbar, ein nach einem Rückzug neu gebuchter Tag ebenso.
+  const meine = k.ix.pakete.map((p, i) => ({ ...p, i })).filter((p) => p.quelle_ref === a.import_id && !k.ix.zurueckgezogen_pakete.includes(p.id));
+  if (!meine.length && (alt.tage_zurueckgezogen || []).includes(a.tag)) return { antwort: antwort({ ok: true, import_id: a.import_id, tag: a.tag, ergebnis: 'nichts_zu_tun', storno_belege: [], protokoll: { status: alt.status, tage_zurueckgezogen: alt.tage_zurueckgezogen.length } }, 200, c.cors) };
+  if (!meine.length && !(alt.tage_gebucht || []).includes(a.tag) && !(alt.tage_ausgenommen || []).includes(a.tag)) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'nicht_gebucht' });
   if (k.fest.festgeschrieben) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'festgeschrieben', zeitraum: k.fest.zeitraum, weg: 'entsperren' });
   // Pakete dieses Imports am Tag, ihre Belege und Zeilen
-  const meine = k.ix.pakete.map((p, i) => ({ ...p, i })).filter((p) => p.quelle_ref === a.import_id && !k.ix.zurueckgezogen_pakete.includes(p.id));
   const paketDocs = meine.length ? await fs.batchGet(meine.map((p) => PF.paket(uid, p.id))) : new Map();
   const belegIds = new Set(); const zeilenAlle = [];
   for (const p of meine) {
@@ -156,7 +154,11 @@ export async function aktionZurueckziehen(c, w) {
   const weitere = (Array.isArray(alt.beleg_ids) ? alt.beleg_ids : []).filter((id) => typeof id === 'string' && !belegIds.has(id));
   if (weitere.length) {
     const wd = await fs.batchGet(weitere.map((id) => PF.beleg(uid, id)));
+    // B15 M1: Belege einer früheren Generation (schon zurückgezogen, Storno vorhanden) gehören nicht mehr zum Tag
+    const schonStorno = new Set(); const sids = await Promise.all(weitere.map((id) => stornoBelegId({ uid, beleg_id: id }))); const sd = await fs.batchGet(sids.map((i) => PF.beleg(uid, i)));
+    weitere.forEach((id, n) => { const g = sd.get(PF.beleg(uid, sids[n])); if (g && !(istObjekt(g.daten) && g.daten.deleted === true)) schonStorno.add(id); }); // ein als gelöscht markierter Gegenbeleg zählt nicht
     for (const id of weitere) {
+      if (schonStorno.has(id)) continue;
       const d = wd.get(PF.beleg(uid, id));
       if (!d || !istObjekt(d.daten)) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'beleg_fehlt' });
       if (d.daten.bezahlt_am === a.tag && istObjekt(d.daten.bericht) && d.daten.bericht.import_id === a.import_id && d.daten.bericht_art !== 'storno') belegIds.add(id);
@@ -180,6 +182,9 @@ export async function aktionZurueckziehen(c, w) {
   const vorhanden = stornoIds.find((sid) => schonDa.get(PF.beleg(uid, sid)));
   if (vorhanden) return fehl(c, 409, 'BELEG_VORHANDEN', { beleg_id: vorhanden });
   const writes = []; const eintraege = []; const gebildet = []; const alleUstPerioden = new Set();
+  // P5b, Gegenlesung BQ Muss 3 / Hinweis 1: Merker der Zuordnungen (schon_erfasst) dieses Imports an diesem Tag freigeben; nur eigene (Import, Tag) werden gelöscht
+  const zuordnungen = []; for (const v of Object.values(istObjekt(alt.entscheidungen) ? alt.entscheidungen : {})) if (istObjekt(v) && v.tag === a.tag && v.art === 'schon_erfasst' && Array.isArray(v.beleg_ids)) for (const id of v.beleg_ids) if (typeof id === 'string') zuordnungen.push(PF.zuordnung(uid, id));
+  if (zuordnungen.length) { const md = await fs.batchGet(zuordnungen); for (const pf of zuordnungen) { const d = md.get(pf); if (d && istObjekt(d.daten) && d.daten.import_id === a.import_id && d.daten.tag === a.tag) writes.push(schreibe.loeschen(pf, { updateTime: d.updateTime })); } }
   for (let i = 0; i < stornos.length; i++) {
     const o = stornos[i]; const sid = stornoIds[i];
     const steuer = stornoSteuer(o.daten.steuer, { originalId: o.id, tag: a.tag, heute: c.heute });
@@ -243,10 +248,10 @@ export async function aktionZurueckziehen(c, w) {
       writes.push(schreibe.setzen(pfad, { ...d.daten, summe_netto_bericht_cent: summe, differenz_cent: diff, status: auszahlungsStatus({ waehrung: d.daten.waehrung, differenz: diff, hatBank: Boolean(d.daten.bank), alt: d.daten.status }), aktualisiert_am: zeitstempel(zeit) }, { updateTime: d.updateTime }));
     });
   }
-  const p = { ...alt, tage_zurueckgezogen: mengeMit(alt.tage_zurueckgezogen, [a.tag]).sort(), offene_rueckbuchungen: (Array.isArray(alt.offene_rueckbuchungen) ? alt.offene_rueckbuchungen : []).filter((z) => !entf.has(String(z).slice(0, 16))), aktualisiert_am: zeitstempel(zeit) };
+  const teileOhneTag = { ...(istObjekt(alt.teile_gebucht) ? alt.teile_gebucht : {}) }; delete teileOhneTag[a.tag]; // B15 S4: der Tag zählt nach einem Rückzug neu
+  const p = { ...alt, teile_gebucht: teileOhneTag, tage_gebucht: (Array.isArray(alt.tage_gebucht) ? alt.tage_gebucht : []).filter((t) => t !== a.tag), tage_zurueckgezogen: mengeMit(alt.tage_zurueckgezogen, [a.tag]).sort(), offene_rueckbuchungen: (Array.isArray(alt.offene_rueckbuchungen) ? alt.offene_rueckbuchungen : []).filter((z) => !entf.has(String(z).slice(0, 16))), aktualisiert_am: zeitstempel(zeit) };
   p.status = protokollStatus(p);
   writes.push(schreibe.setzen(PF.protokoll(uid, a.import_id), p, { updateTime: k.protokollDok.updateTime }));
-  writes.push(zaehler(c, stornos.length, 0));
   writes.push(...(await auditKette(uid, k.kopfDok, [{ aktion: 'bericht_zurueckziehen', ziel: `plattformimporte/${a.import_id}`, details: { import_id: a.import_id, tag: a.tag, storno_belege: stornos.length, pakete: meine.length, zeilen: entfernen.length } }], zeit)).writes);
   // M3: Zeiträume der Umsatzsteuer, die schon vorbei und nicht festgeschrieben sind: die App kann "Voranmeldung für diesen Zeitraum ggf. berichtigen" anzeigen (Text in der App, Paket 4)
   const vergangen = [...alleUstPerioden].filter((p) => { try { return Steuerkern.periodenEnde(p.slice(4)) < c.heute; } catch { return false; } }).sort();

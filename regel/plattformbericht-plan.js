@@ -95,8 +95,10 @@ export async function importId({ uid, datei_sha256, profil_id, profil_version })
 export async function regelId({ plattform, profil_id, profil_version, art_roh, netto_cent }) {
   return (await sha256Hex([plattform, profil_id, profil_version, art_roh, vorzeichenRegel(netto_cent)].join('|'))).slice(0, 24);
 }
-export async function belegIdBilden({ uid, plattform, konto_ref, tag, bericht_art, steuerschluessel, land, waehrung, zs }) {
-  return 'beleg_pb_' + (await sha256Hex([uid, plattform, konto_ref, tag, bericht_art, steuerschluessel, land, waehrung, sortiert(zs).join(',')].join('|'))).slice(0, 32);
+// generation (B15 M1): Zahl der Rückzüge des Tages (zurueckgezogen_pakete des Tagesindex); 0 = bisheriges Schema, byte-gleich. Ab 1 hängt `|g<n>` an, damit ein zurückgezogener Tag neu gebucht werden kann.
+export async function belegIdBilden({ uid, plattform, konto_ref, tag, bericht_art, steuerschluessel, land, waehrung, zs, generation = 0 }) {
+  const g = Number.isInteger(generation) && generation > 0 ? `|g${generation}` : '';
+  return 'beleg_pb_' + (await sha256Hex([uid, plattform, konto_ref, tag, bericht_art, steuerschluessel, land, waehrung, sortiert(zs).join(',')].join('|') + g)).slice(0, 32);
 }
 
 // Storno-Gegenbeleg (Aktion zurueckziehen, Vertrag 7.7 und 8): ID beleg_pbs_<sha256(uid|beleg_id|storno)[0:32]>, Rechnungsnummer PBS-<JJJJMMTT>-<ID[10:22]> (eindeutig je Beleg, nie gleich einer PB-Nummer).
@@ -154,7 +156,7 @@ function formFehler(e, sammler) {
   // deckung, Gebühr-Altbestand, Festschreibung und Steuerstatus und braucht nur den Tagesindex (er bestimmt, welche Zeilen gelesen werden).
   const ctx = istObj(e.kontext) ? e.kontext : {};
   const ix = ctx.index;
-  if (!istObj(ix) || !istObj(ix.zeilen) || !ganz(ix.pakete_anzahl) || ix.pakete_anzahl < 0) return fe('kontext.index');
+  if (!istObj(ix) || !istObj(ix.zeilen) || !ganz(ix.pakete_anzahl) || ix.pakete_anzahl < 0 || (ix.generation !== undefined && (!ganz(ix.generation) || ix.generation < 0))) return fe('kontext.index');
   if (!sammler) {
     if (!istObj(ctx.festschreibung) || typeof ctx.festschreibung.festgeschrieben !== 'boolean') return fe('kontext.festschreibung');
     if (!['regel', 'ku', 'kleinunternehmer'].includes(ctx.steuerstatus)) return fe('kontext.steuerstatus');
@@ -321,6 +323,8 @@ export async function planBilden(e, sammler = null) {
 
   // 2. Regeln für ART_UNBEKANNT früh auflösen (Vertrag 5): Grenze der Korrekturzeilen und Budget zählen die Art NACH der Regel (AW M-B6-2)
   const regeln = istObj(ctx.regeln) ? ctx.regeln : {};
+  // Klärungsweg P5b (Vertrag v7): Entscheidungen je Zeile (Schlüssel z). Ohne das Feld (v6) ändert sich nichts.
+  const entscheidungen = istObj(ctx.entscheidungen) ? ctx.entscheidungen : null;
   const istUnbekannt = (z) => z.art === 'sonstiges' || z.pruefen === 'ART_UNBEKANNT';
   const regelCache = new Map();
   for (const z of rohZeilen) {
@@ -402,6 +406,18 @@ export async function planBilden(e, sammler = null) {
   const klassifiziere = (z) => {
     const c = { z, prior: prior(z), pruefen: null, pruefenS: 'p', main: null, mainDeckung: null, fee: null, partialFremd: false, art: z.art, regel: null, deckungGezaehlt: false };
     const pr = (code, s = 'p') => { c.pruefen = code; c.pruefenS = s; return c; };
+    const ent = entscheidungen !== null && Object.hasOwn(entscheidungen, z.z) && istObj(entscheidungen[z.z]) ? entscheidungen[z.z] : null;
+    c.ent = ent;
+    if (ent && ent.art === 'nicht_buchen') { c.main = 'nicht_gebucht'; return c; } // von dir entschieden: keine Buchung (P5b)
+    if (ent && ent.art === 'schon_erfasst') { // P5b, Gegenlesung BQ Muss 1: der Verkauf (die Erstattung, die Rückbuchung) steht im Beleg des Nutzers; die Gebühr der Zeile bucht Kontolux wie bei automatischer Deckung (außer Index f: schon gebucht)
+      c.main = 'erfasst';
+      const fb = ['verkauf', 'erstattung', 'rueckbuchung'].includes(z.art) && z.waehrung === 'EUR' ? gebuehrBetragCent(z, z.art) : 0;
+      if (fb > 0 && c.prior !== 'f') {
+        if (sammler && plattform === 'stripe') sammler.gebuehr_refs.push(z.ref);
+        c.fee = { betrag: fb, gebuehr_art: gebuehrArt(z, fb, z.art), gedeckt: plattform === 'stripe' && altbestand.has(z.ref) };
+      }
+      return c;
+    }
     if (mehrdeutig.has(z)) return pr('ZEILE_MEHRDEUTIG');
     if (z.pruefen && z.pruefen !== 'ART_UNBEKANNT') return pr(z.pruefen);
     let art = z.art;
@@ -416,7 +432,7 @@ export async function planBilden(e, sammler = null) {
     }
     c.art = art;
     if (steuerEinbehalt(z)) return pr('GEBUEHR_MIT_STEUER');
-    if (zusatzBetrag(z, e.profil_id)) return pr('ZUSATZBETRAG'); // PayPal-Gebühren-/Steuerspalten ungleich 0 (nach einer Regel für ART_UNBEKANNT, hinter Parser-Codes und GEBUEHR_MIT_STEUER)
+    if (zusatzBetrag(z, e.profil_id) && !(ent && ent.art === 'zusatz_geklaert')) return pr('ZUSATZBETRAG'); // PayPal-Gebühren-/Steuerspalten ungleich 0 (nach einer Regel für ART_UNBEKANNT, hinter Parser-Codes und GEBUEHR_MIT_STEUER)
     switch (art) {
       case 'auszahlung': case 'auszahlung_zurueck':
         if (z.gebuehr_cent !== 0) return pr('AUSZAHLUNG_MIT_GEBUEHR');
@@ -462,7 +478,8 @@ export async function planBilden(e, sammler = null) {
     const bestritten = art === 'rueckbuchung' ? (rueckAntwort.has(z.z) ? rueckAntwort.get(z.z) : null) : undefined;
     if (art === 'rueckbuchung' && bestritten === null) { c.main = 'korrektur_offen'; feeBuchen(); return c; }
     const kg = korrekturErg[z.z];
-    if (istObj(kg) && typeof kg.grund === 'string' && kg.grund) return pr(`KORREKTUR_${kg.grund.toUpperCase()}`);
+    // B15 Rest (02.12.2026): Korrektur nicht möglich (Original fehlt u. a.): der Korrekturteil steht unter Prüfen, der Gebührenteil wird gebucht wie in der Vorschau angekündigt (sonst SUMME_ABWEICHUNG für den ganzen Tag); Index f wie bei FREMDWAEHRUNG
+    if (istObj(kg) && typeof kg.grund === 'string' && kg.grund) { c.pruefen = `KORREKTUR_${kg.grund.toUpperCase()}`; feeBuchen(); c.pruefenS = c.fee || c.prior === 'f' ? 'f' : 'p'; return c; }
     c.main = 'korrektur'; c.bestritten = bestritten; feeBuchen();
     return c;
   };
@@ -528,7 +545,7 @@ export async function planBilden(e, sammler = null) {
       g.zs = sortiert([...new Set(g.comps.map((k) => k.z))]);
       g.summe_cent = g.comps.reduce((s, k) => s + k.cent, 0);
       g.anzahl = g.zs.length;
-      g.beleg_id = g.bericht_art === 'gebuehr' && !st ? null : await belegIdBilden({ uid, plattform, konto_ref, tag, bericht_art: g.bericht_art, steuerschluessel: g.steuerschluessel, land: g.land, waehrung: 'EUR', zs: g.zs });
+      g.beleg_id = g.bericht_art === 'gebuehr' && !st ? null : await belegIdBilden({ uid, plattform, konto_ref, tag, bericht_art: g.bericht_art, steuerschluessel: g.steuerschluessel, land: g.land, waehrung: 'EUR', zs: g.zs, generation: Number.isInteger(index.generation) ? index.generation : 0 });
     }
     return liste.sort((a, b) => vergleiche(a.bericht_art, b.bericht_art) || vergleiche(a.steuerschluessel, b.steuerschluessel) || vergleiche(a.land, b.land) || vergleiche(a.zs[0], b.zs[0]));
   };
@@ -564,12 +581,15 @@ export async function planBilden(e, sammler = null) {
     else if (c.main === 'auszahlung') { c.klasse = 'ohne_buchung'; c.klasse_plan = 'auszahlung'; c.s = 'g'; }
     else if (c.main === 'umrechnung') { c.klasse = 'ohne_buchung'; c.klasse_plan = 'umrechnung'; c.s = 'g'; }
     else if (c.main === 'ohne_wirkung') { c.klasse = 'ohne_buchung'; c.klasse_plan = 'ohne_wirkung'; c.s = 'g'; }
+    else if (c.main === 'erfasst') { c.klasse = 'gedeckt'; c.klasse_plan = 'gedeckt'; c.s = 'g'; }
+    else if (c.main === 'nicht_gebucht') { c.klasse = 'ohne_buchung'; c.klasse_plan = 'ohne_wirkung'; c.s = 'g'; }
     else if (c.main === 'gebuehr') { c.klasse = c.fee && c.fee.gedeckt ? 'gedeckt' : 'gebucht'; c.klasse_plan = c.fee && c.fee.gedeckt ? 'gedeckt' : 'gebuehr'; c.s = 'g'; }
     else { c.klasse = 'pruefen'; c.klasse_plan = 'pruefen'; c.pruefen = 'ART_UNBEKANNT'; c.s = 'p'; }
     // Zuordnung der Belege zur Zeile (beleg_id = Beleg, der die Zeile bucht, bei gedeckt der deckende Beleg; Gebührenteil zusätzlich gebuehr_beleg_id)
     c.beleg_id = c.hauptBeleg || (c.main === 'gedeckt' ? (c.mainDeckung && c.mainDeckung.beleg_id) || null : c.feeBeleg || null);
     if (c.main === 'gebuehr' && c.feeBeleg) c.beleg_id = c.feeBeleg;
     c.gebuehr_beleg_id = c.feeBeleg || null;
+    if (c.main === 'erfasst') { c.beleg_id = Array.isArray(c.ent.beleg_ids) && c.ent.beleg_ids.length ? c.ent.beleg_ids[0] : null; c.gebuehr_beleg_id = c.feeBeleg || null; }
   }
   void gebucht;
 
@@ -580,6 +600,7 @@ export async function planBilden(e, sammler = null) {
     const o = { ...z, klasse: c.klasse, beleg_id: c.beleg_id ?? null, herkunft: 'bericht' };
     if (c.gebuehr_beleg_id) o.gebuehr_beleg_id = c.gebuehr_beleg_id;
     if (c.pruefen) o.pruefen = c.pruefen; else delete o.pruefen;
+    if (c.ent) { o.entscheidung = c.ent.art; if (c.main === 'erfasst' && Array.isArray(c.ent.beleg_ids)) o.entscheidung_belege = [...c.ent.beleg_ids]; } // P5b: die Zeile trägt, dass der Nutzer entschieden hat
     return { c, o, text: kanonisch(o) + '\n' };
   }).sort((a, b) => vergleiche(a.o.z, b.o.z) || vergleiche(a.text, b.text));
   const start = ganz(ctx.paket_zaehler_start) && ctx.paket_zaehler_start >= 1 ? ctx.paket_zaehler_start : 1;

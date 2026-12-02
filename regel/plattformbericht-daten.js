@@ -18,6 +18,9 @@ export const PF = {
   settings: (uid) => `users/${uid}/profil/settings`,
   status: (uid, plattform) => `users/${uid}/plattformbericht_status/${plattform}`,
   konto: (uid) => `users/${uid}/plattformbericht_status/_konto`,
+  // P5b, Gegenlesung BQ Muss 3: Merker „dieser Beleg deckt eine Berichtszeile“ (je Beleg höchstens eine Zeile, über Importe und Tage). Liegt bei den Einstellungen des Bericht-Imports
+  // (Eigentümer liest, nur der Worker schreibt, geht mit Kontolöschung und Archiv wie plattformbericht_status); keine Buchungsunterlage.
+  zuordnung: (uid, belegId) => `users/${uid}/plattformbericht_status/zuordnung_${belegId}`,
   protokoll: (uid, id) => `users/${uid}/plattformimporte/${id}`,
   paket: (uid, id) => `users/${uid}/plattformpakete/${id}`,
   index: (uid, plattform, konto_ref, tag, n = 1) => `users/${uid}/plattformtage/${plattform}_${konto_ref}_${tag}${n > 1 ? `_${n}` : ''}`,
@@ -171,8 +174,14 @@ const addiereSummen = (alt, neu) => {
  * Neues Protokoll bzw. Fortschreibung nach einem gebuchten Tag. alt: gelesenes Protokoll (daten) oder null. a: bereinigte Anfrage. plan: Plan des Tages. neuBelege/neuPakete: IDs.
  * tagGebucht: der Tag zählt für den Status (keine wartende Zeile). ausgenommen: der Tag wurde bewusst nicht gebucht (nur bei festgeschriebenem Zeitraum).
  */
-export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu, neuBelege, neuPakete, tagGebucht, ausgenommen, zeit, nachgefiltert, original, ungeprueftHinweisVersion }) {
+export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilenNeu, neuBelege, neuPakete, tagGebucht, ausgenommen, zeit, nachgefiltert, original, ungeprueftHinweisVersion, entscheidung = null }) {
   const p0 = istObjekt(alt) ? alt : {};
+  // B15 S4: ein Tag zählt erst als gebucht, wenn alle Teile (a.teile) fertig sind; ein Teil ist fertig, wenn keine Zeile auf eine Bestätigung wartet. Nach einem Rückzug beginnt die Zählung neu; ein neu gebuchter Tag verlässt tage_zurueckgezogen.
+  const teileMap = { ...(istObjekt(p0.teile_gebucht) ? p0.teile_gebucht : {}) };
+  // Gegenlesung BQ Soll 1: eine Entscheidung je Zeile (P5b) ist kein Teil des Tages; sie ändert weder teile_gebucht noch tage_gebucht
+  const zaehlt = tagGebucht && !ausgenommen && !entscheidung;
+  if (zaehlt) teileMap[a.tag] = [...new Set([...(Array.isArray(teileMap[a.tag]) ? teileMap[a.tag] : []), Number.isInteger(a.teil) ? a.teil : 1])].sort((x, y) => x - y);
+  const tageFertig = zaehlt && (Number.isInteger(a.teile) ? a.teile : 1) <= (teileMap[a.tag] || []).length;
   const v6 = Object.hasOwn(PROFIL_V6_NACH_ID, a.profil_id) ? PROFIL_V6_NACH_ID[a.profil_id] : null; // ungeprüftes Profil der Version 6
   const summen = {}; const klassen = {};
   for (const z of zeilenNeu) {
@@ -202,14 +211,17 @@ export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilen
     ...(a.zeitzone_datei ? { zeitzone_datei: a.zeitzone_datei } : {}),
     original_archiv: original.modus, original_sha256: original.original_sha256,
     ...(original.modus === 'kontolux' ? { archiv_sha256: original.archiv_sha256, archiv_pfad: original.archiv_pfad } : { original_archiv_bestaetigt_am: p0.original_archiv_bestaetigt_am || zeit }),
-    tage_erwartet: sortiert(a.tage_erwartet), tage_gebucht: sortiert(mengeMit(p0.tage_gebucht, tagGebucht && !ausgenommen ? [a.tag] : [])),
-    tage_ausgenommen: sortiert(mengeMit(p0.tage_ausgenommen, ausgenommen ? [a.tag] : [])), tage_zurueckgezogen: Array.isArray(p0.tage_zurueckgezogen) ? p0.tage_zurueckgezogen : [],
+    tage_erwartet: sortiert(a.tage_erwartet), tage_gebucht: sortiert(mengeMit(p0.tage_gebucht, tageFertig && !ausgenommen ? [a.tag] : [])),
+    tage_ausgenommen: sortiert(mengeMit(p0.tage_ausgenommen, ausgenommen ? [a.tag] : [])), tage_zurueckgezogen: (Array.isArray(p0.tage_zurueckgezogen) ? p0.tage_zurueckgezogen : []).filter((t) => !((tageFertig || neuPakete.length > 0) && !ausgenommen && t === a.tag)), teile_gebucht: teileMap,
     nachtraege: Array.isArray(p0.nachtraege) ? p0.nachtraege : [], offene_rueckbuchungen: offene,
     paket_ids: mengeMit(p0.paket_ids, neuPakete), beleg_ids: mengeMit(p0.beleg_ids, neuBelege),
     spalten: a.spalten, zusatz_version: a.zusatz_version, werte_nachgefiltert: (Number.isSafeInteger(p0.werte_nachgefiltert) ? p0.werte_nachgefiltert : 0) + nachgefiltert,
     app_version: a.app_version, kern_version: a.kern_version,
     erstellt_am: p0.erstellt_am || zeitstempel(zeit), aktualisiert_am: zeitstempel(zeit),
   };
+  // Klärungsweg P5b (Vertrag v7): Entscheidungen je Zeile und bewusst ausgenommene Zeilen bleiben bei jedem späteren Aufruf erhalten; ohne sie (v6) kein neues Feld
+  if (istObjekt(p0.entscheidungen) || entscheidung) { p.entscheidungen = { ...(istObjekt(p0.entscheidungen) ? p0.entscheidungen : {}), ...(entscheidung ? { [entscheidung.z16]: entscheidung.wert } : {}) }; for (const k16 of (entscheidung && entscheidung.entfernen) || []) if (k16 !== (entscheidung && entscheidung.z16)) delete p.entscheidungen[k16]; }
+  if (Array.isArray(p0.zeilen_ausgenommen)) p.zeilen_ausgenommen = p0.zeilen_ausgenommen;
   p.status = protokollStatus(p);
   return p;
 }

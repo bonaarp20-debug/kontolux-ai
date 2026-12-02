@@ -101,7 +101,7 @@ test('zurueckziehen: zweiter Aufruf nichts_zu_tun ohne Schreiben; ein erneuter I
   assert.deepEqual([z2.status, z2.j.ergebnis], [200, 'nichts_zu_tun']);
   assert.equal(abbild(fs), nach);
   const r3 = await post(fs, anfrage('buchen', [verkauf()], { bestaetigungen: best('DE_UST_AUSGEWIESEN', 1190) }));
-  assert.deepEqual([r3.status, r3.j.fehler[0].code], [409, 'BELEG_VORHANDEN']);
+  assert.deepEqual([r3.status, r3.j.ergebnis], [200, 'gebucht'], 'B15 M1: nach dem Zurückziehen lässt sich der Tag neu buchen (neue Generation, neue Beleg-IDs)');
 });
 
 test('zurueckziehen: festgeschriebener Zeitraum des Tages bleibt geschützt (409, nichts geändert), auch für jeden Steuerfall', async () => {
