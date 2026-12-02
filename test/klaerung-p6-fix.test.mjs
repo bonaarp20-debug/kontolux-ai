@@ -49,6 +49,15 @@ test('M3: falscher Shop-Satz (7 statt 19 %) lässt sich vor dem Tageslauf richti
   assert.equal((await b.rufe('b1', { rechnungsdatum: '2026-10-15' })).json.grund, 'kurs_automatisch');
 });
 
+test('M3: Kleinunternehmer mit Shop-Satz 19 %: der Tageslauf rechnet nie um (Satz passt nicht zum Status), also klärt dieser Weg mit dem Tabellenkurs als Kleinunternehmer-Einnahme', async () => {
+  const KUP = { ...PROFIL, status_verlauf: [{ gueltig_ab: '2026-01-01', status: 'ku', grund: 'beginn' }] };
+  const { fs, rufe } = umgebung({ b1: BELEG() }, { profil: KUP });
+  const r = await rufe('b1', { rechnungsdatum: '2026-10-15' });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const d = fs.lies(P('b1'));
+  assert.deepEqual([d.steuer.steuerfall, d.fremd.kurs_beleg.quelle, d.betrag], ['A_KU', 'tabelle', 53.12]);
+});
+
 test('S1: Rücknahme mit gefälschter Marke (vorher_steuer wirkungslos oder gesperrt) wird abgelehnt; P2 ebenso', async () => {
   for (const feld of ['wirkungslos', 'gesperrt']) {
     const d = { typ: 'rechnung_ausgehend', betrag: 50, betrag_netto: 42.02, mwst_satz: '19', bezahlt: true, bezahlt_am: '2026-10-15', quelle: 'mollie_webhook', createdAt: '2026-10-15T09:00:00.000Z', schema_version: 2,
@@ -75,7 +84,8 @@ test('S2: eigener Kurs, später veröffentlichter Tabellenkurs weicht ab: der Ta
   assert.equal(r.status, 200, JSON.stringify(r.json));
   const nachKlaerung = JSON.stringify(u.fs.lies(P('b1')));
   u.fs.setze('config/ust_kurse_2026', { ...TABELLE, monate: { ...TABELLE.monate, '2026-08': MONAT('1.1593') } });
-  await u.tageslauf();
+  const tl = await u.tageslauf();
+  assert.ok(!tl.aus && !tl.fehler, JSON.stringify(tl));
   assert.equal(JSON.stringify(u.fs.lies(P('b1'))), nachKlaerung, 'Beleg unverändert');
   const k = u.fs.lies(KLAERLISTE(UID, 'b1'));
   assert.ok(k, 'Klärliste');
@@ -83,12 +93,12 @@ test('S2: eigener Kurs, später veröffentlichter Tabellenkurs weicht ab: der Ta
   assert.equal(k.kurs_monat, '2026-08');
   // Rücknahme räumt den Eintrag ab
   assert.equal((await u.zurueck('b1')).status, 200);
-  assert.equal(u.fs.lies(KLAERLISTE(UID, 'b1')), undefined);
+  assert.equal(u.fs.lies(KLAERLISTE(UID, 'b1')), null);
   const gleich = umgebung({ b1: beleg }, { tabelle: null });
   await gleich.rufe('b1', { rechnungsdatum: '2026-08-10', kurs: '1.1593' }, { kurs_eigener_bestaetigt: true, kurs_abweichung_bestaetigt: true });
   gleich.fs.setze('config/ust_kurse_2026', { ...TABELLE, monate: { ...TABELLE.monate, '2026-08': MONAT('1.1593') } });
   await gleich.tageslauf();
-  assert.equal(gleich.fs.lies(KLAERLISTE(UID, 'b1')), undefined);
+  assert.equal(gleich.fs.lies(KLAERLISTE(UID, 'b1')), null);
 });
 
 test('S6: Kursmonat ändert sich nach der Klärung (Soll auf Ist): Mischsatz-Beleg bleibt unverändert und kommt in die Klärliste „neu klären“; Klären räumt einen alten Eintrag ab', async () => {
@@ -108,5 +118,5 @@ test('S6: Kursmonat ändert sich nach der Klärung (Soll auf Ist): Mischsatz-Bel
   u.fs.setze(KLAERLISTE(UID, 'b1'), { beleg_id: 'b1', grund: 'zeitraum_festgeschrieben', perioden: [] });
   const r2 = await u.rufe('b1', { rechnungsdatum: '2026-10-15', positionen: [{ satz_bp: 1900, betrag_cent: 3570 }, { satz_bp: 700, betrag_cent: 2380 }] });
   assert.equal(r2.status, 200, JSON.stringify(r2.json));
-  assert.equal(u.fs.lies(KLAERLISTE(UID, 'b1')), undefined);
+  assert.equal(u.fs.lies(KLAERLISTE(UID, 'b1')), null);
 });

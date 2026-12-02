@@ -25,7 +25,7 @@ import { saetzeAm } from './mischsatz-b.js';
 import { plattformDatenDesBelegs } from './plattform-signatur.js';
 import { BMF_WAEHRUNGEN, AUSGESETZT, kursLesen } from './ust-kurse.js';
 import { kundenbetragCent, kategorieFuerSatz } from './fremd-feld.js';
-import { buchungstextNachUmrechnung } from './kurs-nachtrag.js';
+import { buchungstextNachUmrechnung, nachtragVorpruefung, nachtragBerechnen, KLAERLISTE } from './kurs-nachtrag.js';
 
 export const FREMD_KLAEREN_AKTION = 'beleg_fremd_klaeren';
 export const FREMD_ZURUECK_AKTION = 'beleg_fremd_klaerung_zuruecknehmen';
@@ -177,6 +177,17 @@ export function fremdNachbilden(dok, pdWaehrung) {
   return { version: 1, waehrung: w, betrag_cent: cent, art: 'brutto', kurs: null, kurs_quelle: 'bmf_monat', status: 'nachgebildet' };
 }
 
+// Gegenlesung BT (M3): würde der Kursnachtrag (Tageslauf) diesen Beleg mit dem Tabellenkurs umrechnen? Rein, ohne Netz (gleiche Prüfung wie regel/kurs-nachtrag.js). Festgeschriebene
+// Zeiträume zählen als „ja“ (der Nachtrag legt dann einen Eintrag in der Klärliste an, dort steht der Weg).
+export function nachtragWuerdeSchreiben(dok, id, profil, optionen, eintrag) {
+  try {
+    const v = nachtragVorpruefung(dok, id, profil);
+    if (v.aktion !== 'kurs_holen' || !istObjekt(eintrag) || typeof eintrag.kurs !== 'string') return false;
+    const r = nachtragBerechnen({ dok, id, profil, km: v.km, kurs: { kurs: eintrag.kurs, beleg: eintrag.beleg }, optionen });
+    return r.aktion === 'schreiben' || r.aktion === 'klaerliste';
+  } catch { return false; }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Eingabe (rein): Form der Anfrage. Ergebnis null oder Fehlercode (400).
 // ---------------------------------------------------------------------------------------------
@@ -293,7 +304,8 @@ export function fremdKlaerungBauen(uid, id, dok, angaben, kontext) {
   if (angaben.kurs !== undefined && nutzerKurs === null) return nein('kurs_ungueltig');
   let kurs; let kursQuelle; let kursBeleg; let vergleich = null;
   if (eintrag && typeof eintrag.kurs === 'string') {
-    if (!nachgebildet && f.status === 'vorlaeufig_kurs_fehlt') return nein('kurs_automatisch', { kurs_monat: km.monat }); // der Tageslauf trägt den Kurs aus der Tabelle nach
+    // Gegenlesung BT (M3): „Kurs kommt automatisch“ nur, wenn der Nutzer keine eigenen Beträge je Satz angibt UND der Tageslauf diesen Beleg wirklich umrechnen würde; sonst klärt dieser Weg mit dem Tabellenkurs
+    if (!nachgebildet && f.status === 'vorlaeufig_kurs_fehlt' && !Array.isArray(angaben.positionen) && nachtragWuerdeSchreiben(d, id, profil, optionen, eintrag)) return nein('kurs_automatisch', { kurs_monat: km.monat });
     if (nutzerKurs !== null && millionstel(nutzerKurs) !== millionstel(eintrag.kurs)) return nein('kurs_tabelle_abweichend', { kurs_monat: km.monat });
     kurs = eintrag.kurs; kursQuelle = 'tabelle';
     kursBeleg = { quelle: 'tabelle', ...(istObjekt(eintrag.beleg) ? eintrag.beleg : {}) };
@@ -447,6 +459,8 @@ export function fremdRuecknahmeBauen(uid, id, dok, kontext) {
   if (typeof st.migration.legacy_hash !== 'string' || legacyHash(d) !== st.migration.legacy_hash) return nein('beleg_veraendert');
   if (!istObjekt(d.fremd) || d.fremd.status !== 'endgueltig' || d.fremd.kurs !== k.kurs || d.fremd.kurs_monat !== k.kurs_monat) return nein('beleg_veraendert');
   const vorher = istObjekt(k.vorher_steuer) ? k.vorher_steuer : null;
+  // Gegenlesung BT (S1): die Marke liegt im vom Client schreibbaren Steuerteil; Merkmale, die nur der Worker setzt (wirkungslos, gesperrt), nie aus ihr übernehmen
+  if (vorher && (vorher.wirkungslos === true || vorher.gesperrt === true || typeof vorher.steuerfall !== 'string')) return nein('marke_ungueltig');
   if (festPerioden.length) {
     const ps = [...wirkPerioden({ steuer: st }, profil, optionen), ...(vorher ? wirkPerioden({ schema_version: 2, steuer: vorher }, profil, optionen) : [])];
     if (ps.some((p) => festPerioden.includes(p))) return nein('zeitraum_festgeschrieben', { gesperrt: true });
@@ -542,7 +556,7 @@ export async function regelBelegFremdKlaerungZuruecknehmen(body, env, cors = {},
       aktion: FREMD_ZURUECK_AKTION, ziel: body.anfrage_id, vorher: { steuer: l.dok.daten.steuer, mwst_satz: l.dok.daten.mwst_satz ?? null }, nachher: { beleg_id: id }, zeit,
       details: { weg: FREMD_ZURUECK_AKTION, beleg_id: id, vorher_steuerfall: e.vorher_steuerfall },
     });
-    await l.fs.commit([e.write, ...audit.writes]);
+    await l.fs.commit([e.write, schreibe.loeschen(KLAERLISTE(uid, id)), ...audit.writes]); // Gegenlesung BT: ein Eintrag der Klärliste zu diesem Beleg ist danach erledigt
     return antwort({ ok: true, code: 'zurueckgenommen', beleg_id: id }, 200, cors);
   } catch (err) { return fehlerBehandlung(err, FREMD_ZURUECK_AKTION, cors); }
 }
@@ -585,7 +599,7 @@ export async function regelBelegFremdKlaeren(body, env, cors = {}, deps = {}) {
       aktion: FREMD_KLAEREN_AKTION, ziel: body.anfrage_id, vorher: { steuer: istObjekt(dok.daten.steuer) ? dok.daten.steuer : null, mwst_satz: dok.daten.mwst_satz ?? null }, nachher: { beleg_id: id }, zeit,
       details: { weg: FREMD_KLAEREN_AKTION, beleg_id: id, steuerfall: e.steuerfall, saetze: e.saetze, kurs_quelle: e.kursQuelle, ...(e.nachgebildet ? { nachgebildet: true } : {}) },
     });
-    await fs.commit([e.write, ...audit.writes]);
+    await fs.commit([e.write, schreibe.loeschen(KLAERLISTE(uid, id)), ...audit.writes]); // Gegenlesung BT: ein Eintrag der Klärliste zu diesem Beleg ist danach erledigt
     return antwort({ ok: true, code: 'geklaert', beleg_id: id, steuerfall: e.steuerfall }, 200, cors);
   } catch (err) { return fehlerBehandlung(err, FREMD_KLAEREN_AKTION, cors); }
 }

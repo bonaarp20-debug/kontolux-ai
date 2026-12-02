@@ -76,6 +76,14 @@ export function nachtragVorpruefung(dok, id, profil) {
   if (!beleg || !istObjekt(beleg.steuer)) return { aktion: 'nichts', grund: 'kern_beleg' };
   const km = Steuerkern.fremdKursMonat(beleg.steuer, profil);
   if (!km) return { aktion: 'warten', grund: 'monat_unbekannt' };
+  // Klärungsweg P6 (Gegenlesung BT, S2/S6): vom Nutzer bestätigte Umrechnungen (Marke klaerung_fremd) nie still neu rechnen. Ändert sich der Kursmonat (z. B. Profil Soll/Ist), kommt der Beleg in die
+  // Klärliste („neu klären“); ein selbst eingetragener Kurs wird gegen den später veröffentlichten Tabellenkurs verglichen (Abweichung = Klärliste).
+  const p6 = istObjekt(dok.steuer) && istObjekt(dok.steuer.migration) && istObjekt(dok.steuer.migration.klaerung) && dok.steuer.migration.klaerung.art === 'klaerung_fremd';
+  if (f.status === 'endgueltig' && p6) {
+    if (f.kurs_monat !== km.monat) return { aktion: 'markieren', grund: 'kurs_monat_geaendert', km };
+    if (istObjekt(f.kurs_beleg) && f.kurs_beleg.quelle === 'nutzer') return { aktion: 'kurs_vergleichen', km };
+    return { aktion: 'nichts', grund: 'aktuell' };
+  }
   if (f.status === 'endgueltig' && f.kurs_monat === km.monat && typeof f.kurs === 'string') return { aktion: 'nichts', grund: 'aktuell' };
   return { aktion: 'kurs_holen', km };
 }
@@ -192,7 +200,7 @@ export async function kursNachtragFuerKonto({ uid, deps, nurId = null, mitEndgue
         for (const i of teil) {
           klaerGeladen.add(i);
           const d = m.get(KLAERLISTE(uid, i));
-          if (d && istObjekt(d.daten)) klaerBestand.set(i, { perioden: Array.isArray(d.daten.perioden) ? d.daten.perioden : [], erkannt_am: typeof d.daten.erkannt_am === 'string' ? d.daten.erkannt_am : null });
+          if (d && istObjekt(d.daten)) klaerBestand.set(i, { perioden: Array.isArray(d.daten.perioden) ? d.daten.perioden : [], erkannt_am: typeof d.daten.erkannt_am === 'string' ? d.daten.erkannt_am : null, grund: typeof d.daten.grund === 'string' ? d.daten.grund : null });
         }
       }
     };
@@ -216,6 +224,20 @@ export async function kursNachtragFuerKonto({ uid, deps, nurId = null, mitEndgue
       const offen = () => { if (vorlaeufig) ergebnis.offen++; };
       const v = nachtragVorpruefung(dok, id, profil);
       if (v.aktion === 'warten') { ergebnis.warten++; offen(); return 'weiter'; }
+      // P6 (S2/S6): Hinweis in der Klärliste statt Überschreiben; ein unveränderter Eintrag wird nicht noch einmal geschrieben
+      const markieren = (grund, monat) => {
+        const bestand = klaerBestand.get(id);
+        if (bestand && bestand.grund === grund) { ergebnis.offen++; return 'weiter'; }
+        klaer.push(schreibe.setzen(KLAERLISTE(uid, id), { beleg_id: id, grund, perioden: [], waehrung: dok.fremd.waehrung, kurs_monat: monat, euro_cent: Number.isSafeInteger(dok.fremd.euro_cent) ? dok.fremd.euro_cent : null, erkannt_am: (bestand && bestand.erkannt_am) || deps.jetzt || new Date().toISOString() }));
+        ergebnis.klaerliste++;
+        return klaer.length >= 400 ? 'ende' : 'weiter';
+      };
+      if (v.aktion === 'markieren') return markieren(v.grund, v.km.monat);
+      if (v.aktion === 'kurs_vergleichen') {
+        const e = await kursEintrag(fs, kursCache, v.km.monat, dok.fremd.waehrung);
+        if (e && typeof e.kurs === 'string' && Number(e.kurs) !== Number(dok.fremd.kurs)) return markieren('nutzerkurs_abweichend', v.km.monat);
+        return 'weiter';
+      }
       if (v.aktion !== 'kurs_holen') { offen(); return 'weiter'; }
       const eintrag = await kursEintrag(fs, kursCache, v.km.monat, dok.fremd.waehrung);
       await skrHolen();

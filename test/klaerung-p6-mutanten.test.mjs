@@ -14,20 +14,24 @@ for (const n of ['regel', 'steuerkern', 'test']) cpSync(join(wurzel, n), join(di
 cpSync(join(wurzel, 'package.json'), join(dir, 'package.json'));
 for (const f of ['worker.js', 'vpn-netze.js', 'wegwerf-domains.js']) if (existsSync(join(wurzel, f))) cpSync(join(wurzel, f), join(dir, f));
 if (existsSync(join(wurzel, 'node_modules'))) symlinkSync(join(wurzel, 'node_modules'), join(dir, 'node_modules'));
-const TESTS = [join(dir, 'test', 'klaerung-p6-fremd.test.mjs')];
+const TESTS = ['klaerung-p6-fremd', 'klaerung-p6-fix', 'klaerung-p6-datev'].map((t) => join(dir, 'test', `${t}.test.mjs`));
 const DATEI = 'regel/fremd-klaeren.js';
 const TEXT = readFileSync(join(wurzel, DATEI), 'utf8');
 
-function lauf(text) {
-  writeFileSync(join(dir, DATEI), text);
+const ORIG = {};
+const original = (datei) => (ORIG[datei] ??= readFileSync(join(wurzel, datei), 'utf8'));
+// Zeitgrenze je Lauf (wie phase1-merge): eine hängende Mutante gilt nicht als erkannt
+function lauf(text, datei = DATEI) {
+  writeFileSync(join(dir, datei), text);
   const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
-  const r = spawnSync(process.execPath, ['--test', ...TESTS], { env, encoding: 'utf8', cwd: dir });
-  writeFileSync(join(dir, DATEI), TEXT);
-  return r;
+  const r = spawnSync(process.execPath, ['--test', ...TESTS], { env, encoding: 'utf8', cwd: dir, timeout: 240000, killSignal: 'SIGKILL' });
+  writeFileSync(join(dir, datei), original(datei));
+  return r.error ? { status: 0, zeit: true } : r;
 }
-function mutiere(anker, ersatz) {
-  assert.equal(TEXT.split(anker).length - 1, 1, `Anker genau einmal: ${anker}`);
-  return TEXT.replace(anker, () => ersatz);
+function mutiere(anker, ersatz, datei = DATEI) {
+  const t = original(datei);
+  assert.equal(t.split(anker).length - 1, 1, `Anker genau einmal in ${datei}: ${anker}`);
+  return t.replace(anker, () => ersatz);
 }
 
 test('Gegenprobe: die unveränderte Kopie besteht die Tests', () => {
@@ -40,7 +44,7 @@ const MUTANTEN = [
   ['Summe je Satz nicht geprüft', "if (pos.reduce((a, p) => a + p.betrag_cent, 0) !== f.betrag_cent) return nein('summe_passt_nicht');", ''],
   ['Tabelle hat keinen Vorrang (Z3)', 'nutzerKurs !== null && millionstel(nutzerKurs) !== millionstel(eintrag.kurs)', 'false'],
   ['laufender Monat erlaubt', 'km.monat >= heute.slice(0, 7)', 'km.monat > heute.slice(0, 7)'],
-  ['kurs_automatisch fehlt', "if (!nachgebildet && f.status === 'vorlaeufig_kurs_fehlt') return nein('kurs_automatisch', { kurs_monat: km.monat });", ''],
+  ['kurs_automatisch fehlt', "nachtragWuerdeSchreiben(d, id, profil, optionen, eintrag)) return nein('kurs_automatisch', { kurs_monat: km.monat });", "false) return nein('kurs_automatisch', { kurs_monat: km.monat });"],
   ['Kursbestätigung nicht verlangt', "if (best.kurs !== true) return nein('kurs_bestaetigung_fehlt'", "if (false) return nein('kurs_bestaetigung_fehlt'"],
   ['eigener Kurs ohne Bestätigung', "kursQuelle === 'nutzer' && best.eigener !== true", 'false'],
   ['Zusatzbestätigung bei Kursabweichung nicht verlangt', 'vergleich && vergleich.noetig && best.kursAbweichung !== true', 'false'],
@@ -57,9 +61,20 @@ const MUTANTEN = [
   ['Datum in anderem Zeitraum ohne Bestätigung', "if (datumAbweichung && best.datum !== true)", 'if (false)'],
   ['Kleinunternehmer-Warnung nicht verlangt', "if (kuWarnung && best.ku !== true)", 'if (false)'],
 ];
-for (const [name, anker, ersatz] of MUTANTEN) {
+// Fixrunde Gegenlesung BT: M2 (DATEV), M3, S1 (auch P2), S2/S6 (Tageslauf)
+MUTANTEN.push(
+  ['M2 Kursdifferenz im Mischsatz-Zweig fehlt', "else if (kd) kursdiffZeile(kd, { konto: kasseKonto, belegDatum, belegfeld1: rechnungsnr, text: textBasisMs });", '', 'worker.js'],
+  ['M3 kurs_automatisch auch mit eigenen Beträgen', "f.status === 'vorlaeufig_kurs_fehlt' && !Array.isArray(angaben.positionen) && nachtragWuerdeSchreiben(d, id, profil, optionen, eintrag)", "f.status === 'vorlaeufig_kurs_fehlt'"],
+  ['M3 Prüfung des Tageslaufs fehlt', "return r.aktion === 'schreiben' || r.aktion === 'klaerliste';", 'return true;'],
+  ['S1 gefälschte Marke übernommen', "if (vorher && (vorher.wirkungslos === true || vorher.gesperrt === true || typeof vorher.steuerfall !== 'string')) return nein('marke_ungueltig');", ''],
+  ['S1 P2 gefälschte Marke übernommen', "if (vorher && (vorher.wirkungslos === true || vorher.gesperrt === true || typeof vorher.steuerfall !== 'string')) return nein('marke_ungueltig');", '', 'regel/beleg-klaeren.js'],
+  ['S6 Kursmonat-Wechsel nicht markiert', "if (f.kurs_monat !== km.monat) return { aktion: 'markieren', grund: 'kurs_monat_geaendert', km };", '', 'regel/kurs-nachtrag.js'],
+  ['S2 eigener Kurs nie verglichen', "if (e && typeof e.kurs === 'string' && Number(e.kurs) !== Number(dok.fremd.kurs)) return markieren('nutzerkurs_abweichend', v.km.monat);", '', 'regel/kurs-nachtrag.js'],
+  ['Klärliste beim Klären nicht bereinigt', "await fs.commit([e.write, schreibe.loeschen(KLAERLISTE(uid, id)), ...audit.writes]); // Gegenlesung BT: ein Eintrag der Klärliste zu diesem Beleg ist danach erledigt\n    return antwort({ ok: true, code: 'geklaert'", "await fs.commit([e.write, ...audit.writes]);\n    return antwort({ ok: true, code: 'geklaert'"],
+);
+for (const [name, anker, ersatz, datei = DATEI] of MUTANTEN) {
   test(`Mutante wird erkannt: ${name}`, () => {
-    const r = lauf(mutiere(anker, ersatz));
+    const r = lauf(mutiere(anker, ersatz, datei), datei);
     assert.notEqual(r.status, 0, `Mutante überlebt: ${name}`);
   });
 }

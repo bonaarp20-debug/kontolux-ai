@@ -5972,13 +5972,20 @@ async function handleDatevExport(body, env, cors = {}) {
         const ms = datevMischsatzGruppen(datevDekodiereFelder({ steuer: fields.steuer }).steuer, Math.round(betrag * 100));
         if (ms && ms.offen) { mischsatzUnklarGrund = ms.grund; mwstSatz = 'gemischt'; }
         if (ms && !ms.offen) {
+          const textBasisMs = (() => { const f = firestoreValue(fields.buchungstext) || ''; const b = istEinnahme ? `Rechnung ${absender}`.trim() : `Beleg ${absender}`.trim(); return f ? `${b} ${f}`.trim() : b; })();
           bucheGruppen({
             gruppen: ms.gruppen, korrektur: ms.korrektur, ku: false, istEinnahme, kategorie, belegDatum, belegfeld1: rechnungsnr,
-            textBasis: (() => { const f = firestoreValue(fields.buchungstext) || ''; const b = istEinnahme ? `Rechnung ${absender}`.trim() : `Beleg ${absender}`.trim(); return f ? `${b} ${f}`.trim() : b; })(),
+            textBasis: textBasisMs,
             diverseAdressnummer: istEinnahme ? (kundenNummerById[firestoreValue(fields.kunde_id) || ''] || '') : '', buchungskonto: kasseKonto
           });
           if (!istEinnahme && kategorie === GWG_KATEGORIE) mischsatzGwg.push(rechnungsnr);
           mischsatzGebucht++;
+          // Klärungsweg P6 (Gegenlesung BT, M2): umgerechnete Einnahme in Fremdwährung mit mehreren Sätzen bekommt wie der Einzelsatz die Kursdifferenz-Zeile (DATEV gleich der EÜR)
+          if (istEinnahme && fremdDec && typeof fremdDec === 'object' && fremdDec.status === 'endgueltig' && await kursdiffAn()) {
+            const kd = datevKursdifferenzEinnahme(fremdDec, Math.round(betrag * 100));
+            if (kd && kd.offen) kursdiffOhneEuro.push(rechnungsnr);
+            else if (kd) kursdiffZeile(kd, { konto: kasseKonto, belegDatum, belegfeld1: rechnungsnr, text: textBasisMs });
+          }
           continue;
         }
       }

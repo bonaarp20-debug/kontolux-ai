@@ -400,6 +400,8 @@ export function ruecknahmeBauen(uid, id, dok, kontext) {
   }
   if (typeof st.migration.legacy_hash !== 'string' || legacyHash(d) !== st.migration.legacy_hash) return nein('beleg_veraendert');
   const vorher = istObjekt(k.vorher_steuer) ? k.vorher_steuer : null;
+  // Gegenlesung BT (S1): die Marke liegt im vom Client schreibbaren Steuerteil; Merkmale, die nur der Worker setzt (wirkungslos, gesperrt), nie aus ihr übernehmen
+  if (vorher && (vorher.wirkungslos === true || vorher.gesperrt === true || typeof vorher.steuerfall !== 'string')) return nein('marke_ungueltig');
   if (festPerioden.length) {
     const ps = [...wirkPerioden({ steuer: st }, profil, kernOptionen), ...(vorher ? wirkPerioden({ schema_version: 2, steuer: vorher }, profil, kernOptionen) : [])];
     if (ps.some((p) => festPerioden.includes(p))) return nein('zeitraum_festgeschrieben', { gesperrt: true });
