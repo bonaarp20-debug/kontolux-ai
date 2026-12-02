@@ -43,7 +43,7 @@ test('WH2 Ware oder beides: kein RECHNUNG_ERSTELLEN, Fundstellen, Ausweg mit den
 test('WH3 S4 Folgewege: Ware bleibt in Deutschland, doch Dienstleistung, Dienstleistung ins Drittland', () => {
   assert.match(RC, /Bleibt die Ware in Deutschland → wie bei einem deutschen Kunden[^.]*empfaenger_ust_id und art weglassen/);
   assert.match(RC, /doch Dienstleistung → wie 1/);
-  assert.match(RC, /1 und Kunde außerhalb der EU → wie bei einem deutschen Kunden[^.]*art=dienstleistung/);
+  // „1 und Kunde außerhalb der EU“: seit Zweig drittland-leistung kein Befehl (test/drittland-leistung.test.mjs)
 });
 
 test('WH4 Dienstleistung an EU-Firma: (j/n) wie bisher, § 14a Abs. 1 statt § 13b (H6), Befehl mit empfaenger_ust_id UND art=dienstleistung', () => {
