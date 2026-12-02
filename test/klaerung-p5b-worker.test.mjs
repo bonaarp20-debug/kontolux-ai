@@ -190,7 +190,7 @@ test('ART_UNBEKANNT, buchen_als gebuehr: ein Gebührenbeleg nur für diese Zeile
   assert.deepEqual(p.regeln_angewandt, [], 'keine Regel gespeichert und im Protokoll als angewandt geführt');
   assert.equal(fs.lies(P.status('stripe')).regeln, undefined);
   assert.equal(fs.lies(P.tb(id)).richtung, 'ausgabe');
-  assert.equal(fs.lies(P.zaehler('2026-11')).anzahl, 1);
+  assert.equal(fs.lies(P.zaehler('2026-11')), undefined, 'kein Belegzähler (02.12.2026)');
   const eintraege = [...fs.docs.keys()].filter((k) => /\/audit_v2\/e\d+$/.test(k)).map((k) => fs.lies(k));
   const ae = eintraege.find((x) => x.aktion === 'bericht_zeile_entscheidung');
   assert.ok(ae, 'Audit-Aktion');

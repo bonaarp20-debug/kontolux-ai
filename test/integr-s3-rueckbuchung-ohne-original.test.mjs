@@ -78,3 +78,9 @@ test('Rückzug des Tages: zieht den Gebührenbeleg mit Gegenbeleg zurück, entfe
   assert.equal(neu.status, 200, JSON.stringify(neu.j));
   assert.equal(lebend(fs).length, 1, 'neu gebucht: ein Gebührenbeleg');
 });
+
+test('Kein Belegzähler (Entscheidung 02.12.2026): weder buchen noch nachtrag noch zurueckziehen schreiben users/{uid}/webhook_processed/zaehler_belege_*', async () => {
+  const { fs } = await gebucht(undefined);
+  await post(fs, basis('zurueckziehen', { import_id: IMP, tag: TAG, grund: 'Falsche Datei gewählt' }));
+  assert.deepEqual(fs.pfade(`users/${UID}/webhook_processed/zaehler_belege_`), []);
+});

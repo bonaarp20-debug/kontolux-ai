@@ -227,9 +227,8 @@ test('buchen RC_13B_EU: ein Commit je Tag mit Paket, Index, Beleg, Tagesbewegung
   // Auszahlung
   const a = fs.lies(P.auszahlung('stripe', 'po_TEST_0001'));
   assert.deepEqual([a.ref, a.betrag_cent, a.summe_netto_bericht_cent, a.differenz_cent, a.status, a.import_ids], ['po_TEST_0001', 11786, 11786, 0, 'bank_offen', [IMP]]);
-  // Zähler: Belege und Zeilen, nur Messung
-  const zz = fs.lies(P.zaehler('2026-11'));
-  assert.deepEqual([zz.anzahl, zz.zeilen], [1, 1]);
+  // Kein Belegzähler (Entscheidung Jona 02.12.2026: kein Belegzähler, nur Nachrichten- und Upload-Limits; der Mess-Zähler hatte keinen Leser in der App)
+  assert.equal(fs.lies(P.zaehler('2026-11')), undefined);
   // Audit
   const audit = fs.lies(P.audit);
   assert.equal(audit.seq, 1);
