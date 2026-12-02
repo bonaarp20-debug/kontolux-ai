@@ -45,12 +45,12 @@ test('Muss 1: ohne bestätigte Steuerart der Gebühr wartet die Entscheidung (BE
   const r = await entscheide(fs, v.z, { art: 'schon_erfasst', beleg_ids: ['beleg_webhook_TEST_0001'], bestaetigt: true });
   assert.equal(r.status, 409, JSON.stringify(r.j)); assert.equal(r.j.fehler[0].code, 'BESTAETIGUNG_FEHLT');
   // f: Fremdwährungsteil unter Prüfen, Gebühr schon gebucht
-  const f = zeile({ ref: 'txn_TEST_0401', brutto: 5000, gebuehr: -150, bezug_ref: 'pi_TEST_0401', fremd: { betrag: '55.00', waehrung: 'USD' } });
+  const f = zeile({ ref: 'txn_TEST_0401', brutto: 5000, gebuehr: -150, bezug_ref: 'pi_TEST_0401', fremd: { waehrung: 'USD', betrag_cent: 5500 } });
   const fs2 = welt({ config: CONFIG, steuerart: 'DE_UST_AUSGEWIESEN' });
   const b = await post(fs2, anfrage('buchen', [f], { bestaetigungen: BEST(150, 'DE_UST_AUSGEWIESEN') })); assert.equal(b.status, 200, JSON.stringify(b.j));
-  if (/:f$/.test(fs2.lies(P.index()).zeilen[f.z.slice(0, 16)] || '')) {
+  assert.match(fs2.lies(P.index()).zeilen[f.z.slice(0, 16)] || '', /:f$/, 'Ausgangslage Index f'); {
     fs2.setze(P.beleg('beleg_manuell_usd'), { typ: 'rechnung_ausgehend', betrag: 50, betrag_netto: 50, mwst_satz: 'keine', bezahlt: true, bezahlt_am: TAG, quelle: 'manuell', absender: 'K', createdAt: '2026-10-14T09:00:00.000Z' });
-    const e = await entscheide(fs2, f.z, { art: 'schon_erfasst', beleg_ids: ['beleg_manuell_usd'], bestaetigt: true }, { bestaetigungen: BEST(150, 'DE_UST_AUSGEWIESEN') });
+    const e = await entscheide(fs2, f.z, { art: 'schon_erfasst', beleg_ids: ['beleg_manuell_usd'], bestaetigt: true }, { bestaetigungen: BEST(0, 'DE_UST_AUSGEWIESEN') });
     assert.equal(e.status, 200, JSON.stringify(e.j)); assert.deepEqual(e.j.belege, [], 'Gebühr war schon gebucht');
   }
 });

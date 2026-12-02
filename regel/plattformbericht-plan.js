@@ -408,7 +408,16 @@ export async function planBilden(e, sammler = null) {
     const pr = (code, s = 'p') => { c.pruefen = code; c.pruefenS = s; return c; };
     const ent = entscheidungen !== null && Object.hasOwn(entscheidungen, z.z) && istObj(entscheidungen[z.z]) ? entscheidungen[z.z] : null;
     c.ent = ent;
-    if (ent && (ent.art === 'schon_erfasst' || ent.art === 'nicht_buchen')) { c.main = ent.art === 'schon_erfasst' ? 'erfasst' : 'nicht_gebucht'; return c; } // von dir entschieden: keine Buchung (P5b)
+    if (ent && ent.art === 'nicht_buchen') { c.main = 'nicht_gebucht'; return c; } // von dir entschieden: keine Buchung (P5b)
+    if (ent && ent.art === 'schon_erfasst') { // P5b, Gegenlesung BQ Muss 1: der Verkauf (die Erstattung, die Rückbuchung) steht im Beleg des Nutzers; die Gebühr der Zeile bucht Kontolux wie bei automatischer Deckung (außer Index f: schon gebucht)
+      c.main = 'erfasst';
+      const fb = ['verkauf', 'erstattung', 'rueckbuchung'].includes(z.art) && z.waehrung === 'EUR' ? gebuehrBetragCent(z, z.art) : 0;
+      if (fb > 0 && c.prior !== 'f') {
+        if (sammler && plattform === 'stripe') sammler.gebuehr_refs.push(z.ref);
+        c.fee = { betrag: fb, gebuehr_art: gebuehrArt(z, fb, z.art), gedeckt: plattform === 'stripe' && altbestand.has(z.ref) };
+      }
+      return c;
+    }
     if (mehrdeutig.has(z)) return pr('ZEILE_MEHRDEUTIG');
     if (z.pruefen && z.pruefen !== 'ART_UNBEKANNT') return pr(z.pruefen);
     let art = z.art;
@@ -580,7 +589,7 @@ export async function planBilden(e, sammler = null) {
     c.beleg_id = c.hauptBeleg || (c.main === 'gedeckt' ? (c.mainDeckung && c.mainDeckung.beleg_id) || null : c.feeBeleg || null);
     if (c.main === 'gebuehr' && c.feeBeleg) c.beleg_id = c.feeBeleg;
     c.gebuehr_beleg_id = c.feeBeleg || null;
-    if (c.main === 'erfasst') { c.beleg_id = Array.isArray(c.ent.beleg_ids) && c.ent.beleg_ids.length ? c.ent.beleg_ids[0] : null; c.gebuehr_beleg_id = null; }
+    if (c.main === 'erfasst') { c.beleg_id = Array.isArray(c.ent.beleg_ids) && c.ent.beleg_ids.length ? c.ent.beleg_ids[0] : null; c.gebuehr_beleg_id = c.feeBeleg || null; }
   }
   void gebucht;
 

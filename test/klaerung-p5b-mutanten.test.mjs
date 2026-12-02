@@ -15,9 +15,9 @@ for (const n of ['regel', 'steuerkern', 'test']) cpSync(join(wurzel, n), join(di
 cpSync(join(wurzel, 'package.json'), join(dir, 'package.json'));
 for (const f of ['worker.js', 'vpn-netze.js', 'wegwerf-domains.js']) if (existsSync(join(wurzel, f))) cpSync(join(wurzel, f), join(dir, f));
 if (existsSync(join(wurzel, 'node_modules'))) symlinkSync(join(wurzel, 'node_modules'), join(dir, 'node_modules'));
-const TESTS = [join(dir, 'test', 'klaerung-p5b-worker.test.mjs')];
-const Z = 'regel/plattformbericht-zeilen.js'; const ZF = 'regel/plattformbericht-zeilen-form.js'; const PL = 'regel/plattformbericht-plan.js'; const FO = 'regel/plattformbericht-form.js'; const PB = 'regel/plattformbericht.js'; const DA = 'regel/plattformbericht-daten.js';
-const TEXT = Object.fromEntries([Z, ZF, PL, FO, PB, DA].map((d) => [d, readFileSync(join(wurzel, d), 'utf8')]));
+const TESTS = [join(dir, 'test', 'klaerung-p5b-worker.test.mjs'), join(dir, 'test', 'klaerung-p5b-gegenlesung.test.mjs')]; // Gegenlesung BQ: Muss 1-3, Soll 1, Hinweise
+const Z = 'regel/plattformbericht-zeilen.js'; const ZF = 'regel/plattformbericht-zeilen-form.js'; const PL = 'regel/plattformbericht-plan.js'; const FO = 'regel/plattformbericht-form.js'; const PB = 'regel/plattformbericht.js'; const DA = 'regel/plattformbericht-daten.js'; const AK = 'regel/plattformbericht-aktionen.js';
+const TEXT = Object.fromEntries([Z, ZF, PL, FO, PB, DA, AK].map((d) => [d, readFileSync(join(wurzel, d), 'utf8')]));
 
 function lauf(datei, text) {
   writeFileSync(join(dir, datei), text);
@@ -58,7 +58,17 @@ const MUTANTEN = [
   ['M21 Entscheidung ohne Bestätigung des Nutzers wird angenommen', ZF, [["if (streng && e.bestaetigt !== true) return fe('FORM', 'bestaetigt');", '']]],
   ['M22 Protokoll verliert frühere Entscheidungen bei einem späteren Aufruf', DA, [["p.entscheidungen = { ...(istObjekt(p0.entscheidungen) ? p0.entscheidungen : {}),", "p.entscheidungen = { ..."]]],
   ['M23 Zeile trägt keinen Vermerk der Entscheidung', PL, [["if (c.ent) { o.entscheidung = c.ent.art;", "if (false) { o.entscheidung = c.ent.art;"]]],
-  ['M24 Entscheidung schon_erfasst bucht trotzdem (Plan überspringt die Sonderbehandlung nicht)', PL, [["if (ent && (ent.art === 'schon_erfasst' || ent.art === 'nicht_buchen')) {", "if (false) {"]]],
+  ['M24 Entscheidung schon_erfasst bucht trotzdem (Plan überspringt die Sonderbehandlung nicht)', PL, [["if (ent && ent.art === 'schon_erfasst') {", "if (false) {"]]],
+  ['M24b Entscheidung nicht_buchen bucht trotzdem', PL, [["if (ent && ent.art === 'nicht_buchen') { c.main = 'nicht_gebucht'; return c; }", '']]],
+  ['M40 BQ Muss 1: schon_erfasst bucht die Gebühr der Zeile nicht', PL, [["if (fb > 0 && c.prior !== 'f') {", 'if (false) {']]],
+  ['M41 BQ Muss 1: schon_erfasst bucht die Gebühr auch bei Index f (doppelt)', PL, [["if (fb > 0 && c.prior !== 'f') {", 'if (fb > 0) {']]],
+  ['M42 BQ Muss 2: Kennung vom Nutzer nur am gleichen Tag gegen Erstattungen zum Original geprüft', 'regel/plattformbericht.js', [["(vomNutzer || (tagVon(d.daten) === a.tag", "((tagVon(d.daten) === a.tag"]]],
+  ['M43 BQ Muss 2: Form der Kennung ungeprüft', Z, [["if (form && !form.test(e.objekt_ref)) return", 'if (false) return']]],
+  ['M44 BQ Muss 3: Merker nicht geprüft', Z, [["if (docs.get(PF.zuordnung(uid, id))) return fehl(c, 409, 'BELEG_SCHON_ZUGEORDNET', { beleg_id: id });", '']]],
+  ['M45 BQ Muss 3: Merker nicht geschrieben', Z, [["writes: [...br.writes, ...aufbau.zeilenEnt.merker.map((m) => schreibe.setzen(m.pfad, m.daten, { exists: false }))],", 'writes: br.writes,']]],
+  ['M46 BQ Muss 3: Webhook-Beleg einer anderen Zahlung zuordenbar', Z, [["if (typeof d.daten.plattform_ref === 'string' && d.daten.plattform_ref && !eigeneRefs.has(d.daten.plattform_ref)) return", 'if (false) return']]],
+  ['M47 BQ Hinweis 1: Rückzug gibt Merker nicht frei', AK, [["writes.push(schreibe.loeschen(pf, { updateTime: d.updateTime }));", '{}']]],
+  ['M48 BQ Soll 1: Entscheidung zählt als Teil', 'regel/plattformbericht-daten.js', [["const zaehlt = tagGebucht && !ausgenommen && !entscheidung;", 'const zaehlt = tagGebucht && !ausgenommen;']]],
   ['M25 Zusatzbetrag bleibt auch nach der Klärung unter Prüfen', PL, [["&& !(ent && ent.art === 'zusatz_geklaert')) return pr('ZUSATZBETRAG')", ") return pr('ZUSATZBETRAG')"]]],
   ['M26 Ausnahmen werden nicht dedupliziert (zweiter Aufruf vermerkt erneut)', Z, [['if (da.has(s) || gesehen.has(s)) continue;', '']]],
   ['M27 Ausnahme für einen Tag, der nicht zum Import gehört', Z, [["if (!(Array.isArray(alt.tage_erwartet) ? alt.tage_erwartet : []).includes(a.tag)) return fehl(c, 400, 'FORM', { feld: 'tag' });", '']]],
@@ -67,7 +77,7 @@ const MUTANTEN = [
   ['M31 deckung_bestaetigt bei buchen_als hat keine Wirkung', Z, [['if (e.deckung_bestaetigt === true) deckung.push(a.z);', '']]],
   ['M32 Einnahme wird trotz möglicher Doppelzählung ohne Bestätigung gebucht (Deckung für buchen_als immer überschrieben)', Z, [['if (e.deckung_bestaetigt === true) deckung.push(a.z);', 'deckung.push(a.z);']]],
   ['M35 S5: überholte Entscheidungen blockieren weiter die Belegzuordnung', Z, [["v.tag === a.tag && !/^\\d+:[go]$/", "false && !/^\\d+:[go]$/"]]],
-  ['M36 S2: Gebühr ohne zweite Bestätigung ausnehmbar', Z, [["if (gebuehr && e.gebuehr_ausnehmen_bestaetigt !== true) return fehl(c, 400, 'FORM', { feld: 'gebuehr_ausnehmen_bestaetigt' });", '']]],
+  ['M36 S2: Gebühr ohne zweite Bestätigung ausnehmbar', Z, [["if (gebuehrOffen && e.gebuehr_ausnehmen_bestaetigt !== true) return fehl(c, 400, 'FORM', { feld: 'gebuehr_ausnehmen_bestaetigt' });", '']]],
   ['M37 S1: Richtung des Belegs wird nicht geprüft', Z, [["!richtungen.has(d.daten.typ)) return fehl(c, 409, 'BELEG_RICHTUNG'", "false) return fehl(c, 409, 'BELEG_RICHTUNG'"]]],
   ['M33 M1: BETRAG_WEICHT_AB wird bei der Deckung überschrieben (zweiter Beleg)', PB, [["d.ergebnis === 'moeglicherweise_gedeckt') eingabe", "(d.ergebnis === 'moeglicherweise_gedeckt' || d.ergebnis === 'betrag_weicht_ab')) eingabe"]]],
   ['M34 M1: fehlt_buchen ist bei BETRAG_WEICHT_AB erlaubt', Z, [["code === 'MOEGLICHERWEISE_GEDECKT' || code === 'DECKUNG_FEHLT') a.push", "code === 'MOEGLICHERWEISE_GEDECKT' || code === 'BETRAG_WEICHT_AB' || code === 'DECKUNG_FEHLT') a.push"]]],

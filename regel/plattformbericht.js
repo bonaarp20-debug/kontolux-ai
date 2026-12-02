@@ -67,7 +67,7 @@ export async function regelPlattformbericht(body, env, cors = {}, deps = {}) {
     const aktionRoh = body.aktion;
     if (!widerruf) {
       if (!featureAktiv(config, FEATURE_IMPORT)) return featureAusAntwort(cors);
-      if ((aktionRoh === 'vorschau' || aktionRoh === 'buchen' || aktionRoh === 'zeile_vorschau' || aktionRoh === 'zeile_entscheiden') && body.plattform === 'paypal' && !featureAktiv(config, FEATURE_IMPORT_PAYPAL)) return fehlerMit(403, 'PAYPAL_NUR_LESEN', cors);
+      if ((aktionRoh === 'vorschau' || aktionRoh === 'buchen' || aktionRoh === 'zeile_vorschau' || aktionRoh === 'zeile_entscheiden' || aktionRoh === 'zeilen_ausnehmen') && body.plattform === 'paypal' && !featureAktiv(config, FEATURE_IMPORT_PAYPAL)) return fehlerMit(403, 'PAYPAL_NUR_LESEN', cors);
       const profilDok = gelesen.get(PF.profil(uid));
       if (!profilBereit(profilDok && istObjekt(profilDok.daten) ? profilDok.daten : null)) return fehlerMit(403, 'PROFIL_FEHLT', cors);
       const mindest = deps.agbMindestfassungBericht !== undefined ? deps.agbMindestfassungBericht : AGB_MINDESTFASSUNG_BERICHT;
@@ -229,7 +229,9 @@ async function deckungErmitteln(c, bedarf, zeilenMap, ix) {
       if (w.length === 1) { deckung[z.z] = gleicherBetrag(w[0].daten.betrag, z.brutto_cent) ? { ergebnis: 'gedeckt', quelle: 'korrekturbeleg', beleg_id: idVon(w[0]) } : { ergebnis: 'betrag_weicht_ab', quelle: 'korrekturbeleg', beleg_id: idVon(w[0]) }; continue; }
       if (w.length > 1) { deckung[z.z] = { ergebnis: 'moeglicherweise_gedeckt', quelle: 'korrekturbeleg' }; continue; }
       const eigene = new Set(z.bezug_ref ? nachRef(`${plattform}:${z.bezug_ref}`, (x) => x.typ === 'rechnung_ausgehend').map(idVon) : []);
-      const b = e1b.filter((d) => eigene.has(d.daten.ursprung_id) && d.daten.typ === 'rechnung_eingehend' && tagVon(d.daten) === a.tag && gleicherBetrag(d.daten.betrag, z.brutto_cent));
+      // Gegenlesung BQ Muss 2: stammt die Kennung von der Eingabe des Nutzers (P5b objekt_ref_angeben), zählt jede nicht zurückgezogene Erstattung zum selben Original, gleich an welchem Tag und mit welchem Betrag
+      const vomNutzer = Boolean(c.zeilenEnt && c.zeilenEnt.plan && istObjekt(c.zeilenEnt.plan[z.z]) && c.zeilenEnt.plan[z.z].art === 'objekt_ref_angeben');
+      const b = e1b.filter((d) => eigene.has(d.daten.ursprung_id) && d.daten.typ === 'rechnung_eingehend' && (vomNutzer || (tagVon(d.daten) === a.tag && gleicherBetrag(d.daten.betrag, z.brutto_cent))));
       deckung[z.z] = b.length ? { ergebnis: 'moeglicherweise_gedeckt', quelle: 'korrekturbeleg' } : { ergebnis: 'nicht_gedeckt', quelle: null };
     }
   }

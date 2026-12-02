@@ -182,6 +182,9 @@ export async function aktionZurueckziehen(c, w) {
   const vorhanden = stornoIds.find((sid) => schonDa.get(PF.beleg(uid, sid)));
   if (vorhanden) return fehl(c, 409, 'BELEG_VORHANDEN', { beleg_id: vorhanden });
   const writes = []; const eintraege = []; const gebildet = []; const alleUstPerioden = new Set();
+  // P5b, Gegenlesung BQ Muss 3 / Hinweis 1: Merker der Zuordnungen (schon_erfasst) dieses Imports an diesem Tag freigeben; nur eigene (Import, Tag) werden gelöscht
+  const zuordnungen = []; for (const v of Object.values(istObjekt(alt.entscheidungen) ? alt.entscheidungen : {})) if (istObjekt(v) && v.tag === a.tag && v.art === 'schon_erfasst' && Array.isArray(v.beleg_ids)) for (const id of v.beleg_ids) if (typeof id === 'string') zuordnungen.push(PF.zuordnung(uid, id));
+  if (zuordnungen.length) { const md = await fs.batchGet(zuordnungen); for (const pf of zuordnungen) { const d = md.get(pf); if (d && istObjekt(d.daten) && d.daten.import_id === a.import_id && d.daten.tag === a.tag) writes.push(schreibe.loeschen(pf, { updateTime: d.updateTime })); } }
   for (let i = 0; i < stornos.length; i++) {
     const o = stornos[i]; const sid = stornoIds[i];
     const steuer = stornoSteuer(o.daten.steuer, { originalId: o.id, tag: a.tag, heute: c.heute });

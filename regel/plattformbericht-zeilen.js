@@ -17,6 +17,10 @@ export const ENTSCHEIDUNGEN_MAX = 1000; // je Protokoll (Dokumentgröße); darü
 export const AUSNAHMEN_MAX = 400;
 const WORKER_FELDER = ['klasse', 'beleg_id', 'gebuehr_beleg_id', 'herkunft', 'entscheidung', 'entscheidung_belege'];
 const OHNE_EINNAHME_ARTEN = ['auszahlung', 'auszahlung_zurueck', 'umrechnung'];
+export const OBJEKT_REF_FORM = Object.freeze({
+  stripe: Object.freeze({ erstattung: /^(re|pyr)_[A-Za-z0-9_]{1,60}$/, rueckbuchung: /^(dp|du)_[A-Za-z0-9_]{1,60}$/ }),
+  paypal: Object.freeze({ erstattung: /^[0-9A-Z]{17}$/, rueckbuchung: /^[0-9A-Z]{17}$/ }),
+});
 const BETRAG_TEXT = /^-?[0-9]{1,12}([.][0-9]{1,6})?$/;
 const NULL_TEXT = /^-?0+([.]0+)?$/;
 const fehl = (c, status, code, extra = {}) => ({ antwort: fehlerAntwort(status, code, c.cors, extra) });
@@ -101,22 +105,26 @@ async function entscheidungAufbauen(c, p) {
   const normal = entscheidungNormal(e);
   const wert = { ...normal, am: c.zeit, tag: a.tag };
   const plan = { art: e.art };
-  const regeln = {}; const regelIds = []; let replay = alle; const deckung = [];
+  const regeln = {}; const regelIds = []; let replay = alle; const deckung = []; const merker = [];
   const profilId = p.alt.profil_id;
   switch (e.art) {
     case 'schon_erfasst': {
       const richtungen = new Set(alle.filter((x) => !OHNE_EINNAHME_ARTEN.includes(x.art) && x.brutto_cent !== 0).map((x) => (x.brutto_cent < 0 ? 'rechnung_eingehend' : 'rechnung_ausgehend')));
       for (const id of e.beleg_ids) if (/^beleg_pbs?_/.test(id)) return fehl(c, 409, 'BELEG_UNBEKANNT', { beleg_id: id });
-      const docs = await fs.batchGet(e.beleg_ids.map((id) => PF.beleg(uid, id)));
+      const docs = await fs.batchGet([...e.beleg_ids.map((id) => PF.beleg(uid, id)), ...e.beleg_ids.map((id) => PF.zuordnung(uid, id))]);
+      // Gegenlesung BQ Muss 3: ein Webhook-Beleg (plattform_ref) gehört zu genau der Zahlung seiner Kennung; er darf nur einer Zeile mit dieser Kennung zugeordnet werden
+      const eigeneRefs = new Set(); for (const x of alle) for (const r of [x.bezug_ref, x.objekt_ref, x.ref]) if (typeof r === 'string' && r) eigeneRefs.add(`${c.body.plattform}:${r}`);
       let ist = 0;
       for (const id of e.beleg_ids) {
         const d = docs.get(PF.beleg(uid, id));
         if (!d || !istObjekt(d.daten) || d.daten.deleted === true || d.daten.storniert === true) return fehl(c, 409, 'BELEG_UNBEKANNT', { beleg_id: id });
+        if (docs.get(PF.zuordnung(uid, id))) return fehl(c, 409, 'BELEG_SCHON_ZUGEORDNET', { beleg_id: id }); // schon einer anderen Zeile zugeordnet (Merker), in diesem oder einem anderen Import
+        if (typeof d.daten.plattform_ref === 'string' && d.daten.plattform_ref && !eigeneRefs.has(d.daten.plattform_ref)) return fehl(c, 409, 'BELEG_SCHON_ZUGEORDNET', { beleg_id: id, grund: 'plattform_ref' });
         if (richtungen.size === 1 && (d.daten.typ === 'rechnung_eingehend' || d.daten.typ === 'rechnung_ausgehend') && !richtungen.has(d.daten.typ)) return fehl(c, 409, 'BELEG_RICHTUNG', { beleg_id: id }); // S1: Erstattung oder Gebühr gehört auf einen Ausgaben-Beleg, eine Einnahme auf einen Einnahme-Beleg
         const b = Number(d.daten.betrag);
         ist += Number.isFinite(b) ? Math.abs(Math.round(b * 100)) : 0;
       }
-      for (const [k16, v] of Object.entries(p.ents)) if (k16 !== p.z16 && istObjekt(v) && Array.isArray(v.beleg_ids)) for (const id of e.beleg_ids) if (v.beleg_ids.includes(id)) return fehl(c, 409, 'BELEG_SCHON_ZUGEORDNET', { beleg_id: id });
+      // (bis 02.12.2026 prüfte hier nur das Protokoll desselben Imports; der Merker gilt über Importe und Tage und wird beim Rückzug des Tages gelöscht, Hinweis 1)
       if (alle.every((x) => x.waehrung === 'EUR')) {
         const soll = alle.reduce((s, x) => s + Math.abs(x.brutto_cent), 0);
         if (soll !== ist) {
@@ -125,14 +133,16 @@ async function entscheidungAufbauen(c, p) {
         }
       }
       plan.beleg_ids = [...normal.beleg_ids];
+      merker.push(...normal.beleg_ids.map((id) => ({ pfad: PF.zuordnung(uid, id), daten: { beleg_id: id, import_id: a.import_id, plattform: a.plattform, tag: a.tag, z16: p.z16, am: c.zeit } })));
       break;
     }
     case 'nicht_buchen': {
       const einnahme = alle.some((x) => (x.brutto_cent > 0 || x.netto_cent > 0) && !OHNE_EINNAHME_ARTEN.includes(x.art));
       if (einnahme) { if (e.einnahme_ausnehmen_bestaetigt !== true) return fehl(c, 400, 'FORM', { feld: 'einnahme_ausnehmen_bestaetigt' }); wert.einnahme_ausgenommen = true; }
       const gebuehr = alle.some((x) => x.art === 'gebuehr' || x.gebuehr_cent !== 0 || (x.netto_cent < 0 && !OHNE_EINNAHME_ARTEN.includes(x.art)));
-      if (gebuehr && e.gebuehr_ausnehmen_bestaetigt !== true) return fehl(c, 400, 'FORM', { feld: 'gebuehr_ausnehmen_bestaetigt' }); // S2: fehlende Gebühr = fehlende Betriebsausgabe und Vorsteuer
-      if (gebuehr) wert.gebuehr_ausgenommen = true;
+      const gebuehrOffen = gebuehr && p.zustand !== 'f'; // Hinweis 3 der Gegenlesung BQ: bei Index f ist die Gebühr schon gebucht, es fehlt nichts
+      if (gebuehrOffen && e.gebuehr_ausnehmen_bestaetigt !== true) return fehl(c, 400, 'FORM', { feld: 'gebuehr_ausnehmen_bestaetigt' }); // S2: fehlende Gebühr = fehlende Betriebsausgabe und Vorsteuer
+      if (gebuehrOffen) wert.gebuehr_ausgenommen = true;
       break;
     }
     case 'buchen_als': {
@@ -145,6 +155,9 @@ async function entscheidungAufbauen(c, p) {
     }
     case 'fehlt_buchen': { replay = [alle[0]]; deckung.push(a.z); break; }
     case 'objekt_ref_angeben': {
+      // Gegenlesung BQ Muss 2: Form der Kennung je Plattform (Stripe: Erstattung re_/pyr_, Rückbuchung dp_/du_; PayPal: Transaktionskennung aus 17 Zeichen); andere Profile ohne belegte Form
+      const form = OBJEKT_REF_FORM[c.body.plattform] ? OBJEKT_REF_FORM[c.body.plattform][alle[0].art] : null;
+      if (form && !form.test(e.objekt_ref)) return fehl(c, 409, 'ENTSCHEIDUNG_NICHT_ERLAUBT', { erlaubt: p.erlaubt, pruefen_code: p.code, grund: 'kennung_form' });
       const x = { ...alle[0], objekt_ref: e.objekt_ref };
       if (x.pruefen === 'OBJEKT_REF_FEHLT') delete x.pruefen;
       replay = [x];
@@ -166,7 +179,7 @@ async function entscheidungAufbauen(c, p) {
     }
     default: return fehl(c, 400, 'FORM', { feld: 'art' });
   }
-  return { zeilenEnt: { regeln, regel_ids: regelIds, plan: { [a.z]: plan }, deckung_ueberschreiben: deckung, protokoll: { z16: p.z16, wert, entfernen: p.ueberholt } }, replay };
+  return { zeilenEnt: { regeln, regel_ids: regelIds, plan: { [a.z]: plan }, deckung_ueberschreiben: deckung, protokoll: { z16: p.z16, wert, entfernen: p.ueberholt }, merker }, replay };
 }
 
 // Der Plan der einen Zeile über die Bausteine von `buchen` (Hilfsanfrage c2). Ergebnis { antwort } oder { c2, plan, zp, wirkung }
@@ -243,7 +256,7 @@ export async function aktionZeileEntscheiden(c, w) {
   if (br.antwort) return br;
   const d = br.daten;
   return {
-    writes: br.writes, warteMs: br.warteMs,
+    writes: [...br.writes, ...aufbau.zeilenEnt.merker.map((m) => schreibe.setzen(m.pfad, m.daten, { exists: false }))], warteMs: br.warteMs, // Merker im selben Commit (exists=false: zwei gleichzeitige Zuordnungen desselben Belegs, nur eine gelingt)
     erfolg: () => antwort({
       ok: true, ergebnis: d.belege.length ? 'gebucht' : 'erledigt', ...(e.wirkung.grund ? { grund: e.wirkung.grund } : {}), import_id: a.import_id, tag: a.tag, z: a.z, entscheidung: a.entscheidung.art,
       belege: d.belege, pakete: d.pakete, protokoll: { status: d.protokoll_status },

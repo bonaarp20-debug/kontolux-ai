@@ -18,6 +18,9 @@ export const PF = {
   settings: (uid) => `users/${uid}/profil/settings`,
   status: (uid, plattform) => `users/${uid}/plattformbericht_status/${plattform}`,
   konto: (uid) => `users/${uid}/plattformbericht_status/_konto`,
+  // P5b, Gegenlesung BQ Muss 3: Merker „dieser Beleg deckt eine Berichtszeile“ (je Beleg höchstens eine Zeile, über Importe und Tage). Liegt bei den Einstellungen des Bericht-Imports
+  // (Eigentümer liest, nur der Worker schreibt, geht mit Kontolöschung und Archiv wie plattformbericht_status); keine Buchungsunterlage.
+  zuordnung: (uid, belegId) => `users/${uid}/plattformbericht_status/zuordnung_${belegId}`,
   protokoll: (uid, id) => `users/${uid}/plattformimporte/${id}`,
   paket: (uid, id) => `users/${uid}/plattformpakete/${id}`,
   index: (uid, plattform, konto_ref, tag, n = 1) => `users/${uid}/plattformtage/${plattform}_${konto_ref}_${tag}${n > 1 ? `_${n}` : ''}`,
@@ -175,8 +178,10 @@ export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilen
   const p0 = istObjekt(alt) ? alt : {};
   // B15 S4: ein Tag zählt erst als gebucht, wenn alle Teile (a.teile) fertig sind; ein Teil ist fertig, wenn keine Zeile auf eine Bestätigung wartet. Nach einem Rückzug beginnt die Zählung neu; ein neu gebuchter Tag verlässt tage_zurueckgezogen.
   const teileMap = { ...(istObjekt(p0.teile_gebucht) ? p0.teile_gebucht : {}) };
-  if (tagGebucht && !ausgenommen) teileMap[a.tag] = [...new Set([...(Array.isArray(teileMap[a.tag]) ? teileMap[a.tag] : []), Number.isInteger(a.teil) ? a.teil : 1])].sort((x, y) => x - y);
-  const tageFertig = tagGebucht && (Number.isInteger(a.teile) ? a.teile : 1) <= (teileMap[a.tag] || []).length;
+  // Gegenlesung BQ Soll 1: eine Entscheidung je Zeile (P5b) ist kein Teil des Tages; sie ändert weder teile_gebucht noch tage_gebucht
+  const zaehlt = tagGebucht && !ausgenommen && !entscheidung;
+  if (zaehlt) teileMap[a.tag] = [...new Set([...(Array.isArray(teileMap[a.tag]) ? teileMap[a.tag] : []), Number.isInteger(a.teil) ? a.teil : 1])].sort((x, y) => x - y);
+  const tageFertig = zaehlt && (Number.isInteger(a.teile) ? a.teile : 1) <= (teileMap[a.tag] || []).length;
   const v6 = Object.hasOwn(PROFIL_V6_NACH_ID, a.profil_id) ? PROFIL_V6_NACH_ID[a.profil_id] : null; // ungeprüftes Profil der Version 6
   const summen = {}; const klassen = {};
   for (const z of zeilenNeu) {
