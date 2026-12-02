@@ -36,6 +36,7 @@ test('WH2 Ware oder beides: kein RECHNUNG_ERSTELLEN, Fundstellen, Ausweg mit den
   assert.match(w, /„0% \(steuerbefreit \/ Reverse Charge\)“/);
   assert.match(w, /Zeile 19, Kz 41/); assert.match(w, /Zeile 22, Kz 43/); assert.match(w, /Zusammenfassende Meldung/);
   assert.match(w, /Bleibt die Ware in Deutschland, sag es mir, dann erstelle ich die Rechnung mit 19 % oder 7 %/);
+  assert.match(w, /Geht es doch um eine Dienstleistung, antworte mit 1\./, 'N1: sichtbarer Ausweg');
   assert.doesNotMatch(w, /Steuerberater|korrekt|geprüft|du musst/i);
 });
 
