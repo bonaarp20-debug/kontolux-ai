@@ -46,7 +46,7 @@ const POSITION_SCHLUESSEL = ['satz_bp', 'betrag_cent'];
 const NIE_DETAILS = Object.freeze(['mahnung', 'fa_kategorie_mit_satz']);
 // Hinweise anderer Klärungswege, die nach der Umrechnung nicht mehr stimmen (wie regel/beleg-klaeren.js HINWEIS_PRAEFIXE)
 const HINWEIS_PRAEFIXE = ['Mehrere Steuersätze in dieser Bestellung:', 'Steuersatz offen:', 'Sätze laut', 'Möglicherweise doppelt:', 'Prüfung auf Doppelzählung nicht möglich'];
-export const KU_WARNUNG_FREMD = 'ACHTUNG: Die Plattform hat bei diesem Verkauf Umsatzsteuer berechnet. Hat der Kunde Umsatzsteuer gezahlt, schuldest du diese als Kleinunternehmer eventuell nach § 14c UStG (Stand 02.12.2026). Kontolux rechnet diese Steuer nicht aus und meldet sie nicht (Kz 69). Bitte stelle die Steuer bei der Plattform ab.';
+export const KU_WARNUNG_FREMD = 'ACHTUNG: Die Plattform hat bei diesem Verkauf Umsatzsteuer berechnet. Steht diese Umsatzsteuer gesondert auf einer Rechnung in deinem Namen, schuldest du sie als Kleinunternehmer eventuell nach § 14c UStG (unberechtigter Steuerausweis, Stand 02.12.2026). Kontolux rechnet diese Steuer nicht aus und meldet sie nicht (Kz 69). Bitte stelle die Steuer bei der Plattform ab.';
 const FREMD_SATZ_FALL = Object.freeze({ 1900: 'A_INLAND_19', 700: 'A_INLAND_7' });
 const MONATSNAMEN = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
 const ganz = (x, min, max) => Number.isSafeInteger(x) && x >= min && x <= max;
