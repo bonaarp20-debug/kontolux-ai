@@ -55,7 +55,7 @@ test('(b) Reverse Charge entscheidet die KI nicht: Eingang und EU-Ausgang erst n
   assert.ok(ein.includes('hochgeladenen Beleg'), 'Frage enthält ein Stichwort, das bei der Antwort das Modul tools lädt');
   assert.ok(detectRequiredModules('Auf dem hochgeladenen Beleg steht keine deutsche Umsatzsteuer', null, false).includes('tools'));
   const aus = ALLES.slice(ALLES.indexOf('REVERSE CHARGE BEI EU-AUSLANDSKUNDEN'), ALLES.indexOf('Alles vorhanden → antworte SO'));
-  assert.ok(aus.includes('(j/n)') && aus.includes('Nur nach j'), aus);
+  assert.ok(aus.includes('(j/n)') && aus.includes('Nur nach 1, j'), aus); // Waren-Hinweis: erst Auswahl 1) Dienstleistung, dann j
   assert.ok(!/in aller Regel Reverse Charge/.test(ALLES));
 });
 
