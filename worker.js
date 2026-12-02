@@ -15,6 +15,7 @@ import { regelFestschreibung } from './regel/festschreibung.js';
 import { regelMigration } from './regel/migration.js';
 import { regelKlaerungBeleg } from './regel/klaerung-beleg.js'; // KX-VD
 import { regelBelegKlaeren, regelBelegKlaerungZuruecknehmen, KLAER_QUELLEN } from './regel/beleg-klaeren.js'; // Klärungsweg P2 (Schalter klaerungsdialog)
+import { regelBelegFremdKlaeren, regelBelegFremdKlaerungZuruecknehmen } from './regel/fremd-klaeren.js'; // Klärungsweg P6 (Schalter klaerung_fremd)
 import { sammelbelegDoppelt, klaerungsdialogAn, DOPPELT_HINWEIS, DOPPELT_NETZ_HINWEIS, DOPPELT_FEHLER_HINWEIS } from './regel/klaerung-bericht.js'; // Klärungsweg P5a Teil 2
 import { regelErstattungZuordnen } from './regel/erstattung-zuordnen.js'; // Stufe 2b-I S5 (Worker-Teil)
 import { regelZaehler, ZAEHLER_PFADE } from './regel/zaehler.js'; // KX-RB (BP-19)
@@ -833,6 +834,9 @@ export default {
       // Klärungsweg P2: Klärungsdialog speichern (regel/beleg-klaeren.js, Schalter klaerungsdialog, Standard aus = 503); Token, E-Mail und Ratenlimit wie /migration
       if (url.pathname === '/migration' && body?.aktion === 'beleg_klaeren') return regelBelegKlaeren(body, env, cors, regelAbhaengigkeiten(env));
       if (url.pathname === '/migration' && body?.aktion === 'beleg_klaerung_zuruecknehmen') return regelBelegKlaerungZuruecknehmen(body, env, cors, regelAbhaengigkeiten(env));
+      // Klärungsweg P6: Fremdwährung klären (regel/fremd-klaeren.js, Schalter klaerung_fremd, Standard aus = 503); Rücknahme ohne Schalterprüfung
+      if (url.pathname === '/migration' && body?.aktion === 'beleg_fremd_klaeren') return regelBelegFremdKlaeren(body, env, cors, regelAbhaengigkeiten(env));
+      if (url.pathname === '/migration' && body?.aktion === 'beleg_fremd_klaerung_zuruecknehmen') return regelBelegFremdKlaerungZuruecknehmen(body, env, cors, regelAbhaengigkeiten(env));
       // Stufe 2b-I S5 (Worker-Teil): Nutzer ordnet eine Plattform-Erstattung ohne Bezug einem Verkauf zu (regel/erstattung-zuordnen.js, Schalter erstattung_korrektur)
       if (url.pathname === '/migration' && body?.aktion === 'erstattung_zuordnen') return regelErstattungZuordnen(body, env, cors, regelAbhaengigkeiten(env));
       if (url.pathname === '/migration') return handleMigrationAusfuehren(body, env, cors);
@@ -5968,13 +5972,20 @@ async function handleDatevExport(body, env, cors = {}) {
         const ms = datevMischsatzGruppen(datevDekodiereFelder({ steuer: fields.steuer }).steuer, Math.round(betrag * 100));
         if (ms && ms.offen) { mischsatzUnklarGrund = ms.grund; mwstSatz = 'gemischt'; }
         if (ms && !ms.offen) {
+          const textBasisMs = (() => { const f = firestoreValue(fields.buchungstext) || ''; const b = istEinnahme ? `Rechnung ${absender}`.trim() : `Beleg ${absender}`.trim(); return f ? `${b} ${f}`.trim() : b; })();
           bucheGruppen({
             gruppen: ms.gruppen, korrektur: ms.korrektur, ku: false, istEinnahme, kategorie, belegDatum, belegfeld1: rechnungsnr,
-            textBasis: (() => { const f = firestoreValue(fields.buchungstext) || ''; const b = istEinnahme ? `Rechnung ${absender}`.trim() : `Beleg ${absender}`.trim(); return f ? `${b} ${f}`.trim() : b; })(),
+            textBasis: textBasisMs,
             diverseAdressnummer: istEinnahme ? (kundenNummerById[firestoreValue(fields.kunde_id) || ''] || '') : '', buchungskonto: kasseKonto
           });
           if (!istEinnahme && kategorie === GWG_KATEGORIE) mischsatzGwg.push(rechnungsnr);
           mischsatzGebucht++;
+          // Klärungsweg P6 (Gegenlesung BT, M2): umgerechnete Einnahme in Fremdwährung mit mehreren Sätzen bekommt wie der Einzelsatz die Kursdifferenz-Zeile (DATEV gleich der EÜR)
+          if (istEinnahme && fremdDec && typeof fremdDec === 'object' && fremdDec.status === 'endgueltig' && await kursdiffAn()) {
+            const kd = datevKursdifferenzEinnahme(fremdDec, Math.round(betrag * 100));
+            if (kd && kd.offen) kursdiffOhneEuro.push(rechnungsnr);
+            else if (kd) kursdiffZeile(kd, { konto: kasseKonto, belegDatum, belegfeld1: rechnungsnr, text: textBasisMs });
+          }
           continue;
         }
       }
