@@ -1,4 +1,4 @@
-// Integrationen Stufe 2a: Überwachung (Zustand in der get-Antwort, Zähler für abgelehnte Signaturen) und atomarer Belegzähler.
+// Integrationen Stufe 2a: Überwachung (Zustand in der get-Antwort, Zähler für abgelehnte Signaturen). Den Belegzähler gibt es seit dem 02.12.2026 nicht mehr (Entscheidung des Gründers).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -110,7 +110,7 @@ test('Fehler beim Zählen der Ablehnung ändert die Antwort nicht (weiter 400), 
 });
 
 // ── Einstellungen get: rückwärtskompatibel, zusätzliche Felder ──────────────────────────────────────────────
-test('get: bisherige Felder unverändert, zusätzlich ueberwachung und belegzaehler; ohne Daten nicht eingerichtet', async () => {
+test('get: bisherige Felder unverändert, zusätzlich ueberwachung; kein Feld belegzaehler mehr (Entscheidung des Gründers 02.12.2026: kein Belegzähler); ohne Daten nicht eingerichtet', async () => {
   zuruecksetzen(); config('stripe', { stripe_signing_secret: S(SS) }, '19');
   const d = docs.get(pfad('stripe'));
   d.letzter_empfang = { timestampValue: vorTagen(9) }; d.letzter_empfang_art = S('buchung'); d.letzter_empfang_info = S('ok');
@@ -120,52 +120,35 @@ test('get: bisherige Felder unverändert, zusätzlich ueberwachung und belegzaeh
   assert.equal(r.body.letzterEmpfang.art, 'buchung');
   assert.equal(r.body.ueberwachung.zustand, 'still');
   assert.equal(r.body.ueberwachung.stillTage, 9);
-  assert.equal(r.body.belegzaehler.anzahl, 0);
-  assert.equal(r.body.belegzaehler.monat, tagBerlin().slice(0, 7));
+  assert.equal(Object.hasOwn(r.body, 'belegzaehler'), false, 'kein Belegzähler in der Antwort');
   assert.ok(!JSON.stringify(r.body.ueberwachung).includes('sigfehler_2'), 'keine rohen Feldnamen in der Antwort');
   const leer = await settings({ action: 'get', plattform: 'shopify' });
   assert.equal(leer.status, 200);
   assert.equal(leer.body.ueberwachung.zustand, 'aus');
 });
 
-test('get: ein Fehler beim Lesen des Belegzählers verhindert die Antwort nicht', async () => {
-  zuruecksetzen(); config('stripe', { stripe_signing_secret: S(SS) }, '19');
-  api.fsFehler = (url) => (url.includes('/webhook_processed/zaehler_belege_') ? new Response('{}', { status: 500 }) : null);
-  const r = await settings({ action: 'get', plattform: 'stripe' });
-  assert.equal(r.status, 200);
-  assert.equal(r.body.belegzaehler, null);
-});
-
-// ── Belegzähler ─────────────────────────────────────────────────────────────────────────────────────────────
-test('Belegzähler: 20 gleichzeitige Plattformbelege ergeben genau 20; kein KV-Schlüssel mehr; Anzeige in der get-Antwort', async () => {
+// ── Kein Belegzähler (Entscheidung des Gründers 02.12.2026; es gibt nur Nachrichten- und Upload-Limits) ─────────────────
+test('Kein Belegzähler: 20 gleichzeitige Plattformbelege werden gebucht, es entsteht kein Zählerdokument und kein KV-Schlüssel; das Modul bietet keine Zählfunktion mehr', async () => {
   zuruecksetzen(); config('stripe', { stripe_signing_secret: S(SS) }, '19');
   const rs = await Promise.all(Array.from({ length: 20 }, (_, i) => stripeGut('last' + i)));
   assert.ok(rs.every((r) => r.status === 200), rs.map((r) => r.status).join());
   assert.equal(belege('stripe_webhook').length, 20);
-  const monat = tagBerlin().slice(0, 7);
-  assert.equal(docs.get(`users/${USER}/webhook_processed/zaehler_belege_${monat}`).anzahl.integerValue, '20');
+  assert.ok([...docs.keys()].every((k) => !k.includes('zaehler_belege_')), 'kein Zählerdokument');
   const kvDa = [...(await import('./integr-s1-helfer.mjs')).kvMap.keys()].some((k) => k.startsWith('webhook_belege:'));
-  assert.equal(kvDa, false, 'der KV-Zähler entfällt');
-  const r = await settings({ action: 'get', plattform: 'stripe' });
-  assert.deepEqual(r.body.belegzaehler, { monat, anzahl: 20 });
+  assert.equal(kvDa, false, 'kein KV-Zähler');
+  const modul = await import('../regel/integr-fundament.js');
+  for (const n of ['zaehleBeleg', 'leseBelegZaehler', 'belegZaehlerPfad']) assert.equal(modul[n], undefined, n);
 });
 
-test('Belegzähler sperrt nie: schlägt das Zählen fehl, wird der Beleg trotzdem gebucht und die Antwort bleibt 200', async () => {
-  zuruecksetzen(); config('stripe', { stripe_signing_secret: S(SS) }, '19');
-  api.fsCommitFehler = (wr) => (wr.some((x) => x.update.name.includes('zaehler_belege_')) ? new Response(JSON.stringify({ error: { status: 'UNAVAILABLE' } }), { status: 503 }) : null);
-  const r = await stripeGut('zf1');
-  assert.equal(r.status, 200, r.text);
-  assert.equal(belege('stripe_webhook').length, 1);
-  assert.ok([...docs.keys()].every((k) => !k.includes('zaehler_belege_')));
-});
-
-test('Belegzähler: auch ohne Limit viele Belege im Monat werden weiter gebucht (kein Sperren), Zähler zählt weiter', async () => {
+test('Kein Belegzähler: ein vorhandenes altes Zählerdokument wird weder erhöht noch gelesen', async () => {
   zuruecksetzen(); config('stripe', { stripe_signing_secret: S(SS) }, '19');
   const monat = tagBerlin().slice(0, 7);
   docs.set(`users/${USER}/webhook_processed/zaehler_belege_${monat}`, { anzahl: { integerValue: '99999' }, monat: S(monat) });
   const r = await stripeGut('viel1');
   assert.equal(r.status, 200);
-  assert.equal(docs.get(`users/${USER}/webhook_processed/zaehler_belege_${monat}`).anzahl.integerValue, '100000');
+  assert.equal(docs.get(`users/${USER}/webhook_processed/zaehler_belege_${monat}`).anzahl.integerValue, '99999');
+  const g = await settings({ action: 'get', plattform: 'stripe' });
+  assert.equal(Object.hasOwn(g.body, 'belegzaehler'), false);
 });
 
 // ── Dritte Korrekturrunde: U-M3 (Bezug der Überwachung ist der letzte Konfigurationszeitpunkt) ─────────────
