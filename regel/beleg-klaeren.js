@@ -52,9 +52,9 @@ const GRUENDE = Object.freeze(['satz_fehlt', 'mwst_keine_mehrdeutig', 'steuerfal
 const NIE_DETAILS = Object.freeze(['mahnung', 'fa_kategorie_mit_satz']);
 const FORMAL = /^PF_(SCHEMA|STEUER|CENT|SUMME|BETRAG_ZU_GROSS|DATUM_FORMAT|SATZ|POSITIONEN|BELEG_ART|RICHTUNG|STEUERFALL)/;
 const HINWEIS_PRAEFIXE = ['Mehrere Steuersätze in dieser Bestellung:', 'Steuersatz offen:', 'Sätze laut', 'Shopify hat deinem Kunden Umsatzsteuer', 'Der Kunde ist ein Unternehmen:', 'Möglicherweise doppelt:', 'Prüfung auf Doppelzählung nicht möglich'];
-const KU_WARNUNG = 'ACHTUNG: Hat der Kunde im Shop Umsatzsteuer gezahlt, schuldest du diese als Kleinunternehmer eventuell nach § 14c UStG (Stand 30.11.2026). Kontolux rechnet diese Steuer nicht aus und meldet sie nicht (Kz 69). Bitte die Steuer im Shop ausschalten.';
+const KU_WARNUNG = 'ACHTUNG: Hat der Shop deinem Kunden Umsatzsteuer berechnet und steht sie gesondert auf einer Rechnung in deinem Namen, schuldest du sie als Kleinunternehmer eventuell nach § 14c UStG (unberechtigter Steuerausweis, Stand 02.12.2026). Kontolux rechnet diese Steuer nicht aus und meldet sie nicht (Kz 69). Bitte die Steuer im Shop ausschalten.'; // Nachlesung BW, H2: Anknüpfung an den Steuerausweis wie P6
 // P5a Teil 2 (Punkt 8): Warntext für Berichtszahlungen (nicht „Shop“); im Vertrag Abschnitt 17 wortgleich
-export const KU_WARNUNG_BERICHT = 'ACHTUNG: Hat ein Kunde bei einer dieser Zahlungen Umsatzsteuer gezahlt, schuldest du diese als Kleinunternehmer eventuell nach § 14c UStG (Stand 01.12.2026). Kontolux rechnet diese Steuer nicht aus und meldet sie nicht (Kz 69). Bitte stelle die Steuer bei der Plattform ab.';
+export const KU_WARNUNG_BERICHT = 'ACHTUNG: Steht bei einer dieser Zahlungen Umsatzsteuer gesondert auf einer Rechnung in deinem Namen, schuldest du sie als Kleinunternehmer eventuell nach § 14c UStG (unberechtigter Steuerausweis, Stand 02.12.2026). Kontolux rechnet diese Steuer nicht aus und meldet sie nicht (Kz 69). Bitte stelle die Steuer bei der Plattform ab.';
 const nichtLeer = (s) => typeof s === 'string' && s.trim().length > 0;
 const ganz = (x, min, max) => Number.isSafeInteger(x) && x >= min && x <= max;
 const dokPfad = (uid, id) => `users/${uid}/dokumente/${id}`;

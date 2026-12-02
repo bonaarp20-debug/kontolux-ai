@@ -232,12 +232,19 @@ export async function kursNachtragFuerKonto({ uid, deps, nurId = null, mitEndgue
         ergebnis.klaerliste++;
         return klaer.length >= 400 ? 'ende' : 'weiter';
       };
+      // Nachlesung BW, H4: ein Eintrag „neu klären“, dessen Grund nicht mehr besteht (Kursmonat passt wieder, Tabellenkurs gleich dem eigenen Kurs), wird entfernt
+      const veraltetLoeschen = (grund) => { const bestand = klaerBestand.get(id); if (bestand && bestand.grund === grund) { klaer.push(schreibe.loeschen(KLAERLISTE(uid, id))); klaerBestand.delete(id); } };
       if (v.aktion === 'markieren') return markieren(v.grund, v.km.monat);
       if (v.aktion === 'kurs_vergleichen') {
+        veraltetLoeschen('kurs_monat_geaendert');
         const e = await kursEintrag(fs, kursCache, v.km.monat, dok.fremd.waehrung);
         if (e && typeof e.kurs === 'string' && Number(e.kurs) !== Number(dok.fremd.kurs)) return markieren('nutzerkurs_abweichend', v.km.monat);
+        // Nachlesung BW, N2 (a): ohne Tabellenkurs wartet der Vergleich; der Merker bleibt und der Monat gilt noch nicht als geprüft (sonst verglich kein Lauf mehr)
+        if (!e || typeof e.kurs !== 'string') { ergebnis.warten++; ergebnis.vergleichWartet = true; return 'weiter'; }
+        veraltetLoeschen('nutzerkurs_abweichend');
         return 'weiter';
       }
+      if (v.aktion === 'nichts' && v.grund === 'aktuell') { veraltetLoeschen('kurs_monat_geaendert'); veraltetLoeschen('nutzerkurs_abweichend'); return 'weiter'; }
       if (v.aktion !== 'kurs_holen') { offen(); return 'weiter'; }
       const eintrag = await kursEintrag(fs, kursCache, v.km.monat, dok.fremd.waehrung);
       await skrHolen();
@@ -373,7 +380,8 @@ export async function fremdwaehrungOptionen({ token, fetchFn, uid }) {
 }
 
 // KV-Merker "dieses Konto hat Belege in Fremdwährung" (kein Personenbezug außer der UID im Schlüssel, wie die SumUp-Liste)
-export async function kursOffenMerken(kv, uid, jetzt) {
+// optionen.neuPruefen (Nachlesung BW, N2 b): die endgültigen Belege im nächsten Lauf neu prüfen (geprueft_monat zurücksetzen), z. B. nach einer Klärung mit eigenem Kurs.
+export async function kursOffenMerken(kv, uid, jetzt, optionen = {}) {
   try {
     if (!kv || !UID_MUSTER.test(String(uid || ''))) return;
     const k = `${KURSOFFEN_PRAEFIX}${uid}`;
@@ -382,7 +390,7 @@ export async function kursOffenMerken(kv, uid, jetzt) {
     // AR N5: bei bestehendem Merker zählt n mit; der Tageslauf löscht den Merker nicht, wenn n während seines Laufs gestiegen ist (ein Beleg kam dazu)
     let m = {};
     try { m = alt ? (JSON.parse(alt) || {}) : {}; } catch { m = {}; }
-    await kv.put(k, JSON.stringify({ seit: m.seit || zeit, geprueft_monat: m.geprueft_monat ?? null, ...(m.cursor ? { cursor: m.cursor } : {}), ...(m.zyklus_offen === true ? { zyklus_offen: true } : {}), n: (Number.isSafeInteger(m.n) ? m.n : 0) + 1 }));
+    await kv.put(k, JSON.stringify({ seit: m.seit || zeit, geprueft_monat: optionen && optionen.neuPruefen === true ? null : (m.geprueft_monat ?? null), ...(m.cursor ? { cursor: m.cursor } : {}), ...(m.zyklus_offen === true ? { zyklus_offen: true } : {}), n: (Number.isSafeInteger(m.n) ? m.n : 0) + 1 }));
   } catch { /* der Tageslauf holt sonst nichts nach: Hinweis im Protokoll */ console.warn('kursoffen_merker_fehler'); }
 }
 
@@ -481,7 +489,7 @@ export async function kursNachtragLauf(deps) {
       marker.zyklus_offen = marker.zyklus_offen === true || offenJetzt;
       // AT-N1: geprueft_monat erst setzen, wenn die Prüfung der endgültigen Belege bis zum Ende lief; sonst nur ihren Cursor merken
       if (mitEndgueltig) {
-        if (r.endGeprueft) { marker.geprueft_monat = monat; delete marker.end_cursor; } else if (r.endWeiter) marker.end_cursor = r.endWeiter;
+        if (r.endGeprueft && r.vergleichWartet !== true) { marker.geprueft_monat = monat; delete marker.end_cursor; } else if (r.endGeprueft) delete marker.end_cursor; else if (r.endWeiter) marker.end_cursor = r.endWeiter; // N2 (a): wartender Vergleich
       }
       if (r.weiter) { // Konto noch nicht bis zum Ende der Liste gelesen: Cursor merken, Merker bleibt
         marker.cursor = r.weiter;

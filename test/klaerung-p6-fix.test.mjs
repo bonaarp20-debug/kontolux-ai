@@ -52,7 +52,8 @@ test('M3: falscher Shop-Satz (7 statt 19 %) lässt sich vor dem Tageslauf richti
 test('M3: Kleinunternehmer mit Shop-Satz 19 %: der Tageslauf rechnet nie um (Satz passt nicht zum Status), also klärt dieser Weg mit dem Tabellenkurs als Kleinunternehmer-Einnahme', async () => {
   const KUP = { ...PROFIL, status_verlauf: [{ gueltig_ab: '2026-01-01', status: 'ku', grund: 'beginn' }] };
   const { fs, rufe } = umgebung({ b1: BELEG() }, { profil: KUP });
-  const r = await rufe('b1', { rechnungsdatum: '2026-10-15' });
+  assert.equal((await rufe('b1', { rechnungsdatum: '2026-10-15' })).json.grund, 'ku_warnung_bestaetigung_fehlt', 'Nachlesung BW, N4: Plattform hat 19 % berechnet, also Pflichtbestätigung § 14c');
+  const r = await rufe('b1', { rechnungsdatum: '2026-10-15' }, { ku_warnung_bestaetigt: true });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   const d = fs.lies(P('b1'));
   assert.deepEqual([d.steuer.steuerfall, d.fremd.kurs_beleg.quelle, d.betrag], ['A_KU', 'tabelle', 53.12]);

@@ -134,12 +134,18 @@ async function entscheidungAufbauen(c, p) {
       const originalRefs = new Set(basisZeilen.filter((x) => KORREKTUR_ARTEN.includes(x.art) && typeof x.bezug_ref === 'string' && x.bezug_ref).map((x) => refNorm(`${c.body.plattform}:${x.bezug_ref}`)));
       const fremd = [];
       let ist = 0;
+      // Fixrunde BV, Muss B′: Version-6-Profile (Shopify u. a.): die Kennung der Berichtszeile passt oft nicht zur plattform_ref des Webhook-Belegs, und plattform_ref_alt fehlt ohne Schalter klaerungsdialog
+      // und an Altbelegen. Dann gilt genau EIN Beleg dieser Plattform ohne zweite Kennung als Beleg der Zeile, wenn Richtung und Betrag (Euro, auf den Cent, ohne Überstimmung) passen; der Merker sichert die Einmaligkeit.
+      const sollEurCent = basisZeilen.length && basisZeilen.every((x) => x.waehrung === 'EUR') ? basisZeilen.reduce((s, x) => s + Math.abs(x.brutto_cent), 0) : null;
+      const v6OhneAlt = (dd) => Boolean(c.profilV6) && e.beleg_ids.length === 1 && sollEurCent !== null && dd.plattform_ref.startsWith(`${c.body.plattform}:`)
+        && (dd.plattform_ref_alt === undefined || dd.plattform_ref_alt === null || dd.plattform_ref_alt === '')
+        && richtungen.size === 1 && richtungen.has(dd.typ) && Number.isFinite(Number(dd.betrag)) && Math.abs(Math.round(Number(dd.betrag) * 100)) === sollEurCent;
       for (const id of e.beleg_ids) {
         const d = docs.get(PF.beleg(uid, id));
         if (!d || !istObjekt(d.daten) || d.daten.deleted === true || d.daten.storniert === true) return fehl(c, 409, 'BELEG_UNBEKANNT', { beleg_id: id });
         const m = docs.get(PF.zuordnung(uid, id));
         if (m) { const md = istObjekt(m.daten) ? m.daten : {}; return fehl(c, 409, 'BELEG_SCHON_ZUGEORDNET', { beleg_id: id, ...(typeof md.tag === 'string' ? { halter_tag: md.tag } : {}), ...(typeof md.plattform === 'string' ? { halter_plattform: md.plattform } : {}) }); } // schon einer anderen Zeile zugeordnet (Merker), in diesem oder einem anderen Import; Hinweis 4: Tag und Anbieter der anderen Zeile
-        if (typeof d.daten.plattform_ref === 'string' && d.daten.plattform_ref && !passt(d.daten.plattform_ref) && !passt(d.daten.plattform_ref_alt)) {
+        if (typeof d.daten.plattform_ref === 'string' && d.daten.plattform_ref && !passt(d.daten.plattform_ref) && !passt(d.daten.plattform_ref_alt) && !v6OhneAlt(d.daten)) {
           if (!(originalRefs.size && d.daten.typ === 'rechnung_eingehend' && d.daten.erstattung === true && typeof d.daten.ursprung_id === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(d.daten.ursprung_id))) return fehl(c, 409, 'BELEG_SCHON_ZUGEORDNET', { beleg_id: id, grund: 'plattform_ref' });
           fremd.push({ id, ursprung: d.daten.ursprung_id });
         }

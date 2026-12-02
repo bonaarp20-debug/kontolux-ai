@@ -25,7 +25,7 @@ import { saetzeAm } from './mischsatz-b.js';
 import { plattformDatenDesBelegs } from './plattform-signatur.js';
 import { BMF_WAEHRUNGEN, AUSGESETZT, kursLesen } from './ust-kurse.js';
 import { kundenbetragCent, kategorieFuerSatz } from './fremd-feld.js';
-import { buchungstextNachUmrechnung, nachtragVorpruefung, nachtragBerechnen, KLAERLISTE } from './kurs-nachtrag.js';
+import { buchungstextNachUmrechnung, nachtragVorpruefung, nachtragBerechnen, KLAERLISTE, kursOffenMerken } from './kurs-nachtrag.js';
 
 export const FREMD_KLAEREN_AKTION = 'beleg_fremd_klaeren';
 export const FREMD_ZURUECK_AKTION = 'beleg_fremd_klaerung_zuruecknehmen';
@@ -47,6 +47,8 @@ const NIE_DETAILS = Object.freeze(['mahnung', 'fa_kategorie_mit_satz']);
 // Hinweise anderer Klärungswege, die nach der Umrechnung nicht mehr stimmen (wie regel/beleg-klaeren.js HINWEIS_PRAEFIXE)
 const HINWEIS_PRAEFIXE = ['Mehrere Steuersätze in dieser Bestellung:', 'Steuersatz offen:', 'Sätze laut', 'Möglicherweise doppelt:', 'Prüfung auf Doppelzählung nicht möglich'];
 export const KU_WARNUNG_FREMD = 'ACHTUNG: Die Plattform hat bei diesem Verkauf Umsatzsteuer berechnet. Steht diese Umsatzsteuer gesondert auf einer Rechnung in deinem Namen, schuldest du sie als Kleinunternehmer eventuell nach § 14c UStG (unberechtigter Steuerausweis, Stand 02.12.2026). Kontolux rechnet diese Steuer nicht aus und meldet sie nicht (Kz 69). Bitte stelle die Steuer bei der Plattform ab.';
+// Nachlesung BW, N4: nachgebildeter Beleg (F7, Betrag nur aus dem Text): ob die Plattform Steuer berechnet hat, ist nicht bekannt
+export const KU_WARNUNG_FREMD_UNBEKANNT = 'ACHTUNG: Ob die Plattform bei diesem Verkauf Umsatzsteuer berechnet hat, ist Kontolux nicht bekannt. Steht Umsatzsteuer gesondert auf einer Rechnung in deinem Namen, schuldest du sie als Kleinunternehmer eventuell nach § 14c UStG (unberechtigter Steuerausweis, Stand 02.12.2026). Kontolux rechnet diese Steuer nicht aus und meldet sie nicht (Kz 69). Schau bei der Plattform nach und stelle die Steuer dort ab, falls sie berechnet wird.';
 const FREMD_SATZ_FALL = Object.freeze({ 1900: 'A_INLAND_19', 700: 'A_INLAND_7' });
 const MONATSNAMEN = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
 const ganz = (x, min, max) => Number.isSafeInteger(x) && x >= min && x <= max;
@@ -368,14 +370,17 @@ export function fremdKlaerungBauen(uid, id, dok, angaben, kontext) {
   }
   const pb = plattformBrutto(f.plattform);
   const ergebnisPos = fremdPos.map((p, i) => ({ satz_bp: p.satz_bp, fremd_cent: p.betrag_cent, brutto_cent: u.positionen_euro[i].netto_cent + u.positionen_euro[i].ust_cent, netto_cent: u.positionen_euro[i].netto_cent, ust_cent: u.positionen_euro[i].ust_cent }));
-  const kuWarnung = ku && f.status === 'mischsatz';
+  // Nachlesung BW, N4: die Pflichtbestätigung § 14c gilt, sobald die Plattform Umsatzsteuer berechnet haben kann: Mischsatz, Einzelsatz mit Satz über 0 und nachgebildeter Beleg (Steuer unbekannt, eigener Wortlaut).
+  // Bei Satz 0 hat die Plattform keine Steuer berechnet: keine Warnung (der Text wäre falsch). Wie P2 (beleg-klaeren.js E7/K2), die bei jeder KU-Klärung fragt.
+  const kuWarnung = ku && (f.status === 'mischsatz' || nachgebildet || (Number.isSafeInteger(f.satz_bp) && f.satz_bp > 0));
+  const kuWarnText = nachgebildet ? KU_WARNUNG_FREMD_UNBEKANNT : KU_WARNUNG_FREMD;
   if (vorschau) {
     return { code: 'vorschau', vorschau: {
       steuerfall: neu.steuer.steuerfall, waehrung: f.waehrung, fremd_betrag_cent: f.betrag_cent, kurs, kurs_monat: km.monat, kurs_bezug: km.bezug, kurs_quelle: kursQuelle,
       positionen: ergebnisPos, summe: neu.steuer.summe, rechnungsdatum: re, leistungsdatum: le, plattform_euro_cent: pb, kursdifferenz_cent: pb === null ? null : pb - u.euro_cent,
       vorbelegung: vb, nur_nutzerwerte: !!pdGrund, ...(vergleich ? { kurs_vergleich: vergleich.werte } : {}), ...(nachgebildet ? { nachgebildet: true } : {}),
       kurs_eigener_bestaetigung_noetig: kursQuelle === 'nutzer', kurs_abweichung_bestaetigung_noetig: !!vergleich && vergleich.noetig, abweichung_bestaetigung_noetig: abweichung,
-      datum_abweichung_bestaetigung_noetig: datumAbweichung, ...(datumAbweichung ? { referenz_datum: referenz } : {}), ...(ku ? { ku_einnahme: true } : {}), ...(kuWarnung ? { ku_warnung_noetig: true, warnung_14c: KU_WARNUNG_FREMD } : {}),
+      datum_abweichung_bestaetigung_noetig: datumAbweichung, ...(datumAbweichung ? { referenz_datum: referenz } : {}), ...(ku ? { ku_einnahme: true } : {}), ...(kuWarnung ? { ku_warnung_noetig: true, warnung_14c: kuWarnText } : {}),
     } };
   }
   if (best.kurs !== true) return nein('kurs_bestaetigung_fehlt', { kurs_monat: km.monat });
@@ -394,7 +399,7 @@ export function fremdKlaerungBauen(uid, id, dok, angaben, kontext) {
   };
   const alt = Steuerkern.kassenbelegAltfelder(steuerOhne);
   const teileText = (fremdPos.length > 1 || !ku) ? fremdPos.map((p) => `${satzText(p.satz_bp)} % (${fremdText(p.betrag_cent, f.waehrung)})`) : [];
-  const vermerk = ku ? `Von dir bestätigt am ${datumText(heute)}: als Kleinunternehmer-Einnahme gebucht${kuWarnung ? `. ${KU_WARNUNG_FREMD}` : ''}`
+  const vermerk = ku ? `Von dir bestätigt am ${datumText(heute)}: als Kleinunternehmer-Einnahme gebucht${kuWarnung ? `. ${kuWarnText}` : ''}`
     : `Von dir bestätigt am ${datumText(heute)}: ${teileText.length > 1 ? `${teileText.slice(0, -1).join(', ')} und ${teileText[teileText.length - 1]}` : teileText[0]}`;
   const umgerechnet = buchungstextNachUmrechnung(d.buchungstext, { waehrung: f.waehrung, betragCent: f.betrag_cent, kurs, monat: km.monat }).split(' · ');
   if (kursQuelle === 'nutzer') umgerechnet[umgerechnet.length - 1] += ', von dir eingetragen';
@@ -600,6 +605,9 @@ export async function regelBelegFremdKlaeren(body, env, cors = {}, deps = {}) {
       details: { weg: FREMD_KLAEREN_AKTION, beleg_id: id, steuerfall: e.steuerfall, saetze: e.saetze, kurs_quelle: e.kursQuelle, ...(e.nachgebildet ? { nachgebildet: true } : {}) },
     });
     await fs.commit([e.write, schreibe.loeschen(KLAERLISTE(uid, id)), ...audit.writes]); // Gegenlesung BT: ein Eintrag der Klärliste zu diesem Beleg ist danach erledigt
+    // Nachlesung BW, N2 (b): ein selbst eingetragener Kurs wird im Tageslauf gegen den später veröffentlichten Monatskurs verglichen (S2). Dafür braucht das Konto den Merker, und die endgültigen Belege
+    // müssen in diesem Monat (wieder) geprüft werden. Wirft nie (ein KV-Fehler steht nur im Protokoll).
+    if (e.kursQuelle === 'nutzer') await kursOffenMerken(deps.kv || env.PROFIL_KV, uid, zeit, { neuPruefen: true });
     return antwort({ ok: true, code: 'geklaert', beleg_id: id, steuerfall: e.steuerfall }, 200, cors);
   } catch (err) { return fehlerBehandlung(err, FREMD_KLAEREN_AKTION, cors); }
 }

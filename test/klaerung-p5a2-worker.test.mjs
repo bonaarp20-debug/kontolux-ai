@@ -279,7 +279,7 @@ test('Gebührenbeleg: Echtheit und Summe: geänderter Betrag oder fehlende Paket
 // ── (8) Warntext § 14c für Berichtszahlungen ─────────────────────────────────────────────────────────────────────────────────────────
 
 test('§ 14c-Warntext für Berichtszahlungen spricht von Zahlung und Plattform, nicht vom Shop; derselbe Wortlaut in Antwort, Vorschau und Vermerk; Webhook-Belege behalten den alten Text', async () => {
-  assert.ok(!/Shop/.test(KU_WARNUNG_BERICHT)); assert.match(KU_WARNUNG_BERICHT, /Plattform/); assert.match(KU_WARNUNG_BERICHT, /§ 14c UStG/); assert.match(KU_WARNUNG_BERICHT, /Stand 01\.12\.2026/);
+  assert.ok(!/Shop/.test(KU_WARNUNG_BERICHT)); assert.match(KU_WARNUNG_BERICHT, /Plattform/); assert.match(KU_WARNUNG_BERICHT, /§ 14c UStG/); assert.match(KU_WARNUNG_BERICHT, /Stand 02\.12\.2026/); assert.match(KU_WARNUNG_BERICHT, /Rechnung in deinem Namen/); // Nachlesung BW, H2: Anknüpfung an den Steuerausweis
   for (const w of ['Steuerberater', 'korrekt', 'geprüft']) assert.ok(!KU_WARNUNG_BERICHT.includes(w));
   const { fs, id } = await gebucht({ profil: PROFIL_KU });
   const v = await klaere(fs, id, { rechnungsdatum: TAG, ku_einnahme: true }, { modus: 'vorschau', bestaetigt: undefined });
