@@ -67,3 +67,27 @@ Das Beleg-Formular v2 kennt **keine Fremdwährung** (kein Kursfeld, kein `fremd`
 2. Kleinunternehmer mit Mischsatz-Beleg in Fremdwährung: gebaut als A_KU mit Pflichtbestätigung der § 14c-Warnung (das Konzept nannte KU nur beim Einzelsatz). So lassen?
 3. Anleitung F3 „Klär mit deinem Finanzamt, welcher Kurs gelten soll“ und F4 „Klär, wie der Verkauf an Global-e zu erfassen ist“: Wortlaut so in Ordnung?
 4. Vor dem Einschalten: Opus-Gegenlesung (Kundenwirkung) und Browser-Gate; Schalter `klaerung_fremd` erst mit Kontenliste (Testkonto).
+
+## 8. Fixrunde nach der Gegenlesung BT (02.12.2026)
+
+Grundlage: `Kontolux/docs/integrationen-analyse/BT-gegenlesung-p6.md`. Je Muss zuerst roter Test (eigene Commits: Worker 05277b0, App dae921b), dann Fix.
+
+| Fund | Fix | Belege |
+|---|---|---|
+| M1 Rechenhilfe mit altem Kurs | Wechsel von Währung oder Monat leert Kurs, Status und Ergebnis; Tabellenkurs gilt nur für die Währung und den Monat, für die er geholt wurde (sonst „von dir eingetragen“); Ergebnis nennt Monat und Quelle; keine stille USD-Vorbelegung, Währung ohne Monatskurs zeigt die Anleitung F3 | App-Test M1 (USD→JPY ergibt 61,18 € statt 8.926,98 €), Mutanten M1a-c |
+| M2 DATEV ohne Kursdifferenz bei Mischsatz | Kursdifferenz-Zeile auch im Mischsatz-Zweig (`worker.js`) | `test/klaerung-p6-datev.test.mjs` beide Lesemodi (Regel Mischsatz 31,87/21,25 plus 2,12 auf 2150; Einzelsatz; Kleinunternehmer; nach Rücknahme nicht im Stapel), in `package.json` für `zeitraum` eingetragen, Mutante |
+| M3 Sackgasse `kurs_automatisch` | nur ohne eigene Beträge und nur wenn der Kursnachtrag diesen Beleg wirklich umrechnet (`nachtragWuerdeSchreiben`, rein); sonst Klärung mit dem Tabellenkurs (Z3 bleibt) | Tests: Shop-Satz „keine“, falscher Shop-Satz 7 %, Kleinunternehmer mit Shop-Satz 19 %; 3 Mutanten |
+| M4 Bearbeiten nimmt still aus der Voranmeldung | Fenster „Beleg bearbeiten“ sperrt bei `fremd.status endgueltig` Satz, Netto und Kategorie (nur mit Schalter); P6-Beleg: Knopf „Umrechnung zurücknehmen“, Nachtrag-Beleg: Weg über Beleg-Formular; Text `beleg_veraendert` mit Weg | App-Test M4, Mutanten M4a/b |
+| S1 Rücknahme vertraut gefälschter Marke | `vorher_steuer` mit `wirkungslos`/`gesperrt` oder ohne Steuerfall: `marke_ungueltig`, auch in P2 (`beleg-klaeren.js`) | Test beide Aktionen, 2 Mutanten |
+| S2 eigener Kurs nie gegen die Tabelle | Tageslauf vergleicht P6-Belege mit `kurs_beleg.quelle nutzer`, sobald der Monat in der Tabelle steht; Abweichung = Klärliste `nutzerkurs_abweichend`, kein Überschreiben | Test, Mutante |
+| S3 channel_liable | eigene Anleitung „Plattform schuldet die Umsatzsteuer“, Erkennung vor der Eingabe | Test, Mutante |
+| S4 Ablehnungen ohne Weg | `GESPERRT` zeigt den Text zum Grund (Festschreibung aufheben); `erstattung_verknuepft`, `marke_ungueltig`, `beleg_veraendert` mit nächstem Schritt | Test, Mutante |
+| S5 unlesbarer Betrag | eigene Anleitung `betrag_unlesbar` (Rechenhilfe, Beleg-Formular, Plattformbeleg löschen) | Test, Mutante |
+| S6 Kursmonat ändert sich | Tageslauf rechnet P6-Belege nie still neu: Klärliste `kurs_monat_geaendert`; Klären und Rücknahme löschen den Klärlisten-Eintrag; App: Belegzeile „Umrechnung prüfen“, Dialog nennt Grund und Weg | Tests Worker und App, Mutanten |
+| Hinweise | H1a Werktag-Aussage entfernt; H1c § 14c-Warnung an den Steuerausweis auf der Rechnung geknüpft (App und Worker gleich); H2 Anzahlung im Datumshinweis; H3 Kehrwert in der Rückfrage; H4 `update_time` der Vorschau geht beim Buchen mit; H6 „warte, bis er veröffentlicht ist“; H9 Kommentar im Lader | Tests |
+
+Offen aus den Hinweisen: H1b (Quelle für „Tageskurs nur mit Gestattung“ bei Währungen ohne BMF-Kurs liegt nur in J3), H4 Teil 2 (5-%-Bestätigung als Kurstext statt Wahrheitswert, Vertragsänderung), H5 (Rücknahme verwirft spätere Notizen; `fremd.positionen` nicht hashgeschützt), H7 (Monat aus der Berichtszeile ist der Zahltag; Soll-Nutzer stellen um, der Text sagt es), H8, H10 (Erstattung zu umgerechnetem Mischsatz-Original: Kern -30).
+
+**Tests der Fixrunde (nur betroffene, kein voller Lauf, wie vereinbart):** Worker `klaerung-p6-fremd` 24, `klaerung-p6-fix` 6, `klaerung-p6-datev` 3 (beide Lesemodi), Mutationen 30 (Gegenprobe plus 29, alle rot; Zeitgrenze je Lauf); dazu `klaerung-p2-aktion`, `klaerung-p5a*-worker`, `integr-2b2-fremd/-kurse/-datev/-rueckfall`, `klaerung-p2-datev` grün. App `test-klaerung-p6-app` 24, Mutationen alle rot (32 Mutanten); `klaerungsdialog-ui/-einstiege/-logik`, `klaerung-p5a-app`, `klaerung-p5b-app`, `p5b-einbau`, `regel-sammelklaerung`, `eb-loader` grün.
+
+**Merge und volle Läufe:** App-Stand `phase1-merge` 74a0ca1 gemergt (381d8e0, ohne Konflikt), Worker e782cdf war schon enthalten. Die 5 veralteten Anker in `test-klaerungsdialog-mutanten` (M25, M27, M35, M38, M45) sind nachgezogen (c6dd087, gleiche Prüfaussage, alle rot). Der zweite volle App-Lauf wurde wegen der Fixrunde abgebrochen (380 von 409 Skripten gelaufen: rot nur Emulator-, Netz- und Umgebungsskripte wie auf der Basis, `test-bughunt-landing` braucht `KontoluxLanding` neben dem Worktree). Der gemeinsame volle Lauf folgt nach dem Merge in `phase1-merge`.
