@@ -469,7 +469,8 @@ export async function planBilden(e, sammler = null) {
     const bestritten = art === 'rueckbuchung' ? (rueckAntwort.has(z.z) ? rueckAntwort.get(z.z) : null) : undefined;
     if (art === 'rueckbuchung' && bestritten === null) { c.main = 'korrektur_offen'; feeBuchen(); return c; }
     const kg = korrekturErg[z.z];
-    if (istObj(kg) && typeof kg.grund === 'string' && kg.grund) return pr(`KORREKTUR_${kg.grund.toUpperCase()}`);
+    // B15 Rest (02.12.2026): Korrektur nicht möglich (Original fehlt u. a.): der Korrekturteil steht unter Prüfen, der Gebührenteil wird gebucht wie in der Vorschau angekündigt (sonst SUMME_ABWEICHUNG für den ganzen Tag); Index f wie bei FREMDWAEHRUNG
+    if (istObj(kg) && typeof kg.grund === 'string' && kg.grund) { c.pruefen = `KORREKTUR_${kg.grund.toUpperCase()}`; feeBuchen(); c.pruefenS = c.fee || c.prior === 'f' ? 'f' : 'p'; return c; }
     c.main = 'korrektur'; c.bestritten = bestritten; feeBuchen();
     return c;
   };
