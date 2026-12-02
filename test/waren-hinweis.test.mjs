@@ -93,3 +93,22 @@ test('WH9 H1/H2 (ohne Prompt-Verlängerung): Waren-Ausweg nennt „ausgehend“,
   assert.match(RC, /im Belegarchiv \(ausgehend\) wählst du/);
   assert.match(VORLAGE, /art=\[nur nach Auswahl 1: dienstleistung\]/);
 });
+
+// H6a (Gegenlesung CA): die drei Kontextzeilen für Auslandskunden (App, ohne IDs) sind eigene Abschnitte im Modulfilter
+test('WH10 H6a: Auslands-Kontextzeilen werden wie ihre Inlandszeilen nach Modul gefiltert und nie mit einer anderen Zeile mitentfernt', async () => {
+  const { filterProfilForModules } = await import('../worker.js');
+  const ZI = 'Offene (nicht abgerechnete) Zeiteinträge pro Kunde: Inland GmbH: 2h offen, 160€ (IDs: z3)';
+  const ZA = 'Offene Zeiteinträge an Kunden mit USt-IdNr. aus dem Ausland (nicht per Chat abrechenbar, nur als neue Rechnung mit Leistung und Betrag): Muster AG: 2h offen, 200€';
+  const RA = 'Offene Reisekosten an Kunden mit USt-IdNr. aus dem Ausland (nicht per Chat abrechenbar, nur als neue Rechnung mit Leistung und Betrag): Muster AG: 30€ noch nicht weiterberechnet';
+  const AA = 'Akzeptierte Angebote an Kunden mit USt-IdNr. aus dem Ausland (nicht per Chat abrechenbar, nur als neue Rechnung mit Leistung und Betrag): Muster AG über 1000€ (Nr. AN-1)';
+  const AI = 'Akzeptierte, noch nicht zu Rechnung konvertierte Angebote: Inland GmbH über 700€ (ID: a3, Nr. AN-3)';
+  const p = [AI, AA, ZI, ZA, RA, 'Jahresprognose x'].join('. ');
+  const nurRechnung = filterProfilForModules(p, ['rechnungen']);
+  assert.ok(nurRechnung.includes(AA) && nurRechnung.includes(AI), nurRechnung);
+  assert.ok(!nurRechnung.includes('Muster AG: 2h') && !nurRechnung.includes('noch nicht weiterberechnet'), nurRechnung);
+  const nurTools = filterProfilForModules(p, ['tools']);
+  assert.ok(nurTools.includes(ZA) && nurTools.includes(RA) && nurTools.includes(ZI), nurTools);
+  assert.ok(!nurTools.includes('AN-1') && !nurTools.includes('AN-3'), nurTools);
+  const nurZi = filterProfilForModules([ZI, AA].join('. '), ['tools']);
+  assert.ok(nurZi.includes(ZI) && !nurZi.includes('AN-1'), 'Angebotszeile hing nicht mehr an der Zeitenzeile: ' + nurZi);
+});
