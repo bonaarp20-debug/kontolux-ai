@@ -45,7 +45,7 @@ const MUTANTEN = [
   ['M07 Gelöschte oder stornierte Belege zählen als erfasst', Z, [['d.daten.deleted === true || d.daten.storniert === true) return fehl(c, 409, \'BELEG_UNBEKANNT\'', 'false) return fehl(c, 409, \'BELEG_UNBEKANNT\'']]],
   ['M08 Gegenbelege des Berichts zählen als erfasst', Z, [["if (/^beleg_pbs?_/.test(id)) return fehl(c, 409, 'BELEG_UNBEKANNT', { beleg_id: id });", '']]],
   ['M09 Zusatzspalten müssen nicht genau stimmen', Z, [["if (!gleich(erwartet, [...e.spalten].sort())) return", 'if (false) return']]],
-  ['M10 Falsche Variante wird akzeptiert (erste Zeile statt der gewählten)', Z, [['const gewaehlt = p.rows.find((r) => r.variante_sha === e.variante_sha);', 'const gewaehlt = p.rows[0];']]],
+  ['M10 Falsche Variante wird akzeptiert (erste Zeile statt der gewählten)', Z, [["case 'variante_waehlen': {\n      const gewaehlt = p.rows.find((r) => r.variante_sha === e.variante_sha);", "case 'variante_waehlen': {\n      const gewaehlt = p.rows[0];"]]], // Anker seit Nachlesung BS (Muss A: zweite Fundstelle in schon_erfasst) eindeutig gemacht
   ['M11 Fehlende Bestätigung (Einnahme, Steuerart) wird übergangen', Z, [["if (e.wirkung.ergebnis === 'wartet') return fehl(c, 409, 'BESTAETIGUNG_FEHLT'", "if (false) return fehl(c, 409, 'BESTAETIGUNG_FEHLT'"]]],
   ['M12 Zeile, die nach der Entscheidung unter Prüfen bleibt, wird trotzdem gebucht', Z, [["if (e.wirkung.ergebnis === 'bleibt_offen') return fehl(c, 409, 'ZEILE_BLEIBT_OFFEN'", "if (false) return fehl(c, 409, 'ZEILE_BLEIBT_OFFEN'"]]],
   ['M13 Zweite andere Entscheidung überschreibt die erste', Z, [["if (!gleich(ohneZeit(p.vorhanden), normal)) return fehl(c, 409, 'ZEILE_SCHON_ENTSCHIEDEN');", '']]],

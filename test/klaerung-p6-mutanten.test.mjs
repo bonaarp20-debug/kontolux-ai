@@ -70,7 +70,7 @@ MUTANTEN.push(
   ['S1 P2 gefälschte Marke übernommen', "if (vorher && (vorher.wirkungslos === true || vorher.gesperrt === true || typeof vorher.steuerfall !== 'string')) return nein('marke_ungueltig');", '', 'regel/beleg-klaeren.js'],
   ['S6 Kursmonat-Wechsel nicht markiert', "if (f.kurs_monat !== km.monat) return { aktion: 'markieren', grund: 'kurs_monat_geaendert', km };", '', 'regel/kurs-nachtrag.js'],
   ['S2 eigener Kurs nie verglichen', "if (e && typeof e.kurs === 'string' && Number(e.kurs) !== Number(dok.fremd.kurs)) return markieren('nutzerkurs_abweichend', v.km.monat);", '', 'regel/kurs-nachtrag.js'],
-  ['Klärliste beim Klären nicht bereinigt', "await fs.commit([e.write, schreibe.loeschen(KLAERLISTE(uid, id)), ...audit.writes]); // Gegenlesung BT: ein Eintrag der Klärliste zu diesem Beleg ist danach erledigt\n    return antwort({ ok: true, code: 'geklaert'", "await fs.commit([e.write, ...audit.writes]);\n    return antwort({ ok: true, code: 'geklaert'"],
+  ['Klärliste beim Klären nicht bereinigt', "await fs.commit([e.write, schreibe.loeschen(KLAERLISTE(uid, id)), ...audit.writes]); // Gegenlesung BT: ein Eintrag der Klärliste zu diesem Beleg ist danach erledigt", "await fs.commit([e.write, ...audit.writes]);"], // Fixrunde BW: danach folgt der Merker (N2 b)
 );
 for (const [name, anker, ersatz, datei = DATEI] of MUTANTEN) {
   test(`Mutante wird erkannt: ${name}`, () => {
