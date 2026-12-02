@@ -31,11 +31,11 @@ export const FELDER_ZEILEN_AKTIONEN = FELDER_ZEILEN;
 export const PFLICHT_ZEILEN_AKTIONEN = PFLICHT_ZEILEN;
 
 const ENTSCHEIDUNG_FELDER = Object.freeze({
-  schon_erfasst: ['art', 'beleg_ids', 'betrag_abweichung_bestaetigt', 'bestaetigt'],
+  schon_erfasst: ['art', 'beleg_ids', 'betrag_abweichung_bestaetigt', 'variante_sha', 'bestaetigt'], // variante_sha: Nachlesung BS Muss A (Pflicht bei ZEILE_MEHRDEUTIG, prüft der Worker)
   nicht_buchen: ['art', 'grund', 'grund_text', 'einnahme_ausnehmen_bestaetigt', 'gebuehr_ausnehmen_bestaetigt', 'bestaetigt'],
   buchen_als: ['art', 'ziel', 'deckung_bestaetigt', 'bestaetigt'],
   fehlt_buchen: ['art', 'bestaetigt'],
-  objekt_ref_angeben: ['art', 'objekt_ref', 'bestaetigt'],
+  objekt_ref_angeben: ['art', 'objekt_ref', 'deckung_bestaetigt', 'bestaetigt'], // deckung_bestaetigt: Nachlesung BS Soll E
   variante_waehlen: ['art', 'variante_sha', 'bestaetigt'],
   zusatz_geklaert: ['art', 'spalten', 'bestaetigt'],
 });
@@ -67,6 +67,7 @@ export function entscheidungPruefen(e, { streng }) {
       if (!Array.isArray(e.beleg_ids) || e.beleg_ids.length < 1 || e.beleg_ids.length > BELEGE_JE_ENTSCHEIDUNG_MAX) return fe('FORM', 'beleg_ids');
       if (e.beleg_ids.some((x) => typeof x !== 'string' || !BELEG_ID.test(x)) || new Set(e.beleg_ids).size !== e.beleg_ids.length) return fe('FORM', 'beleg_ids');
       if (e.betrag_abweichung_bestaetigt !== undefined && typeof e.betrag_abweichung_bestaetigt !== 'boolean') return fe('FORM', 'betrag_abweichung_bestaetigt');
+      if (e.variante_sha !== undefined && (typeof e.variante_sha !== 'string' || !HEX32.test(e.variante_sha))) return fe('FORM', 'variante_sha');
       break;
     }
     case 'nicht_buchen': {
@@ -82,7 +83,7 @@ export function entscheidungPruefen(e, { streng }) {
       if (e.deckung_bestaetigt !== undefined && typeof e.deckung_bestaetigt !== 'boolean') return fe('FORM', 'deckung_bestaetigt');
       break;
     }
-    case 'objekt_ref_angeben': if (typeof e.objekt_ref !== 'string' || !REF.test(e.objekt_ref)) return fe('FORM', 'objekt_ref'); break;
+    case 'objekt_ref_angeben': if (typeof e.objekt_ref !== 'string' || !REF.test(e.objekt_ref)) return fe('FORM', 'objekt_ref'); if (e.deckung_bestaetigt !== undefined && typeof e.deckung_bestaetigt !== 'boolean') return fe('FORM', 'deckung_bestaetigt'); break;
     case 'variante_waehlen': if (typeof e.variante_sha !== 'string' || !HEX32.test(e.variante_sha)) return fe('FORM', 'variante_sha'); break;
     case 'zusatz_geklaert': {
       if (!Array.isArray(e.spalten) || e.spalten.length < 1 || e.spalten.length > 5 || e.spalten.some((x) => typeof x !== 'string' || x.length < 1 || x.length > 60) || new Set(e.spalten).size !== e.spalten.length) return fe('FORM', 'spalten');
@@ -96,10 +97,10 @@ export function entscheidungPruefen(e, { streng }) {
 /** Normalform für den Vergleich (Idempotenz) und das Protokoll: sortierte Listen, nur Felder der Art, ohne bestaetigt-Flags. */
 export function entscheidungNormal(e) {
   const o = { art: e.art };
-  if (e.art === 'schon_erfasst') o.beleg_ids = [...e.beleg_ids].sort();
+  if (e.art === 'schon_erfasst') { o.beleg_ids = [...e.beleg_ids].sort(); if (typeof e.variante_sha === 'string') o.variante_sha = e.variante_sha; }
   if (e.art === 'nicht_buchen') { o.grund = e.grund; if (typeof e.grund_text === 'string') o.grund_text = e.grund_text.trim(); }
   if (e.art === 'buchen_als') { o.ziel = e.ziel; if (e.deckung_bestaetigt === true) o.deckung_bestaetigt = true; }
-  if (e.art === 'objekt_ref_angeben') o.objekt_ref = e.objekt_ref;
+  if (e.art === 'objekt_ref_angeben') { o.objekt_ref = e.objekt_ref; if (e.deckung_bestaetigt === true) o.deckung_bestaetigt = true; }
   if (e.art === 'variante_waehlen') o.variante_sha = e.variante_sha;
   if (e.art === 'zusatz_geklaert') o.spalten = [...e.spalten].sort();
   return o;

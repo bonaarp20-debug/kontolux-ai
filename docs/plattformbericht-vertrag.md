@@ -1,6 +1,6 @@
 vertrag_version: 6
-sha256_inhalt: 6d5f135f7c7e53aa8664e5f2ba090704b12835c8e5ffc73ee2a66cc6bb6217d1
-stand: 2026-11-30
+sha256_inhalt: e232496b8609d96b719bab0b865f7bbf85a8d540fdb2d23359421a4c0d57fdd4
+stand: 2026-12-02
 
 # Datenvertrag Bericht-Import (Stufe 3), Version 6
 
@@ -806,7 +806,7 @@ Antwort (Gebühren-Steuerart noch nicht bestätigt, Erstattung ohne Webhook und 
 3. Belege `dokumente/{beleg_id}` (`exists=false`, `gesperrt: true`, `gesperrt_durch: ['plattformbericht']`), Abschnitt 8.
 4. Tagesbewegung gebündelt: ein Inkrement auf `tagesdaten/{tag}` (Einnahmen) und auf `profil/settings.ausgabe_<tag>` (Ausgaben), je Beleg ein Dokument `tagesbuchungen/tb_<beleg_id>` mit `exists=false` (Wiederholung scheitert an der Vorbedingung, statt doppelt zu erhöhen). [T 3.13, Z B9 S10]
 5. Auszahlungsdatensätze (Abschnitt 10.4), Protokoll (Abschnitt 10.1, `tage_gebucht` per `appendMissingElements`), Audit-Kopf (`updateTime`). (Bis 02.12.2026 zusätzlich der Belegzähler, siehe Nr. 6.)
-6. **Kein Zähler (Nachtrag 02.12.2026, ohne Versionswechsel, keine Wirkung auf Anfrage oder Antwort):** Der frühere Inkrement-Write auf `users/{uid}/webhook_processed/zaehler_belege_{JJJJ-MM}` (Belege und Zeilen, nur Messung) entfällt in `buchen`, `nachtrag`, `zurueckziehen` und `zeile_entscheiden`. Entscheidung des Gründers: kein Belegzähler, es gibt nur Nachrichten- und Upload-Limits. Der Zähler hatte keinen Leser in der App. `zaehleBeleg` (Webhooks, eigener Commit) ist davon nicht berührt. [Z Ä15, AS L8, B6 Hinweise; Nachtrag 02.12.2026]
+6. **Kein Zähler (Nachtrag 02.12.2026, ohne Versionswechsel, keine Wirkung auf Anfrage oder Antwort):** Der frühere Inkrement-Write auf `users/{uid}/webhook_processed/zaehler_belege_{JJJJ-MM}` (Belege und Zeilen, nur Messung) entfällt in `buchen`, `nachtrag`, `zurueckziehen` und `zeile_entscheiden`. Entscheidung des Gründers: kein Belegzähler, es gibt nur Nachrichten- und Upload-Limits. Der Zähler hatte keinen Leser in der App. Seit dem zweiten Nachtrag vom 02.12.2026 zählen auch die Webhooks nicht mehr (`zaehleBeleg` und `leseBelegZaehler` sind entfernt), und die Antwort des Integrationsstatus (`POST /webhook-settings`, `action: 'get'`) enthält das Feld `belegzaehler` nicht mehr; vorhandene Dokumente `zaehler_belege_*` werden weder gelesen noch geschrieben. Nachrichten- und Upload-Limits sind davon nicht berührt. [Z Ä15, AS L8, B6 Hinweise; Nachträge 02.12.2026]
 7. Mindestens **1 Sekunde Abstand** zwischen zwei Tages-Commits desselben Kontos, sobald `profil/settings` betroffen ist (die App sendet die Tage nacheinander). Das gilt unabhängig vom Paid-Plan. [T 3.13, Z B9 Regeln]
 
 Weitere Regeln:
@@ -1196,7 +1196,7 @@ Dieser Abschnitt führt **43** Abweichungen (Nr. 1 bis 43), durchgehend nummerie
 | 11 | **Fehlercode AGB** | Z: `AGB_FASSUNG`; Kassenbuch: `AGB_FEHLT` (`W:regel/kasse.js:156`) | `AGB_FASSUNG` (Abschnitt 7.1) |
 | 12 | **Rohzeile und Positivliste** | T 2 Nr. 1 und T 3.5 ("Rohzeile verlässt `leseBericht` nicht") | ersetzt durch die Negativliste (Z Ä5, X2 Nr. 11); seit Version 4 weiter ersetzt durch die Positivliste (Nr. 29) |
 | 13 | **Originaldatei** | T 3.12 und E-T4: keine Archivierung als Standard | ersetzt durch die Pflichtwahl ohne Vorauswahl (Z Ä4) |
-| 14 | **Belegzähler** | T 3.13: `reserviereZaehler`; Z Ä15: `zaehleBeleg` | Seit 02.12.2026 kein Zähler im Bericht-Import (Abschnitt 7.3 Nr. 6); `zaehleBeleg` (Webhooks, eigener Commit, `W:regel/integr-fundament.js:72-75`) bleibt unverändert. Nie eine Grenze (Abschnitt 11) |
+| 14 | **Belegzähler** | T 3.13: `reserviereZaehler`; Z Ä15: `zaehleBeleg` | Seit 02.12.2026 kein Zähler, weder im Bericht-Import noch bei den Webhooks; das Feld `belegzaehler` des Integrationsstatus entfällt (Abschnitt 7.3 Nr. 6). Nie eine Grenze (Abschnitt 11) |
 | 15 | **Kommentarzeile in Fixtures** | T 4 Teststrategie Nr. 2 und Z B4 | nicht Gegenstand dieses Vertrags |
 | 16 | **Weitere Abweichungen von Z/T** | (a) `KU_13B_HINWEIS_FEHLT` steht in Z B1 in der Fehlerliste, ist aber kein HTTP-Fehler. (b) Z Ä3 verbietet "ignorieren" nur für Zeilen **mit** Saldowirkung. (c) T 3.13 zählt "Belege und Zeilen", Z nur Belege. (d) Das Kassenbuch nennt den Formfehler `FORMAT` (`W:regel/kasse.js`) | (a) erscheint nur als `gebuehren_offen[].code` (Abschnitt 7.1). (b) Ziel `ohne_wirkung` ist **nur** bei fehlender Saldowirkung zulässig, jedes andere "Ignorieren" bleibt verboten (Abschnitt 5). (c) Belege und Zeilen im selben Zähler, nur gemessen (Nr. 14). (d) Bewusst `FORM` (Z B1); die App behandelt `FORM` und `FORMAT` gleich |
 | 17 | **`SUMMENPROBE_ZEILE` gegen `FORM`** (B5 Nr. 2) | Version 2 ließ beides zu: Der Worker lehnt `brutto + gebuehr != netto` mit `FORM` ab, die Codeliste führt aber `SUMMENPROBE_ZEILE` als Prüfen-Code | Abschnitt 2a: Trägt die Zeile den Parser-Code, bleibt sie unter "Prüfen" und wird nie gebucht; ein nicht gekennzeichneter Bruch ist `FORM` |

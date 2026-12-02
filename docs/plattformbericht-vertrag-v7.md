@@ -1,7 +1,7 @@
 vertrag_version: 7
 basis_version: 6
-sha256_inhalt: 0e7a1677475528c1cbc7776ee2f2b749b3ce89c67f4f70b3fbe9f73718984d0d
-stand: 2026-12-01
+sha256_inhalt: f160a324303507c57f504bfbfb1eb6a7b030a76c0650b1317f1200ec036b29f8
+stand: 2026-12-02
 
 # Datenvertrag Bericht-Import, Ergänzung Version 7 (Entscheidung je Zeile)
 
@@ -150,3 +150,13 @@ Einzelrücknahme einer einzelnen Entscheidung (Ausweg: Tag zurückziehen und neu
 4. Eine Entscheidung je Zeile ändert `teile_gebucht` und `tage_gebucht` nicht (sie ist kein Teil des Tages).
 5. `nicht_buchen` auf Index `f` verlangt `gebuehr_ausnehmen_bestaetigt` nicht (die Gebühr ist gebucht).
 6. Der PayPal-Notaus (`bericht_import_paypal` aus: 403 `PAYPAL_NUR_LESEN`) gilt auch für `zeilen_ausnehmen`.
+
+## 14. Nachtrag 02.12.2026 (Nachlesung BS, ohne Versionswechsel; alle neuen Felder sind optional, ohne sie bleibt jede Anfrage gültig)
+
+1. **`schon_erfasst` bei `ZEILE_MEHRDEUTIG`:** neues Feld `variante_sha` (32 Hex-Zeichen, wie bei `variante_waehlen`). Bei einer mehrdeutigen Zeile ist es Pflicht, sonst 409 `ENTSCHEIDUNG_NICHT_ERLAUBT` mit `grund: variante_fehlt`; eine unbekannte Variante gibt `grund: variante_unbekannt`. Nur die gewählte Variante zählt: Gebühr (Abschnitt 13 Nr. 1), Richtung, Kennungen und Betragsprüfung (`soll_cent` = |`brutto_cent`| dieser Variante; die Angabe „aller Varianten“ in Abschnitt 4 gilt nicht mehr). Die übrigen Varianten stehen wie bei `variante_waehlen` in `verworfen`. Das Protokoll trägt `variante_sha`.
+2. **Kennung des Belegs bei `schon_erfasst` (Abschnitt 13 Nr. 2):** Neben `plattform_ref` zählt die zweite Kennung des Belegs `plattform_ref_alt` (Shopify: Bestellnummer); verglichen wird ohne Zeichen außerhalb von `[A-Za-z0-9_.:-]` (also „#1001“ gleich „1001“). Ein Korrekturbeleg (`rechnung_eingehend`, `erstattung: true`) mit fremder Kennung ist einer Erstattungs- oder Rückbuchungszeile zuordenbar, wenn sein Original (`ursprung_id`) ein nicht gelöschter, nicht stornierter Beleg `rechnung_ausgehend` mit `plattform_ref` = `<plattform>:<bezug_ref der Zeile>` ist. Sonst bleibt es bei 409 `BELEG_SCHON_ZUGEORDNET`, `grund: plattform_ref`.
+3. **`BELEG_SCHON_ZUGEORDNET` über den Merker** trägt zusätzlich `halter_tag` und `halter_plattform` (Tag und Anbieter der Zeile, die den Beleg hält).
+4. **`objekt_ref_angeben`:** Form der Kennung auch für Mollie (Erstattung `re_…`, Rückbuchung `chb_…`). Neues Feld `deckung_bestaetigt` (Boolean). Findet der Worker zur Kennung des Nutzers keinen Korrekturbeleg, aber eine andere nicht zurückgezogene Erstattung zum selben Original, antwortet er 409 `ZEILE_BLEIBT_OFFEN` mit `grund: erstattung_vorhanden` und `vorhanden` (höchstens 5 Einträge `{ tag, betrag_cent }`, sortiert); die Vorschau nennt dasselbe in `wirkung` (`ergebnis: bleibt_offen`, `grund`, `vorhanden`). Mit `deckung_bestaetigt: true` („eine weitere Erstattung, nicht die gefundene“) gilt nur dieser Fund als nicht gedeckt; eine Deckung über die Kennung selbst hebt das Feld nie auf. Gehört der Korrekturbeleg mit der Kennung des Nutzers zu einem anderen Verkauf (`ursprung_id` nicht das Original der Zeile), deckt er die Zeile nicht: 409 `ZEILE_BLEIBT_OFFEN` mit `grund: kennung_andere_zahlung`. Kennungen aus dem Bericht selbst sind davon nicht berührt.
+5. **Webhook nach einer Bericht-Korrektur:** Trifft ein Webhook-Korrekturbeleg ein, und zum selben Original gibt es eine Bericht-Korrektur (`quelle plattformbericht_*`) mit anderer Kennung und gleichem Betrag, ordnet der Webhook ihn nicht selbst zu (`erstattung_status: ohne_bezug`, `erstattung_grund: moegliches_duplikat`). Der Nutzer entscheidet über „Erstattung zuordnen“ (Rückfrage `MOEGLICHES_DUPLIKAT`, mit `duplikat_bestaetigt` buchbar).
+6. **`buchen`, neues Feld `lokal_nicht_gelesen`** (nur mit `bericht_zeilen_entscheiden`; ohne den Schalter 400 `SCHLUESSEL_UNBEKANNT` wie in Version 6): `{ anzahl (0 bis 10 000 000), zeilen: [{ zeile_nr (1 bis 10 000 000), code aus den lokalen Codes von Abschnitt 7 }] }`, höchstens 400 Einträge und nicht mehr als `anzahl`, sonst 400 `FORM` (`feld: lokal_nicht_gelesen`). Keine Zeileninhalte. Das Protokoll übernimmt den ersten Wert als `zeilen_nicht_gelesen` und behält ihn bei jedem späteren Aufruf. Die App zeigt die Zahl unter „Frühere Importe“.
+7. **Kein Belegzähler** (Version 6, Abschnitt 7.3 Nr. 6): auch die Webhooks zählen nicht mehr; das Feld `belegzaehler` der Antwort des Integrationsstatus entfällt.

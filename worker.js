@@ -49,7 +49,7 @@ import { fremdInfoVormerken, fremdPlattformVormerken, fremdAbflussVormerken, abf
 import { regelPlattformbericht, PLATTFORMBERICHT_PFAD } from './regel/plattformbericht.js'; // Stufe 3 B9: Bericht-Import (Schalter bericht_import, Standard aus)
 import { erinnerungLauf, erinnerungAbmelden, abmeldeTokenPruefen, adresseFuerErinnerung, ABMELDE_PFAD } from './regel/plattformbericht-erinnerung.js'; // Stufe 3 B13: Erinnerung an fehlende Plattformberichte
 import { kursNachtragFuerKonto, kursNachtragLauf, kursNachtragCron, kursOffenMerken, fremdwaehrungOptionen } from './regel/kurs-nachtrag.js'; // Stufe 2b-II W3: Kursnachtrag
-import { SIGFEHLER_HEADER, konfigAusEnv as integrationKonfigAusEnv, zaehleSignaturfehler, zaehleBeleg, leseBelegZaehler, werteAusFields as ueberwachungWerteAusFields, ueberwachungZustand } from './regel/integr-fundament.js'; // Integrationen Stufe 2a
+import { SIGFEHLER_HEADER, konfigAusEnv as integrationKonfigAusEnv, zaehleSignaturfehler, werteAusFields as ueberwachungWerteAusFields, ueberwachungZustand } from './regel/integr-fundament.js'; // Integrationen Stufe 2a
 import { REGEL_SAMMLUNGEN, REGEL_UNTERSAMMLUNGEN, untersammlungenLoeschen, untersammlungenExport, untersammlungLesen, profilRestLoeschen } from './regel/archiv.js';
 // KX-N7: Speicherdauer-Löschläufe (regel/loeschlaeufe*.js), alle hinter Schaltern LOESCHLAUF_* (Standard aus)
 import { loeschModus, kontext as loeschKontext } from './regel/loeschlaeufe.js';
@@ -8346,20 +8346,7 @@ async function markAsProcessed(userId, externalEventId, adminToken) {
   });
 }
 
-/**
- * Rein informativer Zähler für webhook-erzeugte Belege (Stufe 2a): je Konto und Monat, atomar (Firestore-increment in einem commit, siehe
- * regel/integr-fundament.js), und er blockiert NIE. Ein Nutzer mit vielen Bestellungen/Monat darf nicht plötzlich keine automatischen Belege mehr
- * bekommen. Fehler werden bewusst verschluckt (best effort, nie kritischer Pfad). Vorher: KV-Zähler (lesen, plus 1, schreiben: nicht atomar,
- * bei gleichzeitigen Belegen gingen Zählungen verloren); der KV-Schlüssel webhook_belege:* wird nicht mehr geschrieben (alte Einträge laufen nach 35 Tagen ab).
- */
-async function incrementWebhookBelegCount(userId, env) {
-  if (!userId) return;
-  try {
-    const adminToken = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
-    const fs = featuresSchicht({ token: adminToken, fetchFn: (...a) => fetch(...a), budget: 2 });
-    await zaehleBeleg(fs, userId, berlinDatumAlsString().slice(0, 7), new Date().toISOString());
-  } catch (e) { console.warn('Belegzähler nicht gezählt:', String(e && e.message).slice(0, 80)); /* rein informativ, darf nichts blockieren */ }
-}
+// Kein Belegzähler mehr (Entscheidung des Gründers 02.12.2026): Webhooks zählen keine Belege; es gibt nur Nachrichten- und Upload-Limits.
 
 // AES-GCM für Zugangs-Tokens. Schlüssel = SHA-256 über TOKEN_ENCRYPTION_KEY, damit jede
 // Secret-Länge funktioniert. Gespeichert werden nur Ciphertext und IV (base64).
@@ -8520,12 +8507,9 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
           ? { zeit: firestoreValue(fields.letzter_empfang), art: firestoreValue(fields.letzter_empfang_art) || 'nachricht', info: firestoreValue(fields.letzter_empfang_info) || '' }
           : null,
         // Stufe 2a (zusätzliche Felder, rückwärtskompatibel): Zustand der Überwachung (aktiv, still, Signaturfehler gehäuft; berechnet beim Abruf, kein Alarm an Dritte)
-        // und Belege dieses Kontos im laufenden Monat (Zähler, sperrt nie). Beides darf die Antwort nie verhindern.
+        // Darf die Antwort nie verhindern. (Das Feld belegzaehler entfällt seit dem 02.12.2026: kein Belegzähler.)
         ueberwachung: (() => {
           try { return ueberwachungZustand({ plattform, werte: ueberwachungWerteAusFields(fields), jetztMs: Date.now(), heute: berlinDatumAlsString(), konfig: integrationKonfigAusEnv(env) }); } catch (e) { return null; }
-        })(),
-        belegzaehler: await (async () => {
-          try { return await leseBelegZaehler(featuresSchicht({ token: adminToken, fetchFn: (...a) => fetch(...a), budget: 2 }), verifiedUid, berlinDatumAlsString().slice(0, 7)); } catch (e) { return null; }
         })(),
         // Paket 4b (Oberfläche der Integrationskarte): Block `mischsatz` NUR für Shopify und Mollie und NUR, wenn ein Schalter (mischsatz, mischsatz_b) an ist; sonst fehlt der Schlüssel
         // und die Antwort ist wie vorher. Die App zeigt die Texte nur, wenn der Block da ist (fehlender Name = aus).
@@ -9611,10 +9595,6 @@ async function handleStripeWebhook(request, url, env, cors) {
         console.error('Stripe-Webhook: Verknüpfung Zahlung ↔ Rechnung fehlgeschlagen:', e.message, 'userId=', kurz(userId), 'piId=', event.data.object.id);
       }
     }
-    // Bewusst awaited statt "fire and forget": ein Cloudflare Worker kann nicht-awaitete
-    // Promises nach dem Senden der Response abbrechen (ctx.waitUntil wäre die Alternative,
-    // aber der Extra-Call ist trivial günstig genug, um ihn einfach synchron abzuwarten).
-    await incrementWebhookBelegCount(userId, env);
 
     if (result.tagesbewegungWarnung) {
       console.error('Stripe-Webhook:', result.tagesbewegungWarnung, 'docId=', result.docId, 'userId=', kurz(userId));
@@ -9762,7 +9742,6 @@ async function mollieErstattungenBuchen(userId, payment, apiKey, env, adminToken
     if (erstBeleg.fremdInfo && p.abfluss) erstBeleg.fremdInfo.abfluss_euro_cent = p.abfluss; // Stufe 2b-II W4: Abfluss in Euro laut settlementAmount der Erstattung
     await writeBelegAsAdmin(userId, erstBeleg, env, adminToken);
     await markAsProcessed(userId, p.id, adminToken);
-    await incrementWebhookBelegCount(userId, env);
     gebucht++;
   }
   return gebucht;
@@ -9908,7 +9887,6 @@ async function handleMollieWebhook(request, url, env, cors) {
       // Als verarbeitet markieren SOBALD der Beleg sicher gespeichert ist — identische Abwägung
       // wie handleStripeWebhook.
       await markAsProcessed(userId, payment.id, adminToken);
-      await incrementWebhookBelegCount(userId, env);
       if (result.tagesbewegungWarnung) {
         console.error('Mollie-Webhook:', result.tagesbewegungWarnung, 'docId=', result.docId, 'userId=', kurz(userId));
       }
@@ -10204,7 +10182,6 @@ async function handleDigistore24Webhook(request, url, env, cors) {
     belegData.dedupKey = dedupKey;
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
     await markAsProcessed(userId, dedupKey, adminToken);
-    await incrementWebhookBelegCount(userId, env);
 
     if (result.tagesbewegungWarnung) {
       console.error('Digistore24-Webhook:', result.tagesbewegungWarnung, 'docId=', result.docId, 'userId=', kurz(userId));
@@ -10407,7 +10384,6 @@ async function handleCopecartWebhook(request, url, env, cors) {
     belegData.dedupKey = dedupKey;
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
     await markAsProcessed(userId, dedupKey, adminToken);
-    await incrementWebhookBelegCount(userId, env);
 
     if (result.tagesbewegungWarnung) {
       console.error('CopeCart-Webhook:', result.tagesbewegungWarnung, 'docId=', result.docId, 'userId=', kurz(userId));
@@ -10737,7 +10713,6 @@ async function handlePaypalWebhook(request, url, env, cors) {
     // Als verarbeitet markieren SOBALD der Beleg sicher gespeichert ist — identische Abwägung wie
     // bei den anderen Plattformen (siehe handleStripeWebhook für die ausführliche Begründung).
     await markAsProcessed(userId, event.id, adminToken);
-    await incrementWebhookBelegCount(userId, env);
 
     if (result.tagesbewegungWarnung) {
       console.error('PayPal-Webhook:', result.tagesbewegungWarnung, 'docId=', result.docId, 'userId=', kurz(userId));
@@ -10905,7 +10880,6 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
       belegData.dedupKey = dedupKey;
       await writeBelegAsAdmin(userId, belegData, env, adminToken);
       await markAsProcessed(userId, dedupKey, adminToken);
-      await incrementWebhookBelegCount(userId, env);
       gebucht++;
     }
     const next = (daten?.links || []).find(l => l.rel === 'next')?.href;
@@ -11600,7 +11574,6 @@ async function handleAblefyWebhook(request, url, env, cors) {
     // Als verarbeitet markieren SOBALD der Beleg sicher gespeichert ist — identische Abwägung wie
     // bei den anderen Plattformen (siehe handleStripeWebhook für die ausführliche Begründung).
     await markAsProcessed(userId, eventKey, adminToken);
-    await incrementWebhookBelegCount(userId, env);
     // Zustand für die Karte (R-M3): setzen bei Abschlussereignis ohne Einzelzahlungen, löschen sobald eine Zahlung über payment.successful kommt (Schreiben nur bei Änderung)
     const zustandGesetzt = !!firestoreValue(configFields.ablefy_nur_bestellung);
     if (nurBestellung !== zustandGesetzt && (nurBestellung || eventType === 'payment.successful')) { // nur eine echte Zahlung über payment.successful hebt den Zustand auf (U-N4)
@@ -12055,7 +12028,6 @@ async function handleShopifyWebhook(request, url, env, cors) {
     // Marker erst NACH dem sicheren Speichern — identische Abwägung wie bei handleStripeWebhook
     if (fachSchluessel) await markAsProcessed(userId, fachSchluessel, adminToken);
     if (zustellSchluessel) await markAsProcessed(userId, zustellSchluessel, adminToken);
-    await incrementWebhookBelegCount(userId, env);
     if (result.tagesbewegungWarnung) {
       console.error('Shopify-Webhook:', result.tagesbewegungWarnung, 'docId=', result.docId, 'userId=', kurz(userId));
     }

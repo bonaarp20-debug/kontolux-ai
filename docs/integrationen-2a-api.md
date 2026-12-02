@@ -18,8 +18,7 @@ Stand 28.11.2026, Zweig `integrationen`. Nichts deployt. Gilt für `POST /webhoo
     "abrufFehler": false,
     "signaturfehler": { "heute": 0, "gestern": 0, "summe7Tage": 0, "schwelle": 5, "gehaeuft": false, "letzter": null },
     "hinweis": null
-  },
-  "belegzaehler": { "monat": "2026-11", "anzahl": 42 }
+  }
 }
 ```
 
@@ -57,14 +56,9 @@ Datenschutz: gespeichert wird je Integration und Kalendertag nur eine Zahl (`sig
 
 Ohne Änderung an `wrangler.toml` im Code; vorgesehen sind Worker-Variablen (später setzbar): `INTEGRATION_STILL_TAGE_WEBHOOK`, `INTEGRATION_STILL_TAGE_ABRUF`, `INTEGRATION_SIGFEHLER_SCHWELLE` (Ganzzahlen; ungültig oder fehlend: Standard). Je Integration kann der Betreiber zusätzlich im Dokument das Feld `still_schwelle_tage` (1 bis 90) setzen; es hat Vorrang. Es gibt bewusst noch keine Nutzeraktion zum Ändern der Schwelle.
 
-## `belegzaehler`
+## `belegzaehler` (entfallen am 02.12.2026)
 
-`{ monat: 'JJJJ-MM', anzahl: N }`: Zahl der automatisch erzeugten Plattformbelege dieses KONTOS im laufenden Berliner Monat (alle Integrationen zusammen, nicht je Plattform). Jede der acht Karten bekommt dieselbe Zahl. `null`, wenn der Zähler nicht lesbar war. Fehlendes Dokument heißt `anzahl: 0`.
-
-- Der Zähler zählt nur und sperrt nie: Es gibt keine Grenze. Fehler beim Zählen verhindern nie das Buchen eines Belegs (der Beleg wird gebucht, die Zählung fehlt dann).
-- Zählt jeden Beleg, den `writeBelegAsAdmin` für Webhooks und den SumUp-Abruf angelegt hat (an denselben neun Stellen wie bisher der KV-Zähler). Ein bereits verarbeitetes Ereignis (Wiederholung der Zustellung) zählt nicht; nur bei gleichzeitigem Doppeleingang kann eine Zählung zu viel entstehen (der Zähler ist informativ).
-- Beginn der Zählung: ab Deploy. Der alte KV-Zähler (`webhook_belege:*`) wird nicht mehr geschrieben und nicht übernommen; es gibt keine Anzeige davon in der App.
-- Ablage: `users/{uid}/webhook_processed/zaehler_belege_JJJJ-MM`, Felder `anzahl` (Ganzzahl, atomar per Firestore-increment), `monat`, `aktualisiert_am`.
+Entscheidung des Gründers: kein Belegzähler. Die get-Antwort enthält das Feld nicht mehr, die Webhooks zählen nichts mehr (`zaehleBeleg`, `leseBelegZaehler` und `incrementWebhookBelegCount` sind entfernt). Alte Dokumente `users/{uid}/webhook_processed/zaehler_belege_JJJJ-MM` werden weder gelesen noch geschrieben und gehen mit der Sammlung `webhook_processed`. Es gibt nur Nachrichten- und Upload-Limits.
 
 ## Neue Stripe-Ereignisse (Texte der Stripe-Karte)
 

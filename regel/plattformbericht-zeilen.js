@@ -20,7 +20,11 @@ const OHNE_EINNAHME_ARTEN = ['auszahlung', 'auszahlung_zurueck', 'umrechnung'];
 export const OBJEKT_REF_FORM = Object.freeze({
   stripe: Object.freeze({ erstattung: /^(re|pyr)_[A-Za-z0-9_]{1,60}$/, rueckbuchung: /^(dp|du)_[A-Za-z0-9_]{1,60}$/ }),
   paypal: Object.freeze({ erstattung: /^[0-9A-Z]{17}$/, rueckbuchung: /^[0-9A-Z]{17}$/ }),
+  mollie: Object.freeze({ erstattung: /^re_[A-Za-z0-9_]{1,60}$/, rueckbuchung: /^chb_[A-Za-z0-9_]{1,60}$/ }), // Nachlesung BS Hinweis 2: Profil mollie_abrechnung (Erstattung re_…, Rückbuchung chb_…)
 });
+// Kennung ohne Zeichen außerhalb von refBereinigen (regel/plattform.js), damit „#1001“ und „1001“ gleich sind (Shopify-Bestellnummer, Nachlesung BS Muss B)
+const refNorm = (r) => String(r).replace(/[^A-Za-z0-9_.:\-]/g, '');
+const KORREKTUR_ARTEN = ['erstattung', 'rueckbuchung'];
 const BETRAG_TEXT = /^-?[0-9]{1,12}([.][0-9]{1,6})?$/;
 const NULL_TEXT = /^-?0+([.]0+)?$/;
 const fehl = (c, status, code, extra = {}) => ({ antwort: fehlerAntwort(status, code, c.cors, extra) });
@@ -109,24 +113,50 @@ async function entscheidungAufbauen(c, p) {
   const profilId = p.alt.profil_id;
   switch (e.art) {
     case 'schon_erfasst': {
-      const richtungen = new Set(alle.filter((x) => !OHNE_EINNAHME_ARTEN.includes(x.art) && x.brutto_cent !== 0).map((x) => (x.brutto_cent < 0 ? 'rechnung_eingehend' : 'rechnung_ausgehend')));
+      // Nachlesung BS Muss A: bei einer mehrdeutigen Zeile zählt nur die gewählte Variante (Gebühr, Betrag, Richtung, Kennungen); die anderen sind verworfen wie bei variante_waehlen
+      let basisZeilen = alle;
+      if (p.rows.length > 1 || e.variante_sha !== undefined) {
+        if (e.variante_sha === undefined) return fehl(c, 409, 'ENTSCHEIDUNG_NICHT_ERLAUBT', { erlaubt: p.erlaubt, pruefen_code: p.code, grund: 'variante_fehlt' });
+        const gewaehlt = p.rows.find((r) => r.variante_sha === e.variante_sha);
+        if (!gewaehlt) return fehl(c, 409, 'ENTSCHEIDUNG_NICHT_ERLAUBT', { erlaubt: p.erlaubt, pruefen_code: p.code, grund: 'variante_unbekannt' });
+        const x = wiederherstellen(gewaehlt.zeile); if (x.pruefen === 'ZEILE_MEHRDEUTIG') delete x.pruefen;
+        basisZeilen = [x]; replay = [x];
+        if (p.rows.length > 1) wert.verworfen = p.rows.filter((r) => r.variante_sha !== e.variante_sha).map((r) => r.variante_sha).sort();
+      }
+      const richtungen = new Set(basisZeilen.filter((x) => !OHNE_EINNAHME_ARTEN.includes(x.art) && x.brutto_cent !== 0).map((x) => (x.brutto_cent < 0 ? 'rechnung_eingehend' : 'rechnung_ausgehend')));
       for (const id of e.beleg_ids) if (/^beleg_pbs?_/.test(id)) return fehl(c, 409, 'BELEG_UNBEKANNT', { beleg_id: id });
       const docs = await fs.batchGet([...e.beleg_ids.map((id) => PF.beleg(uid, id)), ...e.beleg_ids.map((id) => PF.zuordnung(uid, id))]);
-      // Gegenlesung BQ Muss 3: ein Webhook-Beleg (plattform_ref) gehört zu genau der Zahlung seiner Kennung; er darf nur einer Zeile mit dieser Kennung zugeordnet werden
-      const eigeneRefs = new Set(); for (const x of alle) for (const r of [x.bezug_ref, x.objekt_ref, x.ref]) if (typeof r === 'string' && r) eigeneRefs.add(`${c.body.plattform}:${r}`);
+      // Gegenlesung BQ Muss 3: ein Webhook-Beleg (plattform_ref) gehört zu genau der Zahlung seiner Kennung; er darf nur einer Zeile mit dieser Kennung zugeordnet werden.
+      // Nachlesung BS Muss B: die zweite Kennung des Belegs (plattform_ref_alt, Shopify: Bestellnummer) zählt mit. Soll D: ein Korrekturbeleg, dessen Original (ursprung_id) der Verkauf dieser
+      // Erstattungs- oder Rückbuchungszeile ist (Kennung bezug_ref), gehört zu ihr, auch wenn die Zeile keine eigene Erstattungskennung hat.
+      const eigeneRefs = new Set(); for (const x of basisZeilen) for (const r of [x.bezug_ref, x.objekt_ref, x.ref]) if (typeof r === 'string' && r) eigeneRefs.add(refNorm(`${c.body.plattform}:${r}`));
+      const passt = (r) => typeof r === 'string' && r !== '' && eigeneRefs.has(refNorm(r));
+      const originalRefs = new Set(basisZeilen.filter((x) => KORREKTUR_ARTEN.includes(x.art) && typeof x.bezug_ref === 'string' && x.bezug_ref).map((x) => refNorm(`${c.body.plattform}:${x.bezug_ref}`)));
+      const fremd = [];
       let ist = 0;
       for (const id of e.beleg_ids) {
         const d = docs.get(PF.beleg(uid, id));
         if (!d || !istObjekt(d.daten) || d.daten.deleted === true || d.daten.storniert === true) return fehl(c, 409, 'BELEG_UNBEKANNT', { beleg_id: id });
-        if (docs.get(PF.zuordnung(uid, id))) return fehl(c, 409, 'BELEG_SCHON_ZUGEORDNET', { beleg_id: id }); // schon einer anderen Zeile zugeordnet (Merker), in diesem oder einem anderen Import
-        if (typeof d.daten.plattform_ref === 'string' && d.daten.plattform_ref && !eigeneRefs.has(d.daten.plattform_ref)) return fehl(c, 409, 'BELEG_SCHON_ZUGEORDNET', { beleg_id: id, grund: 'plattform_ref' });
+        const m = docs.get(PF.zuordnung(uid, id));
+        if (m) { const md = istObjekt(m.daten) ? m.daten : {}; return fehl(c, 409, 'BELEG_SCHON_ZUGEORDNET', { beleg_id: id, ...(typeof md.tag === 'string' ? { halter_tag: md.tag } : {}), ...(typeof md.plattform === 'string' ? { halter_plattform: md.plattform } : {}) }); } // schon einer anderen Zeile zugeordnet (Merker), in diesem oder einem anderen Import; Hinweis 4: Tag und Anbieter der anderen Zeile
+        if (typeof d.daten.plattform_ref === 'string' && d.daten.plattform_ref && !passt(d.daten.plattform_ref) && !passt(d.daten.plattform_ref_alt)) {
+          if (!(originalRefs.size && d.daten.typ === 'rechnung_eingehend' && d.daten.erstattung === true && typeof d.daten.ursprung_id === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(d.daten.ursprung_id))) return fehl(c, 409, 'BELEG_SCHON_ZUGEORDNET', { beleg_id: id, grund: 'plattform_ref' });
+          fremd.push({ id, ursprung: d.daten.ursprung_id });
+        }
         if (richtungen.size === 1 && (d.daten.typ === 'rechnung_eingehend' || d.daten.typ === 'rechnung_ausgehend') && !richtungen.has(d.daten.typ)) return fehl(c, 409, 'BELEG_RICHTUNG', { beleg_id: id }); // S1: Erstattung oder Gebühr gehört auf einen Ausgaben-Beleg, eine Einnahme auf einen Einnahme-Beleg
         const b = Number(d.daten.betrag);
         ist += Number.isFinite(b) ? Math.abs(Math.round(b * 100)) : 0;
       }
+      if (fremd.length) { // Soll D: das Original des Korrekturbelegs muss der Verkauf dieser Zeile sein
+        const od = await fs.batchGet([...new Set(fremd.map((f) => PF.beleg(uid, f.ursprung)))]);
+        for (const f of fremd) {
+          const o = od.get(PF.beleg(uid, f.ursprung)); const oo = o && istObjekt(o.daten) ? o.daten : null;
+          if (!oo || oo.deleted === true || oo.storniert === true || oo.typ !== 'rechnung_ausgehend' || typeof oo.plattform_ref !== 'string' || !originalRefs.has(refNorm(oo.plattform_ref))) return fehl(c, 409, 'BELEG_SCHON_ZUGEORDNET', { beleg_id: f.id, grund: 'plattform_ref' });
+        }
+      }
       // (bis 02.12.2026 prüfte hier nur das Protokoll desselben Imports; der Merker gilt über Importe und Tage und wird beim Rückzug des Tages gelöscht, Hinweis 1)
-      if (alle.every((x) => x.waehrung === 'EUR')) {
-        const soll = alle.reduce((s, x) => s + Math.abs(x.brutto_cent), 0);
+      if (basisZeilen.every((x) => x.waehrung === 'EUR')) {
+        const soll = basisZeilen.reduce((s, x) => s + Math.abs(x.brutto_cent), 0);
         if (soll !== ist) {
           if (e.betrag_abweichung_bestaetigt !== true) return fehl(c, 409, 'BELEG_BETRAG_ABWEICHUNG', { soll_cent: soll, ist_cent: ist });
           wert.betrag_abweichung_bestaetigt = true;
@@ -161,6 +191,7 @@ async function entscheidungAufbauen(c, p) {
       const x = { ...alle[0], objekt_ref: e.objekt_ref };
       if (x.pruefen === 'OBJEKT_REF_FEHLT') delete x.pruefen;
       replay = [x];
+      if (e.deckung_bestaetigt === true) plan.deckung_bestaetigt = true; // Nachlesung BS Soll E: „eine weitere Erstattung“; wirkt nur auf den Fund erstattung_vorhanden (regel/plattformbericht.js deckungErmitteln)
       break;
     }
     case 'variante_waehlen': {
@@ -204,7 +235,7 @@ async function planEinerZeile(c, w, p, aufbau) {
   const e = a.entscheidung;
   let wirkung;
   if (offen) wirkung = { ergebnis: 'wartet', grund: offen.offen_grund, gebuehren_offen: plan.gebuehren_offen, belege_geplant: belegeGeplant };
-  else if (bleibt) wirkung = { ergebnis: 'bleibt_offen', pruefen_code: bleibt.pruefen, belege_geplant: belegeGeplant };
+  else if (bleibt) { const dz = istObjekt(r.deckung) && istObjekt(r.deckung[a.z]) ? r.deckung[a.z] : {}; wirkung = { ergebnis: 'bleibt_offen', pruefen_code: bleibt.pruefen, belege_geplant: belegeGeplant, ...(typeof dz.grund === 'string' ? { grund: dz.grund } : {}), ...(Array.isArray(dz.vorhanden) ? { vorhanden: dz.vorhanden } : {}) }; } // Nachlesung BS Soll E, Hinweis 3: warum die Zeile offen bleibt
   else wirkung = { ergebnis: plan.belege.length ? 'bucht' : 'erledigt', belege_geplant: belegeGeplant, ...(e.art === 'fehlt_buchen' && zp.some((x) => x.klasse_plan === 'gedeckt') ? { grund: 'INZWISCHEN_GEDECKT' } : {}) };
   return { c2, plan, zp, wirkung };
 }
@@ -251,7 +282,7 @@ export async function aktionZeileEntscheiden(c, w) {
   const e = await planEinerZeile(c, w, p, aufbau);
   if (e.antwort) return e;
   if (e.wirkung.ergebnis === 'wartet') return fehl(c, 409, 'BESTAETIGUNG_FEHLT', { grund: e.wirkung.grund, gebuehren_offen: e.wirkung.gebuehren_offen });
-  if (e.wirkung.ergebnis === 'bleibt_offen') return fehl(c, 409, 'ZEILE_BLEIBT_OFFEN', { pruefen_code: e.wirkung.pruefen_code });
+  if (e.wirkung.ergebnis === 'bleibt_offen') return fehl(c, 409, 'ZEILE_BLEIBT_OFFEN', { pruefen_code: e.wirkung.pruefen_code, ...(e.wirkung.grund ? { grund: e.wirkung.grund } : {}), ...(e.wirkung.vorhanden ? { vorhanden: e.wirkung.vorhanden } : {}) });
   const br = await w.buchen(e.c2);
   if (br.antwort) return br;
   const d = br.daten;

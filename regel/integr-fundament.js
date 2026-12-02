@@ -61,25 +61,8 @@ export async function zaehleSignaturfehler(fs, uid, plattform, tag, jetztIso) {
   await fs.commit([schreibe.erhoehen(pfad, { sigfehler_letzter: zeitstempel(jetztIso) }, ['sigfehler_letzter', ...alte], { [sigfehlerFeld(tag)]: 1 }, { exists: true })]);
 }
 
-// ── 3. Belegzähler je Konto und Monat ───────────────────────────────────────────────────────────────────────────
-// Ablage: users/{uid}/webhook_processed/zaehler_belege_{JJJJ-MM}. Die Sammlung webhook_processed (technische Kennungen) wird bei der Kontolöschung und im
-// Archivlauf ohnehin geräumt, nur der Worker liest und schreibt sie (keine Regel für den Client). Die Sammlung 'zaehler' (Nummernkreis) fällt dagegen unter
-// die zehnjährige Aufbewahrung und wäre für einen Statistikzähler falsch.
-export const belegZaehlerPfad = (uid, monat) => `users/${uid}/webhook_processed/zaehler_belege_${monat}`;
-const MONAT_MUSTER = /^\d{4}-\d{2}$/;
-
-/** Zählt einen Plattformbeleg (atomar). Sperrt nie. Wirft bei Fehlern, der Aufrufer fängt ab. */
-export async function zaehleBeleg(fs, uid, monat, jetztIso) {
-  if (!uid || !MONAT_MUSTER.test(String(monat))) return;
-  await fs.commit([schreibe.erhoehen(belegZaehlerPfad(uid, monat), { monat, aktualisiert_am: zeitstempel(jetztIso) }, ['monat', 'aktualisiert_am'], { anzahl: 1 })]);
-}
-
-/** Zählerstand "Belege in diesem Monat": { monat, anzahl }. Fehlendes Dokument = 0. Wirft bei Lesefehlern, der Aufrufer fängt ab. */
-export async function leseBelegZaehler(fs, uid, monat) {
-  const d = await fs.get(belegZaehlerPfad(uid, monat));
-  const n = d && d.daten && Number.isSafeInteger(d.daten.anzahl) ? d.daten.anzahl : 0;
-  return { monat, anzahl: n };
-}
+// ── 3. Belegzähler: entfällt (Entscheidung des Gründers 02.12.2026). Früher users/{uid}/webhook_processed/zaehler_belege_{JJJJ-MM}; alte Dokumente werden weder gelesen noch
+// geschrieben und gehen mit der Sammlung webhook_processed (Kontolöschung, Archivlauf). Es gibt nur Nachrichten- und Upload-Limits.
 
 // ── 1. Zustand ──────────────────────────────────────────────────────────────────────────────────────────────────
 const NUTZ_FELDER = ['enabled', 'letzter_empfang', 'letzter_empfang_art', 'sync_letzter_lauf', 'created_at', 'updated_at', 'konfiguriert_am', 'sigfehler_letzter', 'still_schwelle_tage'];

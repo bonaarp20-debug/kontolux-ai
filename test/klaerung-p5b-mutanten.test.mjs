@@ -15,9 +15,9 @@ for (const n of ['regel', 'steuerkern', 'test']) cpSync(join(wurzel, n), join(di
 cpSync(join(wurzel, 'package.json'), join(dir, 'package.json'));
 for (const f of ['worker.js', 'vpn-netze.js', 'wegwerf-domains.js']) if (existsSync(join(wurzel, f))) cpSync(join(wurzel, f), join(dir, f));
 if (existsSync(join(wurzel, 'node_modules'))) symlinkSync(join(wurzel, 'node_modules'), join(dir, 'node_modules'));
-const TESTS = [join(dir, 'test', 'klaerung-p5b-worker.test.mjs'), join(dir, 'test', 'klaerung-p5b-gegenlesung.test.mjs')]; // Gegenlesung BQ: Muss 1-3, Soll 1, Hinweise
-const Z = 'regel/plattformbericht-zeilen.js'; const ZF = 'regel/plattformbericht-zeilen-form.js'; const PL = 'regel/plattformbericht-plan.js'; const FO = 'regel/plattformbericht-form.js'; const PB = 'regel/plattformbericht.js'; const DA = 'regel/plattformbericht-daten.js'; const AK = 'regel/plattformbericht-aktionen.js';
-const TEXT = Object.fromEntries([Z, ZF, PL, FO, PB, DA, AK].map((d) => [d, readFileSync(join(wurzel, d), 'utf8')]));
+const TESTS = [join(dir, 'test', 'klaerung-p5b-worker.test.mjs'), join(dir, 'test', 'klaerung-p5b-gegenlesung.test.mjs'), join(dir, 'test', 'klaerung-p5b-nachlesung-bs.test.mjs')]; // Gegenlesung BQ: Muss 1-3, Soll 1, Hinweise; Nachlesung BS: Muss A, B, Soll D, E, Hinweise 1-4
+const Z = 'regel/plattformbericht-zeilen.js'; const ZF = 'regel/plattformbericht-zeilen-form.js'; const PL = 'regel/plattformbericht-plan.js'; const FO = 'regel/plattformbericht-form.js'; const PB = 'regel/plattformbericht.js'; const DA = 'regel/plattformbericht-daten.js'; const AK = 'regel/plattformbericht-aktionen.js'; const EK = 'regel/erstattung-korrektur.js';
+const TEXT = Object.fromEntries([Z, ZF, PL, FO, PB, DA, AK, EK].map((d) => [d, readFileSync(join(wurzel, d), 'utf8')]));
 
 function lauf(datei, text) {
   writeFileSync(join(dir, datei), text);
@@ -40,7 +40,7 @@ const MUTANTEN = [
   ['M02 Paket-Signatur wird nicht geprüft', Z, [['if (!sig.ok) return sig.grund', 'if (false) return sig.grund']]],
   ['M03 Erlaubte Entscheidungen werden nicht geprüft', Z, [["if (!p.erlaubt.includes(e.art)) return", 'if (false) return']]],
   ['M04 Einnahme ohne zweite Bestätigung ausnehmbar', Z, [["if (e.einnahme_ausnehmen_bestaetigt !== true) return fehl(c, 400, 'FORM', { feld: 'einnahme_ausnehmen_bestaetigt' });", '']]],
-  ['M05 Beleg darf mehreren Zeilen zugeordnet werden', Z, [["return fehl(c, 409, 'BELEG_SCHON_ZUGEORDNET', { beleg_id: id });", '{}']]],
+  ['M05 Beleg darf mehreren Zeilen zugeordnet werden', Z, [["if (m) { const md = istObjekt(m.daten) ? m.daten : {}; return fehl(c, 409, 'BELEG_SCHON_ZUGEORDNET',", "if (false) { const md = istObjekt(m.daten) ? m.daten : {}; return fehl(c, 409, 'BELEG_SCHON_ZUGEORDNET',"]]],
   ['M06 Betrag der Belege wird nicht gegen die Zeile geprüft', Z, [["if (e.betrag_abweichung_bestaetigt !== true) return fehl(c, 409, 'BELEG_BETRAG_ABWEICHUNG', { soll_cent: soll, ist_cent: ist });", '']]],
   ['M07 Gelöschte oder stornierte Belege zählen als erfasst', Z, [['d.daten.deleted === true || d.daten.storniert === true) return fehl(c, 409, \'BELEG_UNBEKANNT\'', 'false) return fehl(c, 409, \'BELEG_UNBEKANNT\'']]],
   ['M08 Gegenbelege des Berichts zählen als erfasst', Z, [["if (/^beleg_pbs?_/.test(id)) return fehl(c, 409, 'BELEG_UNBEKANNT', { beleg_id: id });", '']]],
@@ -64,9 +64,17 @@ const MUTANTEN = [
   ['M41 BQ Muss 1: schon_erfasst bucht die Gebühr auch bei Index f (doppelt)', PL, [["if (fb > 0 && c.prior !== 'f') {", 'if (fb > 0) {']]],
   ['M42 BQ Muss 2: Kennung vom Nutzer nur am gleichen Tag gegen Erstattungen zum Original geprüft', 'regel/plattformbericht.js', [["(vomNutzer || (tagVon(d.daten) === a.tag", "((tagVon(d.daten) === a.tag"]]],
   ['M43 BQ Muss 2: Form der Kennung ungeprüft', Z, [["if (form && !form.test(e.objekt_ref)) return", 'if (false) return']]],
-  ['M44 BQ Muss 3: Merker nicht geprüft', Z, [["if (docs.get(PF.zuordnung(uid, id))) return fehl(c, 409, 'BELEG_SCHON_ZUGEORDNET', { beleg_id: id });", '']]],
+  ['M44 BQ Muss 3: Merker nicht geprüft', Z, [["const m = docs.get(PF.zuordnung(uid, id));", 'const m = null;']]],
   ['M45 BQ Muss 3: Merker nicht geschrieben', Z, [["writes: [...br.writes, ...aufbau.zeilenEnt.merker.map((m) => schreibe.setzen(m.pfad, m.daten, { exists: false }))],", 'writes: br.writes,']]],
-  ['M46 BQ Muss 3: Webhook-Beleg einer anderen Zahlung zuordenbar', Z, [["if (typeof d.daten.plattform_ref === 'string' && d.daten.plattform_ref && !eigeneRefs.has(d.daten.plattform_ref)) return", 'if (false) return']]],
+  ['M46 BQ Muss 3: Webhook-Beleg einer anderen Zahlung zuordenbar', Z, [["if (typeof d.daten.plattform_ref === 'string' && d.daten.plattform_ref && !passt(d.daten.plattform_ref) && !passt(d.daten.plattform_ref_alt)) {", 'if (false) {']]],
+  ['M50 BS Muss A: mehrdeutige Zeile ohne gewählte Variante angenommen', Z, [["if (e.variante_sha === undefined) return fehl(c, 409, 'ENTSCHEIDUNG_NICHT_ERLAUBT', { erlaubt: p.erlaubt, pruefen_code: p.code, grund: 'variante_fehlt' });", '']]],
+  ['M51 BS Muss A: Gebühr aller Varianten gebucht (Replay ohne Wahl)', Z, [['basisZeilen = [x]; replay = [x];', 'basisZeilen = [x];']]],
+  ['M52 BS Muss A: Betrag gegen alle Varianten geprüft', Z, [['const soll = basisZeilen.reduce(', 'const soll = alle.reduce(']]],
+  ['M53 BS Muss B: plattform_ref_alt nicht geprüft', Z, [['!passt(d.daten.plattform_ref) && !passt(d.daten.plattform_ref_alt)) {', '!passt(d.daten.plattform_ref)) {']]],
+  ['M54 BS Soll D: Original des Korrekturbelegs nicht geprüft', Z, [["|| !originalRefs.has(refNorm(oo.plattform_ref))) return", ') return']]],
+  ['M55 BS Soll E: Fund erstattung_vorhanden ohne Bestätigung übergangen', PB, [['deckung[z.z] = entZ.deckung_bestaetigt === true ?', 'deckung[z.z] = true ?']]],
+  ['M56 BS Hinweis 3: Erstattung eines anderen Verkaufs deckt die Zeile', PB, [['if (vomNutzer && w.length === 1 && eigene.size &&', 'if (false && w.length === 1 && eigene.size &&']]],
+  ['M57 BS Hinweis 1: Webhook neben Bericht-Korrektur mit anderer Kennung ohne Rückfrage', EK, [["einstufung === 'bericht_andere_ref' ? GRUND_MOEGLICHES_DUPLIKAT : null", 'null']]],
   ['M47 BQ Hinweis 1: Rückzug gibt Merker nicht frei', AK, [["writes.push(schreibe.loeschen(pf, { updateTime: d.updateTime }));", '{}']]],
   ['M48 BQ Soll 1: Entscheidung zählt als Teil', 'regel/plattformbericht-daten.js', [["const zaehlt = tagGebucht && !ausgenommen && !entscheidung;", 'const zaehlt = tagGebucht && !ausgenommen;']]],
   ['M25 Zusatzbetrag bleibt auch nach der Klärung unter Prüfen', PL, [["&& !(ent && ent.art === 'zusatz_geklaert')) return pr('ZUSATZBETRAG')", ") return pr('ZUSATZBETRAG')"]]],

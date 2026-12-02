@@ -40,7 +40,7 @@ export const PLATTFORM_QUELLEN = Object.freeze(['stripe_webhook', 'mollie_webhoo
 export const ersteFestePeriode = (liste) => { const l = [...liste].filter((x) => typeof x === 'string').sort(); return l.find((x) => x.startsWith('ust-')) || l[0] || null; };
 // Gründe der Markierung 'ohne_bezug' (Wert erstattung_grund)
 export const ERSTATTUNG_GRUENDE = Object.freeze(['daten_unvollstaendig', 'fremdwaehrung', 'kein_bezug', 'profil_fehlt', 'status_nicht_regel', 'nicht_gefunden', 'mehrdeutig',
-  'original_nicht_bezahlt', 'original_nach_erstattung', 'original_satz_unklar', 'ueber_ursprungsentgelt', 'kern_summe', 'zeitraum_festgeschrieben', 'kern_lehnt_ab', 'drift', 'lesefehler', 'duplikat_erstattung']);
+  'original_nicht_bezahlt', 'original_nach_erstattung', 'original_satz_unklar', 'ueber_ursprungsentgelt', 'kern_summe', 'zeitraum_festgeschrieben', 'kern_lehnt_ab', 'drift', 'lesefehler', 'duplikat_erstattung', 'moegliches_duplikat']);
 
 const TAG = /^\d{4}-\d{2}-\d{2}$/;
 const istTag = (x) => typeof x === 'string' && TAG.test(x) && Steuerkern.istDatum(x);
@@ -205,6 +205,9 @@ export function einstufungDuplikat(ref, quelle, andere, { art, betragCent, tag, 
       if (!streng) return 'sicher';
       if (gleichBetragTag(d)) ergebnis = 'gleiche_ref';
     } else if (mitOhneRef && (!hatRef || !dRef) && gleichBetragTag(d)) ergebnis = ergebnis || 'ohne_ref';
+    // Nachlesung BS Hinweis 1: ein Webhook trifft nach einer Bericht-Korrektur zum selben Original ein, die eine andere Kennung trägt (etwa eine falsche, vom Nutzer eingetragene) und denselben Betrag hat.
+    // Die Kennung allein erkennt das nicht; es ist ein mögliches Duplikat (Rückfrage), keine stille zweite Minderung. Zwei Bericht-Korrekturen untereinander bleiben wie bisher.
+    else if (hatRef && dRef && d.plattform_ref !== ref && PLATTFORM_QUELLEN.includes(quelle) && String(d.quelle || '').startsWith('plattformbericht_') && eur(d.betrag) === betragCent) ergebnis = ergebnis || 'bericht_andere_ref';
   }
   return ergebnis;
 }
@@ -214,7 +217,7 @@ export const istDuplikatErstattung = (ref, quelle, andere, opt) => einstufungDup
 // nur 'sicher' bleibt eine Ablehnung). Ergebnis: null | GRUND_DUPLIKAT | GRUND_MOEGLICHES_DUPLIKAT.
 export function duplikatEntscheid(einstufung, modus) {
   if (einstufung === 'sicher') return GRUND_DUPLIKAT;
-  if (modus === 'hart') return einstufung === 'gleiche_ref' ? GRUND_DUPLIKAT : null;
+  if (modus === 'hart') return einstufung === 'gleiche_ref' ? GRUND_DUPLIKAT : einstufung === 'bericht_andere_ref' ? GRUND_MOEGLICHES_DUPLIKAT : null; // Hinweis 1 der Nachlesung BS: Rückfrage über „Erstattung zuordnen“
   if (modus === 'bestaetigt') return null;
   return einstufung ? GRUND_MOEGLICHES_DUPLIKAT : null;
 }

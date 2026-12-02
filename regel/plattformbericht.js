@@ -226,12 +226,20 @@ async function deckungErmitteln(c, bedarf, zeilenMap, ix) {
     const tagVon = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d.bezahlt_am)) ? d.bezahlt_am : d.datum);
     for (const z of mitObjekt) {
       const w = e1.filter((d) => d.daten.plattform_ref === `${plattform}:${z.objekt_ref}` && d.daten.typ === 'rechnung_eingehend' && d.daten.erstattung === true);
-      if (w.length === 1) { deckung[z.z] = gleicherBetrag(w[0].daten.betrag, z.brutto_cent) ? { ergebnis: 'gedeckt', quelle: 'korrekturbeleg', beleg_id: idVon(w[0]) } : { ergebnis: 'betrag_weicht_ab', quelle: 'korrekturbeleg', beleg_id: idVon(w[0]) }; continue; }
-      if (w.length > 1) { deckung[z.z] = { ergebnis: 'moeglicherweise_gedeckt', quelle: 'korrekturbeleg' }; continue; }
       const eigene = new Set(z.bezug_ref ? nachRef(`${plattform}:${z.bezug_ref}`, (x) => x.typ === 'rechnung_ausgehend').map(idVon) : []);
       // Gegenlesung BQ Muss 2: stammt die Kennung von der Eingabe des Nutzers (P5b objekt_ref_angeben), zählt jede nicht zurückgezogene Erstattung zum selben Original, gleich an welchem Tag und mit welchem Betrag
-      const vomNutzer = Boolean(c.zeilenEnt && c.zeilenEnt.plan && istObjekt(c.zeilenEnt.plan[z.z]) && c.zeilenEnt.plan[z.z].art === 'objekt_ref_angeben');
+      const entZ = c.zeilenEnt && c.zeilenEnt.plan && istObjekt(c.zeilenEnt.plan[z.z]) ? c.zeilenEnt.plan[z.z] : null;
+      const vomNutzer = Boolean(entZ && entZ.art === 'objekt_ref_angeben');
+      // Nachlesung BS Hinweis 3: gehört die Erstattung mit der Kennung des Nutzers zu einem anderen Verkauf, deckt sie diese Zeile nicht (sonst fehlt die eigene Erstattung)
+      if (vomNutzer && w.length === 1 && eigene.size && typeof w[0].daten.ursprung_id === 'string' && !eigene.has(w[0].daten.ursprung_id)) { deckung[z.z] = { ergebnis: 'moeglicherweise_gedeckt', quelle: 'korrekturbeleg', grund: 'kennung_andere_zahlung' }; continue; }
+      if (w.length === 1) { deckung[z.z] = gleicherBetrag(w[0].daten.betrag, z.brutto_cent) ? { ergebnis: 'gedeckt', quelle: 'korrekturbeleg', beleg_id: idVon(w[0]) } : { ergebnis: 'betrag_weicht_ab', quelle: 'korrekturbeleg', beleg_id: idVon(w[0]) }; continue; }
+      if (w.length > 1) { deckung[z.z] = { ergebnis: 'moeglicherweise_gedeckt', quelle: 'korrekturbeleg' }; continue; }
       const b = e1b.filter((d) => eigene.has(d.daten.ursprung_id) && d.daten.typ === 'rechnung_eingehend' && (vomNutzer || (tagVon(d.daten) === a.tag && gleicherBetrag(d.daten.betrag, z.brutto_cent))));
+      if (b.length && vomNutzer) { // Nachlesung BS Soll E: Grund und Fund nennen; „eine weitere Erstattung“ (deckung_bestaetigt) gilt nur für diesen Fund, nie für eine Deckung über die Kennung selbst
+        const vorhanden = b.map((d) => ({ tag: tagVon(d.daten), betrag_cent: Math.abs(Math.round(Number(d.daten.betrag) * 100)) })).filter((v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v.tag)) && Number.isSafeInteger(v.betrag_cent)).sort((x, y) => (x.tag < y.tag ? -1 : x.tag > y.tag ? 1 : x.betrag_cent - y.betrag_cent)).slice(0, 5);
+        deckung[z.z] = entZ.deckung_bestaetigt === true ? { ergebnis: 'nicht_gedeckt', quelle: null } : { ergebnis: 'moeglicherweise_gedeckt', quelle: 'korrekturbeleg', grund: 'erstattung_vorhanden', vorhanden };
+        continue;
+      }
       deckung[z.z] = b.length ? { ergebnis: 'moeglicherweise_gedeckt', quelle: 'korrekturbeleg' } : { ergebnis: 'nicht_gedeckt', quelle: null };
     }
   }
@@ -393,7 +401,7 @@ async function planLaufen(c) {
     if (Object.keys(gruende).length) { eingabe.kontext.korrektur = gruende; plan = await planBilden(eingabe); } // zweiter Planlauf: die Zeile wird KORREKTUR_<GRUND>, der Beleg entfällt
   }
   if (c.zeilenEnt && Array.isArray(plan.regeln_angewandt)) plan.regeln_angewandt = plan.regeln_angewandt.filter((x) => !c.zeilenEnt.regel_ids.includes(x.regel_id)); // die Hilfsregel dieser einen Zeile ist keine gespeicherte Regel
-  return { plan, korrekturErg, importIdWert, k, zeilenMap };
+  return { plan, korrekturErg, importIdWert, k, zeilenMap, deckung: eingabe.kontext.deckung };
 }
 const werkzeuge = { kontextLesen, korrekturErmitteln, korrekturDokument, belegFertig, planLaufen, buchen, planFehlerAntwort, deckungErmitteln };
 

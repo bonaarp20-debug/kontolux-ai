@@ -9,7 +9,7 @@
 import { POSITIVLISTE } from './plattformbericht-positivliste-daten.js';
 import { NEGATIVLISTE } from './plattformbericht-negativliste-daten.js';
 import { PLATTFORMEN_V6, PROFIL_V6_NACH_ID, POSITIVLISTE_V6_PROFILE, UNGEPRUEFT_FASSUNGEN } from './plattformbericht-profile-v6-daten.js';
-import { AKTIONEN_ZEILEN, FELDER_ZEILEN_AKTIONEN, PFLICHT_ZEILEN_AKTIONEN, zeilenAnfragePruefen } from './plattformbericht-zeilen-form.js';
+import { AKTIONEN_ZEILEN, FELDER_ZEILEN_AKTIONEN, PFLICHT_ZEILEN_AKTIONEN, zeilenAnfragePruefen, LOKAL_CODES } from './plattformbericht-zeilen-form.js';
 
 export const ZEILEN_MAX = 2000;
 export const TAGE_MAX = 400;
@@ -291,6 +291,18 @@ function bestaetigungenPruefen(b) {
   }
   return null;
 }
+// Zeilen der Datei, die die App nicht lesen konnte (Version 6 Abschnitt 2a, lokal_pruefen): nur Zahl, Zeilennummer und Code, nie Inhalt (Vertrag v7 Nachtrag 02.12.2026)
+export const NICHT_GELESEN_MAX = 400;
+function lokalNichtGelesenPruefen(l) {
+  if (!istObj(l)) return fe('FORM', 'lokal_nicht_gelesen');
+  if (nurSchluessel(l, ['anzahl', 'zeilen']) !== undefined) return unbekannt('lokal_nicht_gelesen');
+  if (!ganz(l.anzahl) || l.anzahl < 0 || l.anzahl > 10 ** 7 || !Array.isArray(l.zeilen) || l.zeilen.length > NICHT_GELESEN_MAX || l.zeilen.length > l.anzahl) return fe('FORM', 'lokal_nicht_gelesen');
+  for (const x of l.zeilen) {
+    if (!istObj(x) || nurSchluessel(x, ['zeile_nr', 'code']) !== undefined) return fe('FORM', 'lokal_nicht_gelesen');
+    if (!ganz(x.zeile_nr) || x.zeile_nr < 1 || x.zeile_nr > 10 ** 7 || !LOKAL_CODES.includes(x.code)) return fe('FORM', 'lokal_nicht_gelesen');
+  }
+  return null;
+}
 function originalPruefen(o) {
   if (!istObj(o)) return fe('FORM', 'original');
   if (nurSchluessel(o, ['modus', 'original_sha256', 'archiv_sha256', 'archiv_pfad', 'archiv_groesse']) !== undefined) return unbekannt('original');
@@ -321,7 +333,8 @@ export function anfrageFormPruefen(body, opts = {}) {
   // Klärungsweg P5b (Vertrag v7): die Aktionen zeile_vorschau, zeile_entscheiden und zeilen_ausnehmen gibt es nur bei eingeschaltetem Schalter bericht_zeilen_entscheiden (opts.zeilen); sonst AKTION_UNBEKANNT wie in v6
   const zeilenAktion = opts && opts.zeilen === true && typeof aktion === 'string' && AKTIONEN_ZEILEN.includes(aktion);
   if (typeof aktion !== 'string' || (!Object.hasOwn(FELDER, aktion) && !zeilenAktion)) return { ok: false, fehler: fe('AKTION_UNBEKANNT') };
-  const schluessel = [...BASIS, ...(zeilenAktion ? FELDER_ZEILEN_AKTIONEN[aktion] : FELDER[aktion])];
+  // Nachlesung BS (Auftrag 3): buchen kennt lokal_nicht_gelesen nur mit eingeschaltetem bericht_zeilen_entscheiden; sonst SCHLUESSEL_UNBEKANNT wie in v6
+  const schluessel = [...BASIS, ...(zeilenAktion ? FELDER_ZEILEN_AKTIONEN[aktion] : FELDER[aktion]), ...(aktion === 'buchen' && opts && opts.zeilen === true ? ['lokal_nicht_gelesen'] : [])];
   const fremd = nurSchluessel(body, schluessel);
   if (fremd !== undefined) return { ok: false, fehler: unbekannt(feldName(fremd)) };
   const nein = (fehler) => ({ ok: false, fehler });
@@ -373,6 +386,7 @@ export function anfrageFormPruefen(body, opts = {}) {
       if (!ganz(a.zeilen_gesamt) || a.zeilen_gesamt < 0) return nein(fe('FORM', 'zeilen_gesamt'));
       if (!text(a.app_version, 40)) return nein(fe('FORM', 'app_version'));
       if (!text(a.kern_version, 40)) return nein(fe('FORM', 'kern_version'));
+      if (a.lokal_nicht_gelesen !== undefined) { const l = lokalNichtGelesenPruefen(a.lokal_nicht_gelesen); if (l) return nein(l); }
     }
     const z = zeilenFormPruefen(a.zeilen, { profil_id: a.profil_id, zusatz_version: a.zusatz_version, ungeprueft: opts && opts.ungeprueft === true });
     if (!z.ok) return nein(z.fehler);

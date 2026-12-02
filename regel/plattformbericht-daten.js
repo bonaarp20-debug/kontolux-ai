@@ -222,6 +222,9 @@ export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilen
   // Klärungsweg P5b (Vertrag v7): Entscheidungen je Zeile und bewusst ausgenommene Zeilen bleiben bei jedem späteren Aufruf erhalten; ohne sie (v6) kein neues Feld
   if (istObjekt(p0.entscheidungen) || entscheidung) { p.entscheidungen = { ...(istObjekt(p0.entscheidungen) ? p0.entscheidungen : {}), ...(entscheidung ? { [entscheidung.z16]: entscheidung.wert } : {}) }; for (const k16 of (entscheidung && entscheidung.entfernen) || []) if (k16 !== (entscheidung && entscheidung.z16)) delete p.entscheidungen[k16]; }
   if (Array.isArray(p0.zeilen_ausgenommen)) p.zeilen_ausgenommen = p0.zeilen_ausgenommen;
+  // Nachlesung BS (Auftrag 3): Zeilen der Datei, die die App nicht lesen konnte; gilt für die Datei, der erste Wert bleibt (nur mit bericht_zeilen_entscheiden gesendet)
+  if (istObjekt(p0.zeilen_nicht_gelesen)) p.zeilen_nicht_gelesen = p0.zeilen_nicht_gelesen;
+  else if (istObjekt(a.lokal_nicht_gelesen)) p.zeilen_nicht_gelesen = { anzahl: a.lokal_nicht_gelesen.anzahl, zeilen: a.lokal_nicht_gelesen.zeilen.map((x) => ({ zeile_nr: x.zeile_nr, code: x.code })) };
   p.status = protokollStatus(p);
   return p;
 }
