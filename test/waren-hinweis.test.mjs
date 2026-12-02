@@ -68,3 +68,28 @@ test('WH7 Nummernprüfung kennt art (Rechnungsnummer vor art bleibt sauber, art 
   assert.deepEqual(r.ungueltig, []);
   assert.match(r.text, /rechnungsnummer=RE-7,art=dienstleistung,betrag_netto=5$/);
 });
+
+// S4 (Nachlesung BZ, Entscheidung Jona): Die App erkennt P1 (EU-Firma ohne USt-IdNr.) und die Auswahl-Antwort nur am Wortlaut dieses Systemtexts
+// (index.html rechnungRcNein, rechnungArtAntwort). Kürzt eine spätere Prompt-Runde einen dieser Sätze, fällt die Prüfung still aus (wieder 19 %).
+const JN = "Bei Dienstleistungen an Unternehmer im EU-Ausland kann die Steuer vom Kunden geschuldet werden (§ 14a Abs. 1 UStG); die Rechnung enthält dann keine deutsche Umsatzsteuer, aber beide USt-IdNr. und den Hinweis 'Steuerschuldnerschaft des Leistungsempfängers'. Ob das für diese Leistung gilt, entscheidest du. Soll ich die Rechnung so erstellen? Dann brauche ich die USt-IdNr. deines Kunden (z.B. ATU12345678). (j/n)";
+test('WH8 S4: (j/n)-Frage wörtlich und genau einmal; passt zum Anker der App (falls der App-Checkout daneben liegt)', async () => {
+  assert.equal(RC.split(`"${JN}"`).length, 2, 'die ganze (j/n)-Frage steht genau einmal wörtlich im Systemtext');
+  const { existsSync, readFileSync } = await import('node:fs');
+  const app = new URL('../../Kontolux/index.html', import.meta.url);
+  if (!existsSync(app)) { console.log('# Hinweis: App-Checkout ../Kontolux fehlt, Ankervergleich übersprungen'); return; }
+  const H = readFileSync(app, 'utf8');
+  const f = H.slice(H.indexOf('function rechnungRcNein('), H.indexOf('function ustIdPraefix('));
+  const m = f.match(/if \((\/Soll ich die Rechnung[^\n]*?\/)\.test\(x\.text\)\)/);
+  assert.ok(m, 'Anker in rechnungRcNein gefunden');
+  const anker = new Function(`return ${m[1]};`)();
+  assert.ok(anker.test(JN) && anker.test(RC), 'App-Anker trifft die (j/n)-Frage des Systemtexts');
+  const g = H.slice(H.indexOf('function rechnungArtAntwort('), H.indexOf('function rechnungWarenAbbruch('));
+  const m2 = g.match(/if \((\/1\\\)[^\n]*?\/)\.test\(x\.text\) \|\| x\.text\.includes\('([^']+)'\)\)/);
+  assert.ok(m2, 'Anker in rechnungArtAntwort gefunden');
+  assert.ok(new Function(`return ${m2[1]};`)().test(RC) && RC.includes(m2[2]), 'Auswahlfrage und Waren-Text passen zum App-Anker');
+});
+
+test('WH9 H1/H2 (ohne Prompt-Verlängerung): Waren-Ausweg nennt „ausgehend“, Platzhalter art nennt die Auswahl', () => {
+  assert.match(RC, /im Belegarchiv \(ausgehend\) wählst du/);
+  assert.match(VORLAGE, /art=\[nur nach Auswahl 1: dienstleistung\]/);
+});
