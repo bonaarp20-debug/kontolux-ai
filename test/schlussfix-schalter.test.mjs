@@ -1,9 +1,8 @@
 // Schlussfixrunde Phase 1 (CE-Gegenlesung im App-Repo, docs/integrationen-analyse/CE-gegenlesung-phase1-gesamt.md):
 //  S1  /admin/features setzt config/features.lese_modus ('voll' | 'speicher' | 'eingegrenzt', null entfernt) und erhält ihn bei jeder anderen Schalteränderung
 //      (vorher: 400 FELD_NICHT_ERLAUBT, und jedes Schreiben löschte den Notaus still).
-//  H6  Steht bericht_buchen in config/features ausdrücklich auf 'aus' (das Drehbuch setzt ihn so, die App kennt ihn), bucht der Worker nicht: buchen, nachtrag,
+//  H6  Steht bericht_buchen in config/features nicht auf 'an' (aus ODER fehlt, wie jeder Worker-Schalter), bucht der Worker nicht: buchen, nachtrag,
 //      zeile_entscheiden, zeilen_ausnehmen, auszahlung_bank, monat_vollstaendig antworten 503 FEATURE_AUS. Der Rückzug (zurueckziehen) bleibt als Ausweg offen.
-//      Fehlt der Name, bleibt alles wie bisher (die Freigabe hängt dann an bericht_import und der AGB-Fassung).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { regelAdminFeatures } from '../regel/admin-features.js';
@@ -78,7 +77,7 @@ test('H6: bericht_buchen ausdrücklich aus: buchen und die übrigen buchenden Ak
   assert.equal(JSON.stringify([...fs.docs.entries()].sort()), vorher, 'nichts geschrieben');
 });
 
-test('H6: Rückzug bleibt mit bericht_buchen aus erreichbar (Ausweg); ohne den Namen bucht der Worker wie bisher', async () => {
+test('H6: Rückzug bleibt mit bericht_buchen aus erreichbar (Ausweg); fehlt der Name, bucht der Worker auch nicht (fail-closed)', async () => {
   const fs = welt({ config: MIT('an'), steuerart: 'DE_UST_AUSGEWIESEN' });
   fs.setze(P.beleg('beleg_webhook_TEST_0001'), { typ: 'rechnung_ausgehend', betrag: 119, betrag_netto: 100, mwst_satz: '19', kategorie: 'Einnahmen 19%', bezahlt: true, bezahlt_am: '2026-10-10', quelle: 'stripe_webhook', rechnungsnr: '', absender: 'Kunde', createdAt: '2026-10-10T09:00:00.000Z', plattform_ref: 'stripe:pi_TEST_0001' });
   const b = await post(fs, anfrage('buchen', [verkauf()], { bestaetigungen: best('DE_UST_AUSGEWIESEN', 1190) }));
@@ -86,8 +85,12 @@ test('H6: Rückzug bleibt mit bericht_buchen aus erreichbar (Ausweg); ohne den N
   fs.setze('config/features', MIT('aus'));
   const r = await post(fs, basis('zurueckziehen', { import_id: IMP, tag: TAG }));
   assert.deepEqual([r.status, r.j.ergebnis], [200, 'zurueckgezogen'], JSON.stringify(r.j));
-  const fs2 = welt({ config: CONFIG_AN, steuerart: 'DE_UST_AUSGEWIESEN' });
+  const ohne = { ...CONFIG_AN, features: { ...CONFIG_AN.features } };
+  delete ohne.features.bericht_buchen;
+  const fs2 = welt({ config: ohne, steuerart: 'DE_UST_AUSGEWIESEN' });
   fs2.setze(P.beleg('beleg_webhook_TEST_0001'), fs.lies(P.beleg('beleg_webhook_TEST_0001')));
+  const vorher2 = JSON.stringify([...fs2.docs.entries()].sort());
   const b2 = await post(fs2, anfrage('buchen', [verkauf()], { bestaetigungen: best('DE_UST_AUSGEWIESEN', 1190) }));
-  assert.equal(b2.j.ergebnis, 'gebucht', 'ohne Namen unverändert');
+  assert.deepEqual([b2.status, b2.j.fehler && b2.j.fehler[0].grund], [503, 'FEATURE_AUS'], 'fehlender Name = aus: ' + JSON.stringify(b2.j));
+  assert.equal(JSON.stringify([...fs2.docs.entries()].sort()), vorher2, 'nichts geschrieben');
 });

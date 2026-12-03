@@ -39,7 +39,7 @@ export const ABSTAND_MS = 1000; // Vertrag 7.3 Nr. 7: mindestens 1 Sekunde zwisc
 export const BUDGET_ENDPUNKT = 4 * UNTERANFRAGEN_MAX + 40; // Unteranfragen für den Aufruf samt Wiederholungen; die Vorabprüfung je Versuch (U <= 400) macht der Plan
 export const FEATURE_IMPORT = 'bericht_import';
 export const FEATURE_IMPORT_PAYPAL = 'bericht_import_paypal';
-export const FEATURE_BUCHEN = 'bericht_buchen'; // Schlussfixrunde (CE H6): Name wie in der App (regel/loader.js); nur ausdrücklich 'aus' sperrt
+export const FEATURE_BUCHEN = 'bericht_buchen'; // Schlussfixrunde (CE H6): Name wie in der App (regel/loader.js); fehlt = aus
 // Version 6 (Vertrag 4.9, 7.1): Schalter für die fünf ungeprüften Berichtsprofile (Shopify, Mollie, SumUp, Digistore24, CopeCart). Fehlender Name = aus: dann gilt die Form von Version 5 (FORM, feld plattform).
 export const FEATURE_IMPORT_UNGEPRUEFT = 'bericht_import_ungeprueft';
 export const UNGEPRUEFT_MELDUNG = 'Dieses Berichtsformat ist ungeprüft: Es folgt der Anbieter-Dokumentation, eine echte Datei liegt noch nicht vor. Bitte bestätigen Sie zuerst in den Einstellungen, dass Sie Vorschau und Zuordnung besonders genau prüfen und dass jede Buchung aus diesem Import als „zu prüfen“ gekennzeichnet bleibt. Es wurde nichts gelesen und nichts geändert.';
@@ -82,10 +82,10 @@ export async function regelPlattformbericht(body, env, cors = {}, deps = {}) {
       const pd = await fs.get(PF.protokoll(uid, body.import_id));
       korrekturFrei = Boolean(pd && istObjekt(pd.daten) && pd.daten.plattform === body.plattform);
     }
-    // Schlussfixrunde (CE H6): bericht_buchen ist der App-Schalter für Buchen, Nachtrag, Entscheidung je Zeile und Bank. Steht er AUSDRÜCKLICH auf 'aus' (Drehbuch: vor dem
-    // App-Deploy gesetzt), bucht auch die API nicht. Fehlt der Name, gilt das bisherige Verhalten (Freigabe über bericht_import und AGB-Fassung). zurueckziehen bleibt immer offen
-    // (Ausweg nach einem Notaus), einstellungen auch (u. a. Widerruf der Erinnerungsmail).
-    if (['buchen', 'nachtrag', 'zeile_entscheiden', 'zeilen_ausnehmen', 'auszahlung_bank', 'monat_vollstaendig'].includes(aktionRoh) && config && istObjekt(config.features) && config.features[FEATURE_BUCHEN] === 'aus') return featureAusAntwort(cors);
+    // Schlussfixrunde (CE H6): bericht_buchen ist der App-Schalter für Buchen, Nachtrag, Entscheidung je Zeile und Bank. Wie jeder Worker-Schalter gilt er nur mit 'an'
+    // (fehlt = aus, fail-closed): ohne ihn bucht auch die API nicht, selbst wenn bericht_import an ist. zurueckziehen bleibt offen (Ausweg nach einem Notaus),
+    // einstellungen auch (u. a. Widerruf der Erinnerungsmail); vorschau und zeile_vorschau schreiben nichts.
+    if (['buchen', 'nachtrag', 'zeile_entscheiden', 'zeilen_ausnehmen', 'auszahlung_bank', 'monat_vollstaendig'].includes(aktionRoh) && !featureAktiv(config, FEATURE_BUCHEN)) return featureAusAntwort(cors);
     const f = anfrageFormPruefen(body, { ungeprueft: korrekturFrei || featureAktiv(config, FEATURE_IMPORT_UNGEPRUEFT), zeilen: featureAktiv(config, FEATURE_ZEILEN) });
     if (!f.ok) return formFehlerAntwort(f.fehler, cors);
     // Version 6: ein ungeprüftes Profil braucht die gespeicherte Bestätigung des Nutzers (einstellungen, ungeprueft_hinweis_bestaetigt) für JEDE Aktion außer einstellungen. Vor jeder weiteren Arbeit, nichts geschrieben.
