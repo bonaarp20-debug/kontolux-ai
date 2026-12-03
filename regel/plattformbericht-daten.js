@@ -120,10 +120,12 @@ export function festschreibungFuerTag(festPerioden, tag) {
 // ── Tagesbewegung (Vertrag 7.3 Nr. 4, S10) ────────────────────────────────────────────────────────────────────────────────────────────────
 // Wie buchTagesBewegung (worker.js): ein Inkrement auf tagesdaten/{tag}.einnahmen bzw. profil/settings.ausgabe_<tag> (Feldnamen unverändert, wie im Altweg), dazu je Beleg ein Dokument
 // tagesbuchungen/tb_<beleg_id> mit exists=false (eine Wiederholung scheitert an der Vorbedingung, statt doppelt zu erhöhen). Beträge in Euro (Gleitkomma wie der Altweg).
+// Feldnamen mit Datum (ausgabe_2026-10-12) sind keine einfachen Firestore-Feldpfade: ohne Backticks lehnt Firestore den ganzen commit mit INVALID_ARGUMENT ab.
+const pfadName = (n) => (/^[A-Za-z_][A-Za-z0-9_]*$/.test(n) ? n : `\`${n}\``);
 const inkrement = (pfad, felder, maske, feld, euro) => ({
   update: { name: vollerName(pfad), fields: kodiereFelder(felder) },
-  updateMask: { fieldPaths: maske },
-  updateTransforms: [{ fieldPath: feld, increment: { doubleValue: euro } }],
+  updateMask: { fieldPaths: maske.map(pfadName) },
+  updateTransforms: [{ fieldPath: pfadName(feld), increment: { doubleValue: euro } }],
 });
 const text = (s) => (typeof s === 'string' ? s : '');
 /**

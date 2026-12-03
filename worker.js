@@ -2940,8 +2940,9 @@ async function buchTagesBewegung(userId, token, richtung, betragNum, beschreibun
       body: JSON.stringify({
         writes: [{
           update: { name: docName, fields: { [beschreibungKey]: { stringValue: beschreibung || '' } } },
-          updateMask: { fieldPaths: [beschreibungKey] },
-          updateTransforms: [{ fieldPath: ausgabeKey, increment: { doubleValue: betragAbs } }]
+          // Feldnamen mit Datum brauchen Backticks, sonst lehnt Firestore den commit ab (INVALID_ARGUMENT)
+          updateMask: { fieldPaths: [`\`${beschreibungKey}\``] },
+          updateTransforms: [{ fieldPath: `\`${ausgabeKey}\``, increment: { doubleValue: betragAbs } }]
         }, tagesbuchungDokument(userId, 'ausgabe', betragAbs, beschreibung, heute, crypto.randomUUID())]
       })
     });

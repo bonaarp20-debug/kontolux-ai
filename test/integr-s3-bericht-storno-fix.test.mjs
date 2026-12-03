@@ -106,7 +106,7 @@ test('S1 (Einheit): eine negative Tagesbewegung wird bei 0 gekappt (Einnahmen un
   const st = { daten: { [`ausgabe_${TAG}`]: 5, [`ausgabe_beschreibung_${TAG}`]: 'y' }, updateTime: 't' };
   const w = tagesbewegungSchreiben({ uid: UID, tag: TAG, eintraege: [{ beleg_id: 'b1', richtung: 'einnahme', cent: -11900, beschreibung: 'a' }, { beleg_id: 'b2', richtung: 'ausgabe', cent: -1190, beschreibung: 'b' }], tagesdatenDok: td, settingsDok: st, beschreibung: 'z' });
   const inkr = w.filter((x) => x.updateTransforms).map((x) => x.updateTransforms[0]);
-  assert.deepEqual(inkr.map((t) => [t.fieldPath, t.increment.doubleValue]), [['einnahmen', -50], [`ausgabe_${TAG}`, -5]]);
+  assert.deepEqual(inkr.map((t) => [t.fieldPath, t.increment.doubleValue]), [['einnahmen', -50], [`\`ausgabe_${TAG}\``, -5]]); // Feldpfad mit Datum in Backticks (Schlussfixrunde: sonst 400 INVALID_ARGUMENT)
   assert.deepEqual(w.filter((x) => x.update && x.update.name.includes('tagesbuchungen')).length, 2);
   // positive Bewegungen und ausreichender Bestand unverändert
   const w2 = tagesbewegungSchreiben({ uid: UID, tag: TAG, eintraege: [{ beleg_id: 'b1', richtung: 'einnahme', cent: -1000, beschreibung: 'a' }], tagesdatenDok: td, settingsDok: st, beschreibung: 'z' });
