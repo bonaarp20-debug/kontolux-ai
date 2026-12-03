@@ -38,6 +38,10 @@ const GESAMT_JE_LAUF = 2000;       // Obergrenze der (geschätzten) Unteranfrage
 const KV_SEITEN_MAX = 10;          // KV-Liste der vorgemerkten Konten: höchstens 10 Seiten à 1.000
 export const FORTSCHRITT_KEY = 'kursoffen-fortschritt:v1'; // KV: bis zu welchem Konto die Rotation gekommen ist (beginnt nicht mit KURSOFFEN_PRAEFIX, taucht in der Kontenliste nicht auf)
 const AUS_TAGE = 14;               // Konten, für die der Nachtrag so lange ausgeschaltet ist (aus), verlieren ihren Merker
+// Schlussfixrunde (CD-Hinweis 2): fehlt der Tabellenkurs für den Vergleich mit einem eigenen Kurs (P6) so viele Monate nach dem Kursmonat noch immer (Jahrestabelle fehlt, Währung
+// ausgesetzt), wartet der Vergleich nicht mehr: der vom Nutzer bestätigte Kurs bleibt stehen (er ist die Grundlage der Buchung), der Merker hält das Konto nicht mehr für immer in der Rotation.
+const VERGLEICH_WARTEN_MONATE = 3;
+const monatsAbstand = (von, bis) => (Number(bis.slice(0, 4)) * 12 + Number(bis.slice(5, 7))) - (Number(von.slice(0, 4)) * 12 + Number(von.slice(5, 7)));
 
 const komma = (kurs) => String(kurs).replace('.', ',');
 const MONATSNAMEN = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
@@ -226,6 +230,7 @@ export async function kursNachtragFuerKonto({ uid, deps, nurId = null, mitEndgue
       if (v.aktion === 'warten') { ergebnis.warten++; offen(); return 'weiter'; }
       // P6 (S2/S6): Hinweis in der Klärliste statt Überschreiben; ein unveränderter Eintrag wird nicht noch einmal geschrieben
       const markieren = (grund, monat) => {
+        ergebnis.neuKlaeren = (ergebnis.neuKlaeren || 0) + 1; // CD-Hinweis 1: ein Eintrag „neu klären“ besteht; der Merker bleibt, damit ein veralteter Eintrag später abgeräumt wird
         const bestand = klaerBestand.get(id);
         if (bestand && bestand.grund === grund) { ergebnis.offen++; return 'weiter'; }
         klaer.push(schreibe.setzen(KLAERLISTE(uid, id), { beleg_id: id, grund, perioden: [], waehrung: dok.fremd.waehrung, kurs_monat: monat, euro_cent: Number.isSafeInteger(dok.fremd.euro_cent) ? dok.fremd.euro_cent : null, erkannt_am: (bestand && bestand.erkannt_am) || deps.jetzt || new Date().toISOString() }));
@@ -240,7 +245,11 @@ export async function kursNachtragFuerKonto({ uid, deps, nurId = null, mitEndgue
         const e = await kursEintrag(fs, kursCache, v.km.monat, dok.fremd.waehrung);
         if (e && typeof e.kurs === 'string' && Number(e.kurs) !== Number(dok.fremd.kurs)) return markieren('nutzerkurs_abweichend', v.km.monat);
         // Nachlesung BW, N2 (a): ohne Tabellenkurs wartet der Vergleich; der Merker bleibt und der Monat gilt noch nicht als geprüft (sonst verglich kein Lauf mehr)
-        if (!e || typeof e.kurs !== 'string') { ergebnis.warten++; ergebnis.vergleichWartet = true; return 'weiter'; }
+        if (!e || typeof e.kurs !== 'string') {
+          const heuteMonat = String(deps.heute || deps.jetzt || new Date().toISOString()).slice(0, 7);
+          if (/^\d{4}-\d{2}$/.test(heuteMonat) && monatsAbstand(v.km.monat, heuteMonat) > VERGLEICH_WARTEN_MONATE) return 'weiter'; // CD-Hinweis 2: Vergleich aufgegeben, Kurs des Nutzers bleibt
+          ergebnis.warten++; ergebnis.vergleichWartet = true; return 'weiter';
+        }
         veraltetLoeschen('nutzerkurs_abweichend');
         return 'weiter';
       }
@@ -490,6 +499,10 @@ export async function kursNachtragLauf(deps) {
       // AT-N1: geprueft_monat erst setzen, wenn die Prüfung der endgültigen Belege bis zum Ende lief; sonst nur ihren Cursor merken
       if (mitEndgueltig) {
         if (r.endGeprueft && r.vergleichWartet !== true) { marker.geprueft_monat = monat; delete marker.end_cursor; } else if (r.endGeprueft) delete marker.end_cursor; else if (r.endWeiter) marker.end_cursor = r.endWeiter; // N2 (a): wartender Vergleich
+        // CD-Hinweis 1 (Schlussfixrunde): solange Einträge „neu klären“ bestehen, bleibt der Merker (sonst prüfte kein Lauf mehr, ob ein Eintrag veraltet ist, z. B. nach einem berichtigten
+        // Tabellenkurs oder einem zurückgestellten Profil). Aufgehoben nur nach einer vollständigen Prüfung in EINEM Lauf ohne solchen Eintrag.
+        if (r.neuKlaeren > 0) marker.klaer_offen = true;
+        else if (r.endGeprueft && !endNach) delete marker.klaer_offen;
       }
       if (r.weiter) { // Konto noch nicht bis zum Ende der Liste gelesen: Cursor merken, Merker bleibt
         marker.cursor = r.weiter;
@@ -503,7 +516,7 @@ export async function kursNachtragLauf(deps) {
       // nichts mehr offen (über alle Seiten des Durchlaufs) und diesen Monat geprüft: Merker entfernen (der nächste Beleg in Fremdwährung legt ihn wieder an)
       const nn = await merkerZaehlerNeu(name, n0);
       if (nn) marker.n = nn;
-      if (alleErledigt && marker.geprueft_monat === monat && !nn) { await sichern(() => kv.delete(name)); ergebnis.geloescht++; } else await sichern(() => kv.put(name, JSON.stringify(marker)));
+      if (alleErledigt && marker.geprueft_monat === monat && marker.klaer_offen !== true && !nn) { await sichern(() => kv.delete(name)); ergebnis.geloescht++; } else await sichern(() => kv.put(name, JSON.stringify(marker)));
     }
     if (bearbeitet > 0 && !Number.isSafeInteger(deps.runde)) await sichern(() => kv.put(FORTSCHRITT_KEY, JSON.stringify({ nach: letzterName, tag: heute })));
     // AV-M1: der Merker eines aus-Kontos wird nur entfernt, wenn das Konto nachweislich keinen vorläufigen Beleg mehr hat (eine Abfrage je Konto, im Verbrauch gezählt). Sonst blieben Belege mit
