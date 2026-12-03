@@ -9251,6 +9251,26 @@ function stripeEventToBeleg(event) {
   return null;
 }
 
+// Schlussfixrunde (CE H1): hat die Erstattung (Kennung stripe:<re_…>) als Korrekturbeleg die Umsatzsteuer gemindert? Eine Abfrage; Fehler = nein.
+export const STRIPE_GEGENBUCHUNG_OHNE_UST = 'Die Erstattung war ohne Umsatzsteuer gebucht, darum steht auch hier kein Steuersatz (sonst zählte die Umsatzsteuer des Verkaufs doppelt).';
+async function stripeErstattungMinderteUst(userId, refundId, adminToken) {
+  try {
+    const ref = refBereinigen('stripe', refundId);
+    if (!ref) return false;
+    const res = await fetch(`https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/users/${userId}:runQuery`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ structuredQuery: { from: [{ collectionId: 'dokumente' }], where: firestoreFeldFilter('plattform_ref', 'EQUAL', ref), limit: 3 } })
+    });
+    if (!res.ok) return false;
+    const rows = await res.json();
+    return (Array.isArray(rows) ? rows : []).some((r) => {
+      const f = r && r.document && r.document.fields;
+      return !!f && f.deleted?.booleanValue !== true && f.erstattung?.booleanValue === true && f.erstattung_status?.stringValue === 'zugeordnet' && !!f.steuer?.mapValue;
+    });
+  } catch { return false; }
+}
+
 // ── Stripe: Rechnung ↔ Zahlung verknüpfen (Doppelbuchungs-Fix 2026-09) ─────────────────────
 // Bei Abo-/Rechnungszahlungen sendet Stripe payment_intent.succeeded UND
 // invoice.payment_succeeded für dieselbe Zahlung (unterschiedliche Event-IDs) — früher wurden
@@ -9585,6 +9605,15 @@ async function handleStripeWebhook(request, url, env, cors) {
       }
     }
 
+    // Schlussfixrunde (CE H1): die Gegenbuchung spiegelt die Steuerwirkung der gescheiterten Erstattung. Nur wenn die Erstattung als Korrekturbeleg die Umsatzsteuer gemindert hat
+    // (Schalter erstattung_korrektur: erstattung, steuer, erstattung_status 'zugeordnet'), trägt sie den Satz der Integration. Sonst war die Erstattung ohne Steuerwirkung gebucht
+    // (mwst_satz 'keine'); eine Gegenbuchung mit 19 % hätte die Umsatzsteuer des Verkaufs ein zweites Mal ausgewiesen. Lesefehler: wie ohne Minderung (lieber offen als doppelt).
+    if (gescheitertId && belegData.typ === 'rechnung_ausgehend' && !(await stripeErstattungMinderteUst(userId, gescheitertId, adminToken))) {
+      belegData.mwst_satz = 'keine';
+      delete belegData.kategorie;
+      belegData.sachkonto = '';
+      belegData.buchungstext = `${belegData.buchungstext} ${STRIPE_GEGENBUCHUNG_OHNE_UST}`;
+    }
     belegData.dedupKey = gescheitertId ? `stripe_refund_failed_${gescheitertId}` : event.id; // Gegenbuchung: ein Beleg je Erstattung, egal welches Ereignis zuerst kommt
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
     // Als verarbeitet markieren SOBALD der Beleg sicher gespeichert ist — auch wenn die

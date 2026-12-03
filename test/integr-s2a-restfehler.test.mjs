@@ -70,7 +70,8 @@ test('(b) pending gebuchte Erstattung scheitert: genau eine Gegenbuchung (Einnah
   assert.equal(w(gegen[0], 'betrag'), 30);
   assert.match(w(gegen[0], 'name'), /Erstattung gescheitert \(Gegenbuchung\)/);
   assert.match(w(gegen[0], 'buchungstext'), /Gegenbuchung: Die Erstattung re_1 zu pi_1 ist bei Stripe gescheitert, Grund laut Stripe: lost_or_stolen_card/);
-  assert.equal(w(gegen[0], 'kategorie'), 'Einnahmen 19%');
+  assert.equal(w(gegen[0], 'kategorie'), undefined, 'Schlussfixrunde CE H1: Erstattung ohne Korrekturbeleg war ohne Umsatzsteuer gebucht, also die Gegenbuchung auch (sonst USt doppelt); mit Korrekturbeleg siehe schlussfix-h1');
+  assert.equal(w(gegen[0], 'mwst_satz'), 'keine');
   assert.equal(w(gegen[0], 'bezahlt_am'), tagBerlin(new Date(1790100000 * 1000)));
   // dasselbe Ereignis nochmal, und refund.updated mit failed: kein zweiter Beleg
   r = await stripe(stripeEvt('evt_rf', refund({ status: 'failed' }), 'refund.failed', 1790100000));
