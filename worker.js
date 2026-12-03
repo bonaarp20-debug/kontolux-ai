@@ -11145,6 +11145,11 @@ function ablefyEventKey(orderId, eventType, payload) {
   return `${orderId}_${eventType}_${rest}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
 }
 
+/** Schlüssel im Format vor der Umstellung je Zahlung (Stand main bis 12/2026); nur noch gelesen (Schlussfix H2), nie geschrieben. */
+function ablefyEventKeyAlt(orderId, eventType, createdAt) {
+  return `${orderId}_${eventType}_${createdAt || ''}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+}
+
 /**
  * Eine Ereignisfamilie je Zahlung (Stufe 1, Fehler 7; nach der Gegenlesung H2 je ZAHLUNG statt je Bestellung): Ablefy kennt für dieselbe Zahlung zwei Wege,
  * die Bestellereignisse (order.*.paid bzw. order.*.refunded) und die Zahlungsereignisse (payment.successful bzw. refund.successful). Abonniert der Kunde
@@ -11438,8 +11443,11 @@ async function handleAblefyWebhook(request, url, env, cors) {
 
     const eventType = payload.event || payload.action || '';
     const eventKey = ablefyEventKey(orderId, eventType, payload);
+    // Schlussfix H2: Marker aus dem Stand vor der Umstellung auf den Schlüssel je Zahlung (<Bestellung>_<Ereignis>_<created_at>) gelten weiter, damit eine
+    // Wiederholung über den Deploy hinweg nicht doppelt bucht. Nur mit created_at: ohne wäre der alte Schlüssel für alle Raten einer Bestellung gleich.
+    const altKey = payload.created_at ? ablefyEventKeyAlt(orderId, eventType, payload.created_at) : null;
 
-    if (await isAlreadyProcessed(userId, eventKey, adminToken)) {
+    if (await isAlreadyProcessed(userId, eventKey, adminToken) || (altKey && altKey !== eventKey && await isAlreadyProcessed(userId, altKey, adminToken))) {
       return new Response(JSON.stringify({ received: true, dedup: true }), {
         status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'duplikat' }
       });
