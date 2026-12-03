@@ -145,6 +145,9 @@ export async function agbFassungenLaden(uid, { token, fetchFn, fs: schicht, stre
   } catch (e) { if (streng) throw e; return []; }
 }
 
+// Schlussfixrunde (CE S1): Notaus des gemeinsamen Belegspeichers der App (2c-I, App regel/loader.js normiereKonfig: 'voll' | 'speicher' | 'eingegrenzt').
+// Der Worker liest ihn nicht; er führt ihn nur mit, damit /admin/features ihn setzen kann und ihn bei keiner anderen Änderung verliert.
+export const LESE_MODUS_WERTE = Object.freeze(['voll', 'speicher', 'eingegrenzt']);
 // Bereinigt ein gelesenes config/features-Dokument. Unbekannte oder kaputte Werte gelten als 'aus' (migration-rollout.md 6.2).
 export function configBereinigen(roh) {
   if (!istObjekt(roh)) return null;
@@ -156,7 +159,8 @@ export function configBereinigen(roh) {
     }
   }
   const konten = kontenBereinigen(roh.features_konten);
-  return konten ? { kern_max, features, features_konten: konten } : { kern_max, features };
+  const lese = LESE_MODUS_WERTE.includes(roh.lese_modus) ? { lese_modus: roh.lese_modus } : {};
+  return konten ? { kern_max, features, features_konten: konten, ...lese } : { kern_max, features, ...lese };
 }
 
 // W3 Fix 3 (Gate-Zeit des Kassenbuchs): optionale Kontenliste je Kassen-Funktion, config/features.features_konten { kasse: [uid, ...] }. Steht für eine Funktion
