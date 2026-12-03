@@ -9304,7 +9304,10 @@ function stripeEventToBeleg(event) {
 }
 
 // Schlussfixrunde (CE H1): hat die Erstattung (Kennung stripe:<re_…>) als Korrekturbeleg die Umsatzsteuer gemindert? Eine Abfrage; Fehler = nein.
-export const STRIPE_GEGENBUCHUNG_OHNE_UST = 'Die Erstattung war ohne Umsatzsteuer gebucht, darum steht auch hier kein Steuersatz (sonst zählte die Umsatzsteuer des Verkaufs doppelt).';
+// Nachlesung CJ S-2: ohne Korrekturbeleg heben sich Erstattung und Gegenbuchung in der Umsatzsteuer auf. Der Text lenkt nicht zum Abzug in ELSTER, sondern nennt dessen Rücknahme
+// (wer die Erstattung nach dem Hinweis des Sofortpakets selbst abgezogen hat, meldete sonst zu wenig Umsatzsteuer). „Bitte Steuersatz prüfen“ entfällt hier: ein Satz an der
+// Gegenbuchung zählte die Umsatzsteuer des Verkaufs doppelt.
+export const STRIPE_GEGENBUCHUNG_OHNE_UST = 'Die Erstattung war ohne Umsatzsteuer gebucht; Erstattung und Gegenbuchung heben sich auf, die Umsatzsteuer deines Verkaufs bleibt unverändert. Trag hier keinen Steuersatz ein (sonst zählte die Umsatzsteuer des Verkaufs doppelt). Hast du die Erstattung schon selbst in ELSTER von der Umsatzsteuer abgezogen, nimm diesen Abzug zurück.';
 async function stripeErstattungMinderteUst(userId, refundId, adminToken) {
   try {
     const ref = refBereinigen('stripe', refundId);
@@ -9664,7 +9667,7 @@ async function handleStripeWebhook(request, url, env, cors) {
       belegData.mwst_satz = 'keine';
       delete belegData.kategorie;
       belegData.sachkonto = '';
-      belegData.buchungstext = `${belegData.buchungstext} ${STRIPE_GEGENBUCHUNG_OHNE_UST}`;
+      belegData.buchungstext = `${String(belegData.buchungstext).replace(/ Bitte Steuersatz prüfen\.$/, '')} ${STRIPE_GEGENBUCHUNG_OHNE_UST}`;
     }
     belegData.dedupKey = gescheitertId ? `stripe_refund_failed_${gescheitertId}` : event.id; // Gegenbuchung: ein Beleg je Erstattung, egal welches Ereignis zuerst kommt
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
