@@ -31,13 +31,14 @@ function mutiere(anker, ersatz, datei) {
 }
 const Z = 'regel/plattformbericht-zeilen.js'; const F = 'regel/fremd-klaeren.js'; const N = 'regel/kurs-nachtrag.js';
 const MUTANTEN = [
-  ['B′ Ausnahme fehlt (Shopify ohne zweite Kennung gesperrt)', Z, ' && !v6OhneAlt(d.daten)) {', ') {'],
+  ['B′ Ausnahme fehlt (Shopify ohne zweite Kennung gesperrt)', Z, 'else if (!v6OhneAlt(d.daten)) return fehl(', 'else if (true) return fehl('], // Schlussfixrunde CD-1: Anker nach dem Umbau
   ['B′ fremde zweite Kennung nicht ausgeschlossen', Z, "&& (dd.plattform_ref_alt === undefined || dd.plattform_ref_alt === null || dd.plattform_ref_alt === '')", ''],
   ['B′ Betrag nicht geprüft', Z, '&& Math.abs(Math.round(Number(dd.betrag) * 100)) === sollEurCent', ''],
   ['B′ Plattform-Präfix nicht geprüft', Z, "&& dd.plattform_ref.startsWith(`${c.body.plattform}:`)", ''],
+  ['CD-1 Quelle nicht geprüft', Z, " && dd.quelle === 'shopify_webhook'", ''],
   ['N4 Warnung nur beim Mischsatz', F, "const kuWarnung = ku && (f.status === 'mischsatz' || nachgebildet || (Number.isSafeInteger(f.satz_bp) && f.satz_bp > 0));", "const kuWarnung = ku && f.status === 'mischsatz';"],
   ['N4 nachgebildet ohne eigenen Wortlaut', F, 'const kuWarnText = nachgebildet ? KU_WARNUNG_FREMD_UNBEKANNT : KU_WARNUNG_FREMD;', 'const kuWarnText = KU_WARNUNG_FREMD;'],
-  ['N2 a wartender Vergleich gilt als erledigt', N, "if (!e || typeof e.kurs !== 'string') { ergebnis.warten++; ergebnis.vergleichWartet = true; return 'weiter'; }", ''],
+  ['N2 a wartender Vergleich gilt als erledigt', N, "ergebnis.warten++; ergebnis.vergleichWartet = true; return 'weiter';", "return 'weiter';"], // Schlussfixrunde CD-Hinweis 2: Anker nach dem Umbau
   ['N2 a geprueft_monat trotz wartendem Vergleich', N, 'if (r.endGeprueft && r.vergleichWartet !== true) {', 'if (r.endGeprueft) {'],
   ['N2 b kein Merker nach eigenem Kurs', F, "if (e.kursQuelle === 'nutzer') await kursOffenMerken(", "if (false) await kursOffenMerken("],
   ['H4 veraltete Einträge bleiben', N, "const veraltetLoeschen = (grund) => { const bestand = klaerBestand.get(id); if (bestand && bestand.grund === grund) {", 'const veraltetLoeschen = (grund) => { const bestand = klaerBestand.get(id); if (false) {'],

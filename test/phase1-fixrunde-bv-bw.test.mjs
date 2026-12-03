@@ -48,6 +48,10 @@ test('B′ Gegenproben: fremde Bestellnummer in plattform_ref_alt, abweichender 
   assert.equal(betrag.r.status, 409, 'Betrag weicht ab: kein Durchrutschen über die Bestätigung'); assert.equal(betrag.r.j.grund, 'plattform_ref');
   const andere = await shopifyFall(WEBHOOK({ plattform_ref: 'stripe:pi_TEST_0001', quelle: 'stripe_webhook' }));
   assert.equal(andere.r.status, 409); assert.equal(andere.r.j.grund, 'plattform_ref');
+  const praefix = await shopifyFall(WEBHOOK({ plattform_ref: 'stripe:pi_TEST_0001' })); // Schlussfixrunde: Quelle Shopify, Kennung einer anderen Plattform (Präfix-Prüfung)
+  assert.equal(praefix.r.status, 409); assert.equal(praefix.r.j.grund, 'plattform_ref');
+  const quelle = await shopifyFall(WEBHOOK({ quelle: 'manuell' })); // Schlussfixrunde CD-1: nur Shopify-Webhook-Belege
+  assert.equal(quelle.r.status, 409); assert.equal(quelle.r.j.grund, 'plattform_ref');
   const richtung = await shopifyFall(WEBHOOK({ typ: 'rechnung_eingehend' }));
   assert.equal(richtung.r.status, 409, 'Richtung passt nicht');
 });
