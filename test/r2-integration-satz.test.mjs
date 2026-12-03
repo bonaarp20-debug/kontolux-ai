@@ -8,6 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { feldSchluessel } from './firestore-feldpfad-wache.mjs'; // Schlussfixrunde: prüft jeden Firestore-Feldpfad (400 wie Firestore) und löst Backticks auf
 import { resolveMwstKategorie, plattformAnteilBrutto, mwstSettingAnwenden, SATZ_OFFEN_HINWEIS, MWST_SETTINGS_ERLAUBT, steuerkernEingabeAusBeleg } from '../worker.js';
 
 const URL_SECRET = 'urlsecret_r2_satz_abc123';
@@ -47,7 +48,7 @@ globalThis.fetch = async (input, init = {}) => {
       const q = new URLSearchParams(query);
       if (q.get('currentDocument.exists') === 'false' && docs.has(pfad)) return json(409, {});
       const body = JSON.parse(init.body || '{}');
-      const mask = q.getAll('updateMask.fieldPaths');
+      const mask = q.getAll('updateMask.fieldPaths').map(feldSchluessel);
       const neu = mask.length ? { ...(docs.get(pfad) || {}) } : {};
       for (const [k, v] of Object.entries(body.fields || {})) if (!mask.length || mask.includes(k)) neu[k] = v;
       docs.set(pfad, neu);

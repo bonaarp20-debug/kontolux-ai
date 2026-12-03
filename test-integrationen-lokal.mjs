@@ -19,6 +19,7 @@
 // Nutzung: node test-integrationen-lokal.mjs
 
 import crypto from 'node:crypto';
+import { feldSchluessel } from './test/firestore-feldpfad-wache.mjs'; // Schlussfixrunde: prüft jeden Firestore-Feldpfad (400 wie Firestore) und löst Backticks auf
 
 const USER = 'testuser123';
 const URL_SECRET = 'urlsecret_integrationstest_abc';
@@ -71,7 +72,7 @@ globalThis.fetch = async (input, init = {}) => {
     if (method === 'GET') return docs.has(pfad) ? json(200, { name: pfad, fields: docs.get(pfad) }) : json(404, { error: 'not found' });
     if (method === 'PATCH') {
       const body = JSON.parse(init.body || '{}');
-      const mask = new URLSearchParams(query).getAll('updateMask.fieldPaths');
+      const mask = new URLSearchParams(query).getAll('updateMask.fieldPaths').map(feldSchluessel);
       const neu = mask.length ? { ...(docs.get(pfad) || {}) } : {};
       for (const [k, v] of Object.entries(body.fields || {})) if (!mask.length || mask.includes(k)) neu[k] = v;
       docs.set(pfad, neu);

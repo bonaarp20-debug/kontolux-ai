@@ -3,6 +3,7 @@
 // exists/updateTime, delete, updateTransforms arrayUnion/arrayRemove), :runQuery (collectionId, allDescendants, where fieldFilter EQUAL/
 // ARRAY_CONTAINS/IN, orderBy __name__ oder Textfeld, startAt, limit), :runAggregationQuery (nur count mit upTo; hyg M5), :batchWrite (delete), DELETE Dokument. Zählt jede Anfrage (Free-Plan-Grenze).
 // Haken: vorCommit(writes) für gleichzeitige Änderungen, fehler(url, init) für Fehlerinjektion.
+import { anfragePruefen, antwort400, feldSchluessel } from './firestore-feldpfad-wache.mjs';
 const PRAEFIX = 'projects/kontolux-ai/databases/(default)/documents/';
 const BASIS = 'https://firestore.googleapis.com/v1/' + PRAEFIX.slice(0, -1);
 
@@ -17,7 +18,7 @@ export function fakeFirestore() {
   const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json' } });
   const fehler = (status, st) => json({ error: { code: status, status: st, message: st } }, status);
   const pfadVon = (name) => String(name).startsWith(PRAEFIX) ? String(name).slice(PRAEFIX.length) : null;
-  const ungeschuetzt = (fp) => fp.replace(/^`|`$/g, '').replace(/\\`/g, '`').replace(/\\\\/g, '\\');
+  const ungeschuetzt = feldSchluessel; // Schlussfixrunde: Feldpfad wie Firestore auflösen (zentraler Prüfer)
 
   // Abfrage (runQuery und runAggregationQuery): Treffer-Pfade in Reihenfolge, nach startAt und limit
   function abfrage(eltern, sq) {
@@ -77,6 +78,7 @@ export function fakeFirestore() {
     if (!url.startsWith(BASIS)) return fehler(599, 'UNMOCKED');
     log.anfragen++;
     const methode = init.method || 'GET';
+    { const fp = anfragePruefen(url, init); if (fp) return antwort400(fp); } // ungültiger Feldpfad: 400 wie Firestore (Schlussfixrunde)
     if (haken.fehler) { const r = haken.fehler(url, init); if (r) return r; }
     const rest = url.slice(BASIS.length);
     const body = init.body ? JSON.parse(init.body) : null;
@@ -113,7 +115,8 @@ export function fakeFirestore() {
           }
         } else fields = structuredClone(w.update.fields || {});
         // BP-13: updateTransforms appendMissingElements / removeAllFromArray (arrayUnion/arrayRemove)
-        for (const tr of w.updateTransforms || []) {
+        for (const tr0 of w.updateTransforms || []) {
+          const tr = { ...tr0, fieldPath: ungeschuetzt(tr0.fieldPath) };
           const vorhanden = fields[tr.fieldPath]?.arrayValue?.values || [];
           const gleich = (a, b) => JSON.stringify(a) === JSON.stringify(b);
           if (tr.appendMissingElements) {

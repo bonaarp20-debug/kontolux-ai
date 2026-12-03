@@ -18,6 +18,7 @@
 // Nutzung: node test-stripe-dedup-lokal.mjs
 
 import crypto from 'node:crypto';
+import { feldSchluessel } from './test/firestore-feldpfad-wache.mjs'; // Schlussfixrunde: prüft jeden Firestore-Feldpfad (400 wie Firestore) und löst Backticks auf
 
 const USER = 'testuser123';
 const URL_SECRET = 'urlsecret_abcdefghijklmnop';
@@ -74,7 +75,7 @@ globalThis.fetch = async (input, init = {}) => {
     }
     if (method === 'PATCH') {
       const body = JSON.parse(init.body || '{}');
-      const mask = new URLSearchParams(query).getAll('updateMask.fieldPaths');
+      const mask = new URLSearchParams(query).getAll('updateMask.fieldPaths').map(feldSchluessel);
       const neu = mask.length ? { ...(docs.get(pfad) || {}) } : {};
       for (const [k, v] of Object.entries(body.fields || {})) if (!mask.length || mask.includes(k)) neu[k] = v;
       docs.set(pfad, neu);

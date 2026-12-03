@@ -4,6 +4,7 @@
 // Firestore-Teilmenge: GET Dokument/Liste, PATCH (updateMask), POST (neue ID), DELETE, :batchWrite (delete), :runQuery (collectionId oder
 // kindless allDescendants, where fieldFilter EQUAL/LESS_THAN/IN, compositeFilter AND, orderBy Felder und __name__, startAt, select, limit).
 import { kodiere, dekodiere } from './regel-fake-firestore.mjs';
+import { anfragePruefen, antwort400, feldSchluessel } from './firestore-feldpfad-wache.mjs';
 
 const PRAEFIX = 'projects/kontolux-ai/databases/(default)/documents/';
 const FS = 'https://firestore.googleapis.com/v1/' + PRAEFIX.slice(0, -1);
@@ -63,6 +64,7 @@ export function fakeGoogle({ nutzer = [] } = {}) {
     const url = typeof input === 'string' ? input : input.url;
     const methode = init.method || 'GET';
     log.anfragen++;
+    { const fp = anfragePruefen(url, init); if (fp) return antwort400(fp); } // ungültiger Feldpfad: 400 wie Firestore (Schlussfixrunde)
     if (log.fehlerMuster && log.fehlerMuster.test(url) && (log.fehlerNach === null || log.anfragen > log.fehlerNach)) return json({ error: 'injiziert' }, 500);
     const body = init.body && typeof init.body === 'string' && init.body.startsWith('{') ? JSON.parse(init.body) : init.body;
     if (url.startsWith('https://oauth2.googleapis.com/token')) return json({ access_token: 'tok', expires_in: 3600 });
@@ -122,7 +124,7 @@ export function fakeGoogle({ nutzer = [] } = {}) {
       if (methode === 'DELETE') { log.schreibend.push(['fs-delete', pfad]); docs.delete(pfad); return json({}); }
       if (methode === 'PATCH') {
         log.schreibend.push(['fs-patch', pfad]);
-        const masken = new URLSearchParams(query || '').getAll('updateMask.fieldPaths');
+        const masken = new URLSearchParams(query || '').getAll('updateMask.fieldPaths').map(feldSchluessel);
         const alt = docs.get(pfad) || {};
         const neu = masken.length ? { ...alt } : {};
         for (const k of masken.length ? masken : Object.keys(body.fields || {})) { if (body.fields && k in body.fields) neu[k] = body.fields[k]; else delete neu[k]; }

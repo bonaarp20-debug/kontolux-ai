@@ -2,6 +2,7 @@
 // In-Memory-Firestore (GET/PATCH mit updateMask und currentDocument.exists, DELETE, Auflisten), nachgebaute Plattform-APIs
 // (PayPal-Prüf-API, SumUp, Mollie, Storage, Ablefy-PDF-Hosts) und KV mit list(). Kein Netz, keine echten Daten, keine Secrets.
 import crypto from 'node:crypto';
+import { anfragePruefen, antwort400, feldSchluessel } from './firestore-feldpfad-wache.mjs';
 
 export const USER = 'testuser123';
 export const URL_SECRET = 'urlsecret_integrationstest_abc';
@@ -41,6 +42,7 @@ const holeKind = (pfad) => [...docs.keys()].filter((k) => k.startsWith(pfad + '/
 globalThis.fetch = async (input, init = {}) => {
   const url = typeof input === 'string' ? input : input.url;
   const method = (init.method || 'GET').toUpperCase();
+  { const fp = anfragePruefen(url, init); if (fp) return antwort400(fp); } // ungültiger Feldpfad: 400 wie Firestore (Schlussfixrunde)
   if (url.startsWith('https://identitytoolkit.googleapis.com/v1/accounts:lookup')) return json(200, { users: [{ localId: USER, email: 't@example.com', emailVerified: true }] });
   if (url.startsWith('https://oauth2.googleapis.com/token')) return json(200, { access_token: 'test-token', expires_in: 3600 });
   // PayPal
@@ -95,10 +97,11 @@ globalThis.fetch = async (input, init = {}) => {
       if (x.currentDocument?.exists === true && !docs.has(pfad)) { docs.clear(); for (const [k, v] of vorher) docs.set(k, v); return json(404, { error: { status: 'NOT_FOUND' } }); }
       if (x.currentDocument?.exists === false && docs.has(pfad)) { docs.clear(); for (const [k, v] of vorher) docs.set(k, v); return json(409, { error: { status: 'ALREADY_EXISTS' } }); }
       const neu = { ...(docs.get(pfad) || {}) };
-      const maske = x.updateMask?.fieldPaths;
+      const maske = x.updateMask?.fieldPaths?.map(feldSchluessel);
+      const transforms = (x.updateTransforms || []).map((t) => ({ ...t, fieldPath: feldSchluessel(t.fieldPath) }));
       for (const [k, v] of Object.entries(x.update.fields || {})) if (!maske || maske.includes(k)) neu[k] = v;
-      for (const k of maske || []) if (!(k in (x.update.fields || {})) && !(x.updateTransforms || []).some((t) => t.fieldPath === k)) delete neu[k]; // Maskenfeld ohne Wert löscht das Feld (wie Firestore)
-      for (const t of x.updateTransforms || []) if (t.increment) neu[t.fieldPath] = { integerValue: String((Number(neu[t.fieldPath]?.integerValue || 0)) + Number(t.increment.integerValue ?? t.increment.doubleValue)) };
+      for (const k of maske || []) if (!(k in (x.update.fields || {})) && !transforms.some((t) => t.fieldPath === k)) delete neu[k]; // Maskenfeld ohne Wert löscht das Feld (wie Firestore)
+      for (const t of transforms) if (t.increment) neu[t.fieldPath] = { integerValue: String((Number(neu[t.fieldPath]?.integerValue || 0)) + Number(t.increment.integerValue ?? t.increment.doubleValue)) };
       docs.set(pfad, neu); bump(pfad);
     }
     return json(200, { commitTime: new Date().toISOString(), writeResults: wr.map(() => ({})) });
@@ -155,7 +158,7 @@ globalThis.fetch = async (input, init = {}) => {
       const body = JSON.parse(init.body || '{}');
       if (qs.get('currentDocument.exists') === 'false' && docs.has(pfad)) return json(409, { error: 'exists' });
       if (qs.get('currentDocument.exists') === 'true' && !docs.has(pfad)) return json(404, { error: 'not found' });
-      const mask = qs.getAll('updateMask.fieldPaths');
+      const mask = qs.getAll('updateMask.fieldPaths').map(feldSchluessel);
       const neu = mask.length ? { ...(docs.get(pfad) || {}) } : {};
       for (const [k, v] of Object.entries(body.fields || {})) if (!mask.length || mask.includes(k)) neu[k] = v;
       for (const k of mask) if (!(k in (body.fields || {}))) delete neu[k]; // Maskenfeld ohne Wert löscht das Feld (wie Firestore)

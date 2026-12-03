@@ -19,7 +19,7 @@ const BRAUCHT_APP = new Set(['test-datev-rundreise-lokal', 'test-sachkonten-sync
 let rot = 0, uebersprungen = 0;
 for (const name of SKRIPTE) {
   if (BRAUCHT_APP.has(name) && !appDa) { console.log(`ÜBERSPRUNGEN ${name}: App-Repo (../Kontolux) nicht vorhanden`); uebersprungen++; continue; }
-  const r = spawnSync(process.execPath, [resolve(repo, name + '.mjs')], { cwd: repo, encoding: 'utf8', timeout: 120000 });
+  const r = spawnSync(process.execPath, ['--import', resolve(repo, 'test', 'firestore-feldpfad-wache.mjs'), resolve(repo, name + '.mjs')], { cwd: repo, encoding: 'utf8', timeout: 120000 });
   if (r.status === 0) console.log(`ok ${name}`);
   else { rot++; console.error(`FEHLER ${name} (Exit ${r.status})\n${(r.stdout || '').split('\n').slice(-15).join('\n')}\n${r.stderr || ''}`); }
 }
