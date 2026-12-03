@@ -13,7 +13,7 @@ const SKRIPTE = [
   'test-admin-zugang', 'test-archivlauf', 'test-datev-belegfeld', 'test-datev-format', 'test-einnahme-gegenkonto', 'test-frist-erinnerung',
   'test-integrationen-lokal', 'test-kleinunternehmer-bu', 'test-nachrichtenlimit', 'test-privat-export', 'test-shopify-webhook-lokal',
   'test-stripe-abruf', 'test-stripe-auszahlung', 'test-stripe-dedup-lokal', 'test-stripe-webhook', 'test-ablefy-webhook',
-  'test-datev-rundreise-lokal', 'test-sachkonten-sync'
+  'test-datev-rundreise-lokal', 'test-sachkonten-sync', 'test-prompt-null-prozent'
 ];
 const BRAUCHT_APP = new Set(['test-datev-rundreise-lokal', 'test-sachkonten-sync']);
 let rot = 0, uebersprungen = 0;
