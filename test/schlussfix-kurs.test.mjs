@@ -92,3 +92,32 @@ test('CD-Hinweis 2: Tabellenkurs fehlt dauerhaft: der Vergleich wartet bis 3 Mon
   assert.equal(u.fs.lies(KLAERLISTE(UID, 's')), null);
   assert.equal(JSON.stringify(u.fs.lies(P('s'))), vorher, 'Beleg unverändert');
 });
+
+// CD-Hinweis 1, zweiter Teil: eine Profiländerung (Versteuerung Soll/Ist) legt den Merker an, damit der Tageslauf P6-Belege mit geändertem Kursmonat in die Klärliste bringt
+// (vorher erfuhr der Kursnachtrag ohne bestehenden Merker nie davon). Nur mit Schalter fremdwaehrung; ohne ihn kein KV-Zugriff.
+import { regelSteuerprofil } from '../regel/steuerprofil.js';
+const PROFIL_UID = 'nutzerProfilMerker0000001';
+async function profilAendern(features) {
+  const fs = fakeFirestore();
+  fs.setze('config/features', { kern_max: 'an', features: { steuerprofil: 'an', ...features } });
+  const kv = kvAttrappe();
+  let t = 0;
+  const d = { fetchFn: fs.fetchFn, adminToken: async () => 't', heute: () => '2026-12-03', jetzt: () => new Date(Date.parse('2026-12-03T09:00:00Z') + (t++) * 1000).toISOString(), kv };
+  const rufe = async (body) => (await regelSteuerprofil({ userId: PROFIL_UID, anfrage_id: `pm-${String(++n).padStart(6, '0')}`, ...body }, {}, {}, d)).json();
+  const REGEL = { beruf_art: 'gewerbe', status_verlauf: [{ gueltig_ab: '2026-01-01', status: 'regel', grund: 'beginn' }], versteuerung_verlauf: [{ gueltig_ab: '2026-01-01', art: 'soll' }],
+    voranmeldung_verlauf: [{ gueltig_ab: '2026-01-01', zeitraum: 'quartal', dauerfrist: false, quelle: 'elster_bestaetigt' }] };
+  assert.equal((await rufe({ aktion: 'anlegen', profil: REGEL, bestaetigt: true })).ok, true);
+  const nachAnlage = kv.m.size;
+  if (features.fremdwaehrung) await kv.put(`${KURSOFFEN_PRAEFIX}${PROFIL_UID}`, JSON.stringify({ seit: '2026-11-01T00:00:00.000Z', geprueft_monat: '2026-12', n: 1 })); // bestehender, schon geprüfter Merker
+  const r = await rufe({ aktion: 'eintrag', bereich: 'versteuerung', eintrag: { gueltig_ab: '2026-07-01', art: 'ist', grundlage: 'nr1', genehmigung: { datum: '2026-06-15', aktenzeichen: 'St 12/345', art: 'ausdruecklich' }, bestaetigte_jahre: [2026] } });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  return { kv, nachAnlage };
+}
+test('CD-Hinweis 1: Wechsel der Versteuerung mit Schalter fremdwaehrung legt den Merker an (geprueft_monat zurückgesetzt); ohne Schalter kein Merker', async () => {
+  const mit = await profilAendern({ fremdwaehrung: 'an' });
+  const m = mit.kv.m.get(`${KURSOFFEN_PRAEFIX}${PROFIL_UID}`);
+  assert.ok(m, 'Merker angelegt');
+  assert.equal(JSON.parse(m).geprueft_monat, null, 'bestehender Merker: Monat neu prüfen');
+  const ohne = await profilAendern({});
+  assert.equal(ohne.kv.m.size, 0, 'ohne Schalter kein KV-Zugriff');
+});

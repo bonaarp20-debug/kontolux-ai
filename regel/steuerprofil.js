@@ -22,6 +22,8 @@ import {
 } from './gemeinsam.js';
 import { schreibe, vorbedingungAus } from './firestore.js';
 import { auditSchreibvorgaenge, kopfPfad, hashVon } from './audit.js';
+import { kursOffenMerken } from './kurs-nachtrag.js'; // Schlussfixrunde (CD-Hinweis 1)
+import { FEATURE_FREMDWAEHRUNG } from './gemeinsam.js';
 
 export const PROFIL_KERN_FELDER = ['version', 'gewinnermittlung', 'beruf_art', 'gruendung', 'status_verlauf', 'option_19_3', 'versteuerung_verlauf',
   'voranmeldung_verlauf', 'vorjahr', 'limit_bestaetigungen', 'eu_b2c_grenze',
@@ -524,6 +526,11 @@ export async function regelSteuerprofil(body, env, cors = {}, deps = {}) {
       schreibe.anlegen(verlaufPfad(uid, neu.version), verlauf),
       ...audit.writes,
     ]);
+    // Schlussfixrunde (CD-Hinweis 1): ein Wechsel der Versteuerung (Soll/Ist) kann den Kursmonat umgerechneter Belege ändern (P6: Eintrag „neu klären“). Der Merker sorgt dafür, dass der
+    // Tageslauf die endgültigen Belege neu prüft; ohne ihn erfuhr der Kursnachtrag davon nie. Nur mit Schalter fremdwaehrung; ein KV-Fehler stört das Speichern nie (kursOffenMerken fängt ihn).
+    if (featureAktiv(config, FEATURE_FREMDWAEHRUNG) && JSON.stringify(alt ? alt.versteuerung_verlauf ?? null : null) !== JSON.stringify(neu.versteuerung_verlauf ?? null)) {
+      await kursOffenMerken(deps.kv || (env && env.PROFIL_KV), uid, zeit, { neuPruefen: true });
+    }
     const vh = Steuerkern.versteuerungAm(neu, heute);
     return antwort({
       ok: true, version: neu.version, bestaetigt: !!bestaetigtAm, warnungen,
