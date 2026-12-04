@@ -568,7 +568,7 @@ export const STEUERFAELLE = frieren({
   // KERN-26 (Kassenbuch, 12-steuer-vertiefung SB-3): Verkauf eines Mehrzweck-Gutscheins (§ 3 Abs. 15 UStG): nicht steuerbar, keine UStVA-Kennzahl; EÜR beim
   // Zufluss (§ 11 Abs. 1 EStG) Zeile 16 Kz 103, beim Kleinunternehmer Zeile 12 Kz 111 und nachrichtlich Zeile 13 Kz 119 (Anlage EÜR 2026). Zählt nicht zum
   // Gesamtumsatz nach § 19 Abs. 2 UStG. Die Umsatzsteuer entsteht erst bei der Einlösung (Zahlung kanal 'gutschein_mehrzweck' im Tagesabschluss).
-  A_GUTSCHEIN_MEHRZWECK: sf('A_GUTSCHEIN_MEHRZWECK', 'ausgang', '1', { basis_kz: null, steuer_zeile: null }, { netto_kz: 103, ku_brutto_kz: 111, ku_vermerk_kz: 119 }, [], '§ 3 Abs. 15 UStG; § 11 Abs. 1 EStG', 'Verkauf eines Mehrzweck-Gutscheins (Kassenbuch): nicht steuerbar, Einnahme beim Zufluss; Umsatzsteuer erst bei der Einlösung'),
+  A_GUTSCHEIN_MEHRZWECK: sf('A_GUTSCHEIN_MEHRZWECK', 'ausgang', '1', { basis_kz: null, steuer_zeile: null }, { netto_kz: 103, ku_brutto_kz: 111, ku_vermerk_kz: 119 }, [], '§ 3 Abs. 15 UStG; § 11 Abs. 1 EStG', 'Verkauf eines Mehrzweck-Gutscheins (Kassenbuch oder Rechnung/Quittung mit Bestätigung am Dokument): nicht steuerbar, Einnahme beim Zufluss; Umsatzsteuer erst bei der Einlösung'),
   E_INLAND_VORSTEUER: sf('E_INLAND_VORSTEUER', 'eingang', '1', { vorsteuer_kz: 66, vorsteuer_zeile: 38 }, { ausgabe: 'netto', vorsteuer_kz: 185 }, ['rechnungsdatum'], '§ 15 Abs. 1 Nr. 1 UStG'),
   E_INLAND_OHNE_VORSTEUER: sf('E_INLAND_OHNE_VORSTEUER', 'eingang', '1', { vorsteuer_kz: null }, { ausgabe: 'brutto' }, [], '§ 15 Abs. 2 UStG', 'Bankgebühren (§ 4 Nr. 8), Versicherung, Kleinunternehmer-Lieferant, Reisepauschalen'),
   E_VORSTEUER_NICHT_ABZIEHBAR: sf('E_VORSTEUER_NICHT_ABZIEHBAR', 'eingang', '2', { vorsteuer_kz: null }, { ausgabe: 'brutto', geschenk_kz: 164 }, ['ausschluss.grund'], '§ 15 Abs. 1a, Abs. 1 S. 2 UStG; ausländische USt'),
@@ -592,7 +592,7 @@ export const STEUERFAELLE = frieren({
 export const SPERRGRUENDE = Object.freeze(['ig_lieferung', 'ausfuhr', 'dreieck', 'ig_erwerb', 'einfuhr', '13b_inland', 'oss_b2c', 'differenzbesteuerung', 'landwirt_24', 'steuerfrei_nr_8_29', 'option_9', 'mischnutzung', 'gebaeude_15_1b', 'ust_ausgewiesen_ku_14c', 'ausland_vorsteuer', 'fremdwaehrung_ohne_kurs', 'nicht_eur', 'leistungsort_sonderregeln', 'lager_ausland', 'ioss_einfuhr']);
 
 export const UNBEKANNT_GRUENDE = Object.freeze(['satz_fehlt', 'mwst_keine_mehrdeutig', 'reverse_charge_herkunft', 'auslandskunde', 'datum_fehlt', 'netto_fehlt', 'steuerfall_nicht_gewaehlt', 'land_widerspruch', 'b2b_status_unklar',
-  'bezug_auf_zurueckgezogenen_bericht', 'alt_storno_auf_berichtbeleg']); // KERN-30 K1.1, K1.2 (freigeschaltet aus UNBEKANNT_GRUENDE_KERN30)
+  'bezug_auf_zurueckgezogenen_bericht', 'alt_storno_auf_berichtbeleg', 'gruppe_unvollstaendig', 'gruppe_summe_abweichend']); // KERN-30 K1.1, K1.2 (freigeschaltet aus UNBEKANNT_GRUENDE_KERN30)
 
 // ---------------------------------------------------------------------------------------------
 // PHASE2-P0 (Kern-Schnittstelle -30, docs/integrationen-analyse/CI-phase2-ausfuehrungsplan.md 3.3; Beschreibung docs/phase2/kern30-schnittstelle.md).
