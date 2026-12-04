@@ -51,7 +51,7 @@ test('Pilotkonten: features_konten wirkt für die drei Namen wie beim Kassenbuch
   assert.equal(f({ kasse: [kontoHash(UID)] }, UID, 'bericht_import'), true, 'Kassenliste berührt den Bericht-Import nicht');
   assert.deepEqual([...FEATURES_KONTEN_NAMEN], [...FEATURES_KASSE, ...FEATURES_BERICHT, 'klaerungsdialog', 'klaerung_fremd', // Phase-1-Nachtrag H3: alle übrigen Schalter des Drehbuchs
     'integrationen_verwalten', 'fremdwaehrung_sperre', 'fremdwaehrung', 'ust_kurse', 'erstattung_korrektur', 'erstattung_altfall', 'mischsatz', 'mischsatz_b', 'bericht_lesen', 'bericht_buchen', 'bericht_zeilen_entscheiden',
-    ...FEATURES_PHASE2]); // PHASE2-P0: Schalter der Phase 2
+    ...FEATURES_PHASE2, 'ausland']); // PHASE2-P0: Schalter der Phase 2; W-1: ausland (Kern-Option je Konto)
 });
 
 test('Kasse unverändert: dieselben Antworten wie vorher für Kassenlisten (kein Name der Kasse wandert)', () => {

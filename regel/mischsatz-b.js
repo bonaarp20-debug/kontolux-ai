@@ -176,10 +176,42 @@ export function kuSteuerAusgewiesen(payload) {
 export function kuFirmenkunde(payload) {
   try { return kundenlandAusEvent('shopify', payload).unternehmer !== 'nein'; } catch { return true; } // im Zweifel offen
 }
-export function mischsatzBKuAnwenden(belegData, payload) {
+// Phase 2 W1 (Schalter ku_firmenkunde): in der Bestellung ausgewiesene Steuer in Cent. total_tax, sonst Steuerzeilen der Bestellung, sonst die der Positionen und des Versands. null = nicht lesbar.
+export function kuAusgewiesenCent(payload) {
+  const p = istObjekt(payload) ? payload : {};
+  const t = positiv(p.total_tax) ? zuCent(p.total_tax) : null;
+  if (Number.isSafeInteger(t) && t > 0) return t;
+  const summe = (zeilen) => { const c = zeilen.filter(istObjekt).filter((z) => positiv(z.price)).map((z) => zuCent(z.price)); return c.length && c.every(Number.isSafeInteger) ? c.reduce((a, x) => a + x, 0) : null; };
+  const kopf = summe(arr(p.tax_lines));
+  if (kopf > 0) return kopf;
+  const rest = summe([...arr(p.line_items).flatMap((li) => arr(li && li.tax_lines)), ...arr(p.shipping_lines).flatMap((v) => arr(v && v.tax_lines))]);
+  return rest > 0 ? rest : null;
+}
+// Rote Warnung (Recht: CK-rechtsklaerung-phase2.md 1.1 und 1.3; Q docs/quellen/ustae-stand-2026-11-13-14c-1-und-14c-2.md 14c.1 Abs. 2 S. 1, Abs. 5 S. 1 bis 4; Q ustg-14c.md Abs. 1).
+// Die Pflicht zur Voranmeldung behauptet der Text nicht (CK 1.2), der Weg zur Meldung kommt mit K1.3/A3 (Kz 69).
+export const KU_FIRMA_14C_STAND = '04.12.2026';
+export function kuFirma14cHinweis(steuerCent, tag) {
+  if (!Number.isSafeInteger(steuerCent) || steuerCent <= 0 || typeof tag !== 'string' || !TAG.test(tag)) return null;
+  const betrag = `${Math.floor(steuerCent / 100).toLocaleString('de-DE')},${String(steuerCent % 100).padStart(2, '0')} €`;
+  const [j, m, t] = tag.split('-');
+  return `Achtung, Steuer geschuldet: In dieser Bestellung vom ${t}.${m}.${j} an ein Unternehmen hat Shopify ${betrag} Umsatzsteuer ausgewiesen. Diesen Betrag schuldest du auch als Kleinunternehmer (§ 14c Abs. 1 UStG, UStAE 14c.1 Abs. 2 S. 1, Stand 13.11.2026). Ausweg: Schick dem Kunden eine berichtigte Rechnung ohne Umsatzsteuer, in Kontolux über „Rechnung erstellen“. Die Steuer entfällt dann im Monat der neuen Rechnung; hat der Kunde schon gezahlt und kann er die Steuer zurückverlangen, erst wenn du sie ihm zurückgezahlt hast (UStAE 14c.1 Abs. 5). Die Einnahme ist als Kleinunternehmer-Einnahme gebucht (Stand ${KU_FIRMA_14C_STAND}).`;
+}
+// opt.firmaBuchen (Schalter ku_firmenkunde an): Firmenkunde wird Kleinunternehmer-Einnahme mit roter Warnung; ausgewiesene Steuer nur im Speicher (belegData.kuFirma14c), writeBelegAsAdmin schreibt sie
+// als ausgewiesene_steuer_cent an das Dokument (nie in steuer). Ohne lesbaren Betrag oder Tag bleibt der Beleg offen wie bisher (fail-closed).
+export function mischsatzBKuAnwenden(belegData, payload, { firmaBuchen = false } = {}) {
   const teile = String(belegData.buchungstext || '').split(' · ').filter((t) => t !== '');
   if (!teile.includes(KU_STEUER_HINWEIS)) teile.push(KU_STEUER_HINWEIS);
   const firma = kuFirmenkunde(payload);
+  if (firma && firmaBuchen === true) {
+    const cent = kuAusgewiesenCent(payload);
+    const w = kuFirma14cHinweis(cent, belegData.bezahlt_am);
+    if (w) {
+      if (!teile.includes(w)) teile.push(w);
+      belegData.kuFirma14c = { ausgewiesene_steuer_cent: cent };
+      belegData.buchungstext = teile.join(' · ');
+      return { offen: false };
+    }
+  }
   if (firma) {
     if (!teile.includes(KU_FIRMA_HINWEIS)) teile.push(KU_FIRMA_HINWEIS);
     belegData.ust_unklar = true;
@@ -224,6 +256,17 @@ export function freigabeStand(bestaetigtAm, version) {
   if (freigabeGueltig(bestaetigtAm, version)) return 'gueltig';
   return (bestaetigtAm !== undefined && bestaetigtAm !== null && bestaetigtAm !== '') || (version !== undefined && version !== null && version !== '') ? 'veraltet' : 'keine';
 }
+// E7 mit Phase 2 W1: mischsatz_b und ku_firmenkunde (Kontenliste) mit EINER Lesung von config/features (dieselbe Anfrage wie mischsatzBSchalterAn). Fehler = beide aus.
+export async function kuE7SchalterStand({ token, fetchFn, uid }) {
+  try {
+    const fs = erzeugeSchicht({ token, fetchFn, budget: 1 });
+    const d = await fs.get(CONFIG_PFAD);
+    const c = configFuerKonto(configBereinigen(d ? d.daten : null), uid);
+    return { b: featureAktiv(c, FEATURE_MISCHSATZ_B) === true, kuFirma: featureAktiv(c, FEATURE_KU_FIRMENKUNDE) === true };
+  } catch { return { b: false, kuFirma: false }; }
+}
+export const FEATURE_KU_FIRMENKUNDE = 'ku_firmenkunde';
+
 // Beide Schalter mit EINER Lesung von config/features (fehlt, nicht lesbar, ungleich 'an' = aus).
 export async function mischsatzSchalterStand({ token, fetchFn, uid }) {
   try {

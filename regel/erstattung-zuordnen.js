@@ -11,7 +11,7 @@
 import * as Steuerkern from '../steuerkern/index.js';
 import {
   antwort, fehlerAntwort, grundpruefung, istObjekt, nurSchluessel, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, featureAusAntwort, jetztIso, schichtFuer, regelFehler, listeAlle,
-  ANFRAGE_ID_MUSTER, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_ERSTATTUNG_ALTFALL, kernOptionenFuerKontoLaden,
+  ANFRAGE_ID_MUSTER, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_ERSTATTUNG_ALTFALL, FEATURE_ERSTATTUNG_ALTFAELLE, FEATURE_ERSTATTUNG_ANTEILIG, kernOptionenFuerKontoLaden,
 } from './gemeinsam.js';
 import { schreibe, kodiereFelder, FirestoreFehler, BudgetFehler } from './firestore.js';
 import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
@@ -27,13 +27,24 @@ const istTag = (x) => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && 
 export function eingabeFehler(body) {
   if (body.aktion !== ZUORDNEN_AKTION) return 'AKTION_UNBEKANNT';
   // token setzt der Router bei jedem geschützten Pfad (wie bei klaerung_beleg, vierte Korrekturrunde H-1); es wird hier nicht verwendet
-  if (!nurSchluessel(body, ['aktion', 'anfrage_id', 'erstattung_id', 'ursprung_id', 'altfall_bestaetigt', 'duplikat_bestaetigt', 'userId', 'token'])) return 'SCHLUESSEL_UNBEKANNT';
+  if (!nurSchluessel(body, ['aktion', 'anfrage_id', 'erstattung_id', 'ursprung_id', 'altfall_bestaetigt', 'duplikat_bestaetigt', 'aufteilung', 'userId', 'token'])) return 'SCHLUESSEL_UNBEKANNT';
+  if (Object.hasOwn(body, 'aufteilung') && aufteilungFehler(body.aufteilung)) return 'AUFTEILUNG_UNGUELTIG';
   if (Object.hasOwn(body, 'altfall_bestaetigt') && typeof body.altfall_bestaetigt !== 'boolean' && body.altfall_bestaetigt !== undefined) return 'ALTFALL_BESTAETIGUNG_UNGUELTIG';
   if (Object.hasOwn(body, 'duplikat_bestaetigt') && typeof body.duplikat_bestaetigt !== 'boolean' && body.duplikat_bestaetigt !== undefined) return 'DUPLIKAT_BESTAETIGUNG_UNGUELTIG';
   if (!ANFRAGE_ID_MUSTER.test(String(body.anfrage_id || ''))) return 'ANFRAGE_ID_UNGUELTIG';
   for (const k of ['erstattung_id', 'ursprung_id']) if (typeof body[k] !== 'string' || !DOK_ID_MUSTER.test(body[k])) return 'BELEG_ID_UNGUELTIG';
   if (body.erstattung_id === body.ursprung_id) return 'BELEG_IDS_GLEICH';
   return null;
+}
+
+// Phase 2 W8 (Schalter erstattung_anteilig): bestätigte Aufteilung einer Erstattung zu einer Bestellung mit 19 und 7 % (Dialog A6). Nur die Form; ob sie zum Rest passt, prüft der Kern.
+// { verteilung: 'brutto_anteil' } oder { verteilung: 'positionen', positionen: [{ satz_bp: 1900 | 700, brutto_cent > 0 }] (höchstens 2) }
+function aufteilungFehler(a) {
+  if (!istObjekt(a) || !['brutto_anteil', 'positionen'].includes(a.verteilung)) return true;
+  if (!nurSchluessel(a, ['verteilung', 'positionen'])) return true;
+  if (a.verteilung === 'brutto_anteil') return Object.hasOwn(a, 'positionen');
+  if (!Object.hasOwn(a, 'positionen')) return false; // fehlt: der Kern lehnt ab (aufteilung_ungueltig)
+  return !Array.isArray(a.positionen) || a.positionen.length > 2 || a.positionen.some((p) => !istObjekt(p) || !nurSchluessel(p, ['satz_bp', 'brutto_cent']) || !Number.isSafeInteger(p.satz_bp) || !Number.isSafeInteger(p.brutto_cent) || p.brutto_cent <= 0);
 }
 
 // Gründe der Ablehnung, die im Zeitraum liegen: Antwort GESPERRT statt ZUORDNUNG_ABGELEHNT
@@ -45,8 +56,22 @@ const SPERR_GRUENDE = ['zeitraum_festgeschrieben'];
 // jeder Beleg, der schon eine Markierung trägt, sind keine Altfälle im Sinn dieser Öffnung (vorsichtige Variante, Frage im Bericht).
 const RUECKBUCHUNG_TEXT = /chargeback|r(ü|ue)ckbuchung|dispute/i;
 const ALTFALL_TEXTFELDER = ['buchungstext', 'bezeichnung', 'beschreibung', 'verwendungszweck', 'name'];
-function altfallPruefen(e, id) {
+// Phase 2 W3 (CF R2, Schalter erstattung_altfaelle, fehlt = aus): zusätzlich erkannt werden (a) Stripe-Erstattungen aus der Zeit vor dem Text „Stripe-Rückerstattung“ im buchungstext: Quelle
+// stripe_webhook UND (Name „Stripe-Rückerstattung“ ODER Kennung re_… am Anfang des buchungstext, so schreibt der Webhook seit refund.created); (b) Rückbuchungen von Mollie und SumUp
+// (Texte „Mollie-Rückbuchung“, „SumUp-Rückbuchung“ des Webhooks) als 'rueckbuchung_ok' (zuordenbar mit korrektur_art 'rueckbuchung'). Grundbedingungen wie beim Kern: Eingang, Satz 'keine'.
+const STRIPE_ALTFALL_NAME = 'Stripe-Rückerstattung';
+const STRIPE_RE_ANFANG = /^re_[A-Za-z0-9]+(\s|$)/;
+const RUECKBUCHUNG_QUELLE_TEXT = Object.freeze({ mollie_webhook: /^Mollie-R(ü|ue)ckbuchung\b/, sumup_webhook: /^SumUp-R(ü|ue)ckbuchung\b/ });
+function altfallPhase2(e) {
+  if (e.typ !== 'rechnung_eingehend' || String(e.mwst_satz === undefined || e.mwst_satz === null ? '' : e.mwst_satz).trim() !== 'keine') return 'keine';
+  const re = RUECKBUCHUNG_QUELLE_TEXT[e.quelle];
+  if (re && typeof e.buchungstext === 'string' && re.test(e.buchungstext)) return 'rueckbuchung_ok';
+  if (e.quelle === 'stripe_webhook' && (e.name === STRIPE_ALTFALL_NAME || (typeof e.buchungstext === 'string' && STRIPE_RE_ANFANG.test(e.buchungstext)))) return 'ok';
+  return 'keine';
+}
+function altfallPruefen(e, id, { phase2 = false } = {}) {
   if (e.erstattung_status !== undefined || e.erstattung_grund !== undefined || e.korrektur_art !== undefined || e.deleted === true || e.storniert === true) return 'keine';
+  if (phase2) { const p = altfallPhase2(e); if (p !== 'keine') return p; }
   let k = null;
   try { k = Steuerkern.kontextSchluessel({ ...e, id, steuer: undefined, schema_version: undefined }, null); } catch { k = null; }
   if (!k || k.art !== 'erstattung') return 'keine';
@@ -66,6 +91,8 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     const docs = await fs.batchGet([aktuellPfad(uid), CONFIG_PFAD, kopfPfad(uid), dokPfad(uid, body.erstattung_id), dokPfad(uid, body.ursprung_id)]);
     const config = configFuerKonto(configBereinigen(docs.get(CONFIG_PFAD)?.daten), uid);
     if (featureAktiv(config, FEATURE_ERSTATTUNG_KORREKTUR) !== true) return featureAusAntwort(cors);
+    const anteiligAn = featureAktiv(config, FEATURE_ERSTATTUNG_ANTEILIG) === true; // Phase 2 W8, fehlt = aus
+    if (Object.hasOwn(body, 'aufteilung') && !anteiligAn) return fehlerAntwort(400, 'SCHLUESSEL_UNBEKANNT', cors); // ohne Schalter wie bisher
     if (!(await agbZustimmungAb(uid, AGB_FASSUNG_RELEASE_B, { fs, streng: true }))) return featureAusAntwort(cors);
     // Stufe 2b-II (W4): Kern-Optionen des Kontos (plattform_erstattung: Restbetragsregel und Kleinunternehmer, fremdwaehrung: Erstattung in Fremdwährung), dieselben wie beim Webhook
     const optionen = await kernOptionenFuerKontoLaden(uid, config, { fs, streng: true });
@@ -78,14 +105,15 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     const e = istObjekt(erst.daten) ? erst.daten : {};
     if (e.typ !== 'rechnung_eingehend' || !PLATTFORM_QUELLEN.includes(e.quelle) || e.deleted === true || e.storniert === true) return fehlerAntwort(409, 'KEINE_ERSTATTUNG', cors);
     const abgelehnt0 = (grund, periode = null) => (SPERR_GRUENDE.includes(grund) ? fehlerAntwort(409, 'GESPERRT', cors, { grund, ...(periode ? { periode_id: periode } : {}) }) : fehlerAntwort(409, 'ZUORDNUNG_ABGELEHNT', cors, { grund }));
-    let altfall = false;
+    let altfall = false; let altfallRueckbuchung = false;
     if (e.erstattung !== true) {
       // BC (Notaus nach BA-M3): der Weg für Altfälle ohne Kennzeichen hat einen eigenen serverseitigen Schalter (fehlt = aus), unabhängig vom App-Schalter; Fälle mit Kennzeichen bleiben unberührt
       if (body.altfall_bestaetigt === true && featureAktiv(config, FEATURE_ERSTATTUNG_ALTFALL) !== true) return featureAusAntwort(cors);
-      const a = body.altfall_bestaetigt === true ? altfallPruefen(e, body.erstattung_id) : 'keine';
+      const a = body.altfall_bestaetigt === true ? altfallPruefen(e, body.erstattung_id, { phase2: featureAktiv(config, FEATURE_ERSTATTUNG_ALTFAELLE) === true }) : 'keine';
       if (a === 'rueckbuchung') return abgelehnt0('altfall_rueckbuchung');
-      if (a !== 'ok') return fehlerAntwort(409, 'KEINE_ERSTATTUNG', cors);
+      if (a !== 'ok' && a !== 'rueckbuchung_ok') return fehlerAntwort(409, 'KEINE_ERSTATTUNG', cors);
       altfall = true;
+      if (a === 'rueckbuchung_ok') altfallRueckbuchung = true;
     }
     // Vierte Korrekturrunde M-2: "zugeordnet" ist nur eine Erstattung mit Markierung 'zugeordnet' oder ein echter Korrekturbeleg (gutschrift_erteilt mit Bezug). Jeder andere Steuerteil
     // (meist UNBEKANNT aus der Umstellung bei Kern-Modus an, aber auch eine vom Nutzer gewählte Einstufung wie Vorsteuer) ist keine Zuordnung und wird unter der updateTime-Vorbedingung
@@ -126,7 +154,7 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
         if (treffer.length) return abgelehnt('zeitraum_festgeschrieben', ersteFestePeriode(treffer));
       } catch (err) { if (err instanceof BudgetFehler) throw err; return fehlerAntwort(503, 'LESEFEHLER', cors); }
     }
-    const art = e.korrektur_art === 'rueckbuchung' ? 'rueckbuchung' : 'erstattung';
+    const art = e.korrektur_art === 'rueckbuchung' || altfallRueckbuchung ? 'rueckbuchung' : 'erstattung';
     const basis = { erstattung: true, korrektur_art: art, ...(typeof e.plattform_ref === 'string' && e.plattform_ref ? { plattform_ref: e.plattform_ref } : {}), datum: tag };
     // AV-M2: dieselbe Erstattung (gleiche plattform_ref) ist schon einem Verkauf zugeordnet (auch einem anderen): nicht doppelt mindern. Gleiches Original: korrekturBauen (Grund duplikat_erstattung).
     // A-1 / A-2: eine MÖGLICHE Doppelung (gleiche Referenz einer strengen Plattform mit gleichem Betrag und Tag, oder gleicher Betrag und Tag ohne Referenz, wie bei echten Altfällen) ist eine Rückfrage:
@@ -144,11 +172,13 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
         if (duplikatModus === 'bestaetigt' && ein) uebergangen = ein;
       }
     } catch (err) { if (err instanceof BudgetFehler) throw err; return fehlerAntwort(503, 'LESEFEHLER', cors); }
-    const r = await korrekturBauen({
+    const r = await korrekturBauen({ vonHand: true, // CU H-3: von Hand zugeordnet (Global-e-Original mit geändertem Betrag: Obergrenze bleibt der gebuchte Betrag)
+     
       fs, uid, profil, docId: body.erstattung_id, tag, cent, art, bezugRef: typeof o.plattform_ref === 'string' ? o.plattform_ref : null,
       orig: { id: body.ursprung_id, daten: o }, erst: { betrag: e.betrag, quelle: e.quelle, createdAt: e.createdAt, buchungstext: e.buchungstext, name: e.name, absender: e.absender },
-      felder: kodiereFelder(e), zeit, basis, optionen, fremdErst, duplikatModus,
+      felder: kodiereFelder(e), zeit, basis, optionen, fremdErst, duplikatModus, ...(anteiligAn ? { anteilig: { aufteilung: istObjekt(body.aufteilung) ? body.aufteilung : null } } : {}),
     });
+    if (r.grund === 'aufteilung_offen') return fehlerAntwort(409, 'ZUORDNUNG_ABGELEHNT', cors, { grund: r.grund, rest_je_satz: r.rest_je_satz }); // W8: Ausweg Aufteilung bestätigen
     if (r.grund === GRUND_DUPLIKAT || r.grund === GRUND_MOEGLICHES_DUPLIKAT) return antwortDuplikat(r.grund);
     if (r.grund) return r.grund === 'lesefehler' ? fehlerAntwort(503, 'LESEFEHLER', cors) : abgelehnt(r.grund, r.periode_id || null);
     if (r.duplikat_einstufung) uebergangen = (uebergangen === 'gleiche_ref' || r.duplikat_einstufung === 'gleiche_ref') ? 'gleiche_ref' : (uebergangen || r.duplikat_einstufung);

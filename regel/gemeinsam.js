@@ -53,7 +53,7 @@ export const CONFIG_PFAD = 'config/features';
 export const KERN_MAX_WERTE = ['aus', 'schatten', 'an'];
 export const FEATURE_WERTE = ['aus', 'an'];
 export const FEATURE_NAME_MUSTER = /^[a-z][a-z0-9_]{0,39}$/;
-export const FEATURES_MAX = 50; // 02.12.2026 (P5b Einbau, 36. App-Feature bericht_zeilen_entscheiden): von 40 auf 50, wie in scripts/test-features-anzahl.mjs der App verlangt (Reserve 5)
+export const FEATURES_MAX = 64; // 04.12.2026 (CU M-5: 45 App- plus 6 reine Worker-Namen = 51): von 50 auf 64. Davor 02.12.2026 (P5b Einbau, 36. App-Feature bericht_zeilen_entscheiden): von 40 auf 50, wie in scripts/test-features-anzahl.mjs der App verlangt (Reserve 5)
 // Diese Funktionen hängen am Kern und gehen bei kern_max 'aus' mit aus
 // KASSE-P1b: auch das Kassenbuch (Tagesabschluss-Belege sind reine Kern-Belege v2, ohne Kern gäbe es keine Wirkung)
 // Stufe 2b-II (W6): auch fremdwaehrung (Umrechnung und Kursdifferenz sind Kern-Wirkungen K5 bis K8). ust_kurse (Kurstabelle) hängt nicht am Kern: sie hat keine Zahlenwirkung.
@@ -126,7 +126,7 @@ export async function agbZustimmungAb(uid, mindest, { token, fetchFn, fs: schich
 // FIX-EB (G-EB F1/F4): Kern-Optionen eines Kontos an EINER Stelle (Festschreibung und Sperrprüfung beim Schreiben): config/features plus Zustimmung
 // je Konto aus agb_zustimmung (dieselbe Quelle wie der Lader der App). Eine Unteranfrage nur, wenn eine Release-B-Regel global an ist.
 export async function kernOptionenFuerKontoLaden(uid, config, { fs, streng = false, fassungC = AGB_FASSUNG_RELEASE_C } = {}) {
-  config = configFuerKonto(config, uid); // Phase-1-Nachtrag H3: Kontenliste (fremdwaehrung, erstattung_korrektur); ohne Liste dasselbe Objekt, mehrfach angewandt gleich
+  config = configFuerKonto(config, uid); // Phase-1-Nachtrag H3 und W-1: Kontenlisten (auch ausland) gelten für die Kern-Optionen je Konto; idempotent, ohne Liste dasselbe Objekt
   if (!(fassungC && regelAn(config, FEATURES_AGB_RELEASE_C))) {
     const zustimmung = kernOptionenBrauchenZustimmung(config, { fassungC: null }) ? await agbZustimmungAb(uid, AGB_FASSUNG_RELEASE_B, { fs, streng }) : false;
     return kernOptionenFuerKonto(config, zustimmung, { fassungC });
@@ -224,7 +224,10 @@ export const FEATURES_PHASE2 = Object.freeze(['reise_nachbuchen', 'korrektur_gef
 // features_konten unverändert (configFuerKonto gibt dasselbe Objekt zurück); die Liste schaltet nie etwas ein. Die Kern-Optionen eines Kontos folgen ihr (kernOptionenFuerKontoLaden).
 // Gleich der Liste im Lader der App (regel/loader.js FEATURES_KONTEN, Paritätstest scripts/test-p1nachtrag-app.mjs). bericht_lesen liest nur die App.
 export const FEATURES_KONTEN_SCHALTER = Object.freeze(['integrationen_verwalten', 'fremdwaehrung_sperre', 'fremdwaehrung', 'ust_kurse', 'erstattung_korrektur', 'erstattung_altfall', 'mischsatz', 'mischsatz_b', 'bericht_lesen', 'bericht_buchen', 'bericht_zeilen_entscheiden']);
-export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG, ...FEATURES_KONTEN_SCHALTER, ...FEATURES_PHASE2]);
+// Kern-Wunsch W-1 (Worker-Teil, Fixrunde CU): Kontenliste für Funktionen hinter einer Kern-Option (ausland = rc_eingang). Wirkt auf die Kern-Optionen je Konto (kernOptionenFuerKontoLaden).
+// ACHTUNG Drehbuch: eine Liste für ausland erst setzen, wenn die App sie auch je Konto anwendet (A, normiereKonten/kernOptionen), sonst weichen die Kern-Optionen ab (KERN_OPTIONEN_ABWEICHUNG).
+export const FEATURES_KONTEN_OPTIONEN = Object.freeze(['ausland']);
+export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG, ...FEATURES_KONTEN_SCHALTER, ...FEATURES_PHASE2, ...FEATURES_KONTEN_OPTIONEN]);
 // Mindestfassung der Nutzungsbedingungen für den Berichtsimport (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS und Kassenbuch). Datenvertrag 7.1 Schritt 4: FAIL-CLOSED:
 // null (leer) schaltet nichts frei, der Endpunkt antwortet 403 AGB_FASSUNG. Die Paid-Start-Fassung bestimmen Jona und B2 (Frage O5); sie wird hier an EINER Stelle gesetzt.
 export const AGB_MINDESTFASSUNG_BERICHT = null;
@@ -248,6 +251,12 @@ export const FEATURE_FREMDWAEHRUNG_SPERRE = 'fremdwaehrung_sperre';
 // Notaus nur für den Altfall-Weg von erstattung_zuordnen (altfall_bestaetigt: true, Beleg ohne Kennzeichen erstattung: true). Fehlt der Name oder ist die Konfig nicht lesbar = aus
 // (nicht in FEATURE_STANDARD); wirkt zusätzlich zu erstattung_korrektur und nur auf diesen Weg. Fälle mit Kennzeichen hängen davon nicht ab. Kein Eintrag in FEATURES_*: schaltet nichts anderes.
 export const FEATURE_ERSTATTUNG_ALTFALL = 'erstattung_altfall';
+// Phase 2 W3 (CF R2): Erkennung weiterer Altfälle (Stripe über Name/re_, Rückbuchungen Mollie/SumUp) und Text „Stripe-Rückerstattung“ an neuen Stripe-Erstattungen. Name aus FEATURES_PHASE2 (Kontenliste).
+export const FEATURE_ERSTATTUNG_ALTFAELLE = 'erstattung_altfaelle';
+// Phase 2 W8 (P4): Erstattung zu einer Bestellung mit 19 und 7 % je Satz buchen. Name aus FEATURES_PHASE2 (Kontenliste).
+export const FEATURE_ERSTATTUNG_ANTEILIG = 'erstattung_anteilig';
+// Phase 2 W6 (K3-W): 0-%-Teil einer Bestellung als eigener Beleg (beleg_klaeren null_teil). Name aus FEATURES_PHASE2 (Kontenliste).
+export const FEATURE_K3_NULL_TEIL = 'k3_null_teil';
 // Projekt Integrationen, Phase 1 Paket 2 (Mischsätze, Variante A): Schalter 'mischsatz'. Fehlt oder nicht lesbar = aus (featureAktiv, nicht in FEATURE_STANDARD). Aus: Plattform-Belege mit mehreren
 // Steuersätzen (oder einem Satz, der von der Integrationseinstellung abweicht) bekommen wie bisher den Satz der Einstellung. An: der Beleg bleibt offen ('gemischt' bzw. Satz offen, mit Hinweis).
 // Ohne AGB-Bindung (es wird nichts gerechnet, nur nichts geraten), nur im Worker gelesen; die App liest den Namen nicht (sie reagiert auf die Daten 'gemischt'). Kein Eintrag in FEATURES_*.

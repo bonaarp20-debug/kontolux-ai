@@ -346,7 +346,7 @@ test('Mehrzweck-Gutschein: der Verkauf steht auf Erlöse 8200 (SKR04 4200) gegen
   const r = await w.exp();
   const gm = r.zeilen.filter((x) => /Mehrzweck/.test(x[13]));
   assert.deepEqual(gm.map((x) => [x[0], x[1], x[6], x[7], x[8]]).sort(), [['20,00', 'S', '1360', '8200', ''], ['50,00', 'S', '1000', '8200', '']].sort());
-  assert.match(r.warnung, /Mehrzweck-Gutscheinen.*8200.*Steuerberater/);
+  assert.match(r.warnung, /Mehrzweck-Gutscheinen.*8200.*Kontenplan/);
 });
 
 // A-H1 (Gegenlesung o-p1c): eine Einlösung von Mehrzweck-Gutscheinen nahm den ganzen Tagesbeleg aus dem Stapel. Jetzt stehen Bar, Karte, Erlöse und USt voll im Stapel,
@@ -361,7 +361,7 @@ test('A-H1: Einlösung eines Mehrzweck-Gutscheins bei einem Satz: Bar, Karte und
   assert.equal(k['8400'], -80000, 'Erlöse 800,00 brutto (Bar + Karte + Gutschein)');
   assert.equal(k['8200'], 10000);
   assert.equal(Object.values(k).reduce((a, b) => a + b, 0), 0, 'Soll gleich Haben');
-  assert.match(r.warnung, /1 Tagesabschluss\/-abschlüsse mit Einlösung von Mehrzweck-Gutscheinen \(zusammen 100,00 €\): K-THK-2026-0001.*8200.*Steuerberater/);
+  assert.match(r.warnung, /1 Tagesabschluss\/-abschlüsse mit Einlösung von Mehrzweck-Gutscheinen \(zusammen 100,00 €\): K-THK-2026-0001.*8200.*Kontenplan/);
   assert.doesNotMatch(r.warnung, /mehrzweck_einloesung/);
   // SKR04: 4200 an 4400
   const e4 = await welt({ skr: 'SKR04' });

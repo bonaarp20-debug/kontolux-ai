@@ -22,7 +22,8 @@ import { kontoAufListe } from './konten-hash.js'; // O18a N10
 export const KI_FEATURES = Object.freeze(['ausland', 'zahlung', 'korrektur', 'anlagegut', 'rechnung', 'erechnung', 'plattform', 'oss']);
 // W2-W3: 'kasse' ist ein Prompt-Feature ohne Abschnitt in KI_FEATURE_TEXTE (es ersetzt nur den Text KASSEN-TAGESBERICHT, kiKasseText) und hängt an der
 // AGB-Fassung des Kassenbuchs (AGB_MINDESTFASSUNG_KASSE), nicht an Release B; deshalb nicht in KI_FEATURES, aber im Stand.
-export const KI_STAND_NAMEN = Object.freeze([...KI_FEATURES, 'kasse']);
+// Phase 2 W9: 'ausland_ware' (Schalter wie beleg_klaeren, Name aus FEATURES_PHASE2) ersetzt im Modul rechnungen den Waren-Abbruch durch den Warenweg (worker.js kiRechnungenText); kein Abschnitt.
+export const KI_STAND_NAMEN = Object.freeze([...KI_FEATURES, 'kasse', 'ausland_ware']);
 export const KI_FEATURES_AUS = Object.freeze(Object.fromEntries(KI_STAND_NAMEN.map((n) => [n, false])));
 export const KI_FEATURES_AN = Object.freeze(Object.fromEntries(KI_STAND_NAMEN.map((n) => [n, true])));
 
@@ -33,7 +34,8 @@ export function kiFeatureStand(config) {
   if (!c) return KI_FEATURES_AUS;
   const kasse = featureAktiv(c, 'kasse') === true;
   // W3 Fix 3: Kontenliste des Kassenbuchs (config/features.features_konten.kasse) reicht der Stand an kiFeatureStandKonto weiter; ohne Liste kein weiterer Schlüssel
-  const konten = kasse && c.features_konten && c.features_konten.kasse ? { kasse_konten: c.features_konten.kasse } : {};
+  const konten = { ...(kasse && c.features_konten && c.features_konten.kasse ? { kasse_konten: c.features_konten.kasse } : {}),
+    ...(c.kern_max === 'an' && c.features.ausland_ware === 'an' && c.features_konten && c.features_konten.ausland_ware ? { ausland_ware_konten: c.features_konten.ausland_ware } : {}) }; // W9: Kontenliste wie kasse
   if (c.kern_max !== 'an') return kasse ? Object.freeze({ ...KI_FEATURES_AUS, kasse: true, ...konten }) : KI_FEATURES_AUS;
   return Object.freeze({ ...Object.fromEntries(KI_STAND_NAMEN.map((n) => [n, n === 'kasse' ? kasse : c.features[n] === 'an'])), ...konten });
 }
@@ -190,7 +192,8 @@ export async function kiFeatureStandKonto({ uid, stand, tokenFn, fetchFn, jetzt 
     const kasse = stand.kasse === true && okK === true && (!Array.isArray(stand.kasse_konten) || kontoAufListe(stand.kasse_konten, uid)); // W3 Fix 3: Kontenliste
     if (ok !== true) return kasse ? Object.freeze({ ...KI_FEATURES_AUS, kasse: true }) : KI_FEATURES_AUS;
     const ohneOss = okC === true || stand.oss !== true;
-    if (ohneOss && kasse === (stand.kasse === true)) return stand;
-    return Object.freeze({ ...stand, ...(ohneOss ? {} : { oss: false }), kasse });
+    const aw = stand.ausland_ware === true && (!Array.isArray(stand.ausland_ware_konten) || kontoAufListe(stand.ausland_ware_konten, uid)); // W9: Kontenliste
+    if (ohneOss && kasse === (stand.kasse === true) && aw === (stand.ausland_ware === true)) return stand;
+    return Object.freeze({ ...stand, ...(ohneOss ? {} : { oss: false }), kasse, ...(Object.hasOwn(stand, 'ausland_ware') ? { ausland_ware: aw } : {}) });
   } catch { return KI_FEATURES_AUS; }
 }

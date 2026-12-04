@@ -3,7 +3,7 @@
 // (updateTime, exists=false); bei Konflikt wiederholt der Aufrufer die ganze Prüfung (höchstens 3 Mal). Keine Beträge, Adressen oder Zeileninhalte in Logs und Audit (nur IDs, Tage, Zähler,
 // Feldnamen). Der Aufrufer (regel/plattformbericht.js) reicht die gemeinsamen Werkzeuge als Parameter w herein (kein Importkreis).
 import * as Steuerkern from '../steuerkern/index.js';
-import { antwort, fehlerAntwort, istObjekt, sha256Hex } from './gemeinsam.js';
+import { antwort, fehlerAntwort, istObjekt, sha256Hex, featureAktiv } from './gemeinsam.js';
 import { schreibe, zeitstempel, kodiereWert, dekodiereWert } from './firestore.js';
 import { auditKette, kopfPfad } from './audit.js';
 import { legacyHash, steuerGueltig } from './drift.js';
@@ -132,6 +132,20 @@ async function referenzierendeBelege(fs, uid, ids) {
   return [...out.values()];
 }
 export const ZURUECKZIEHEN_KORREKTUR_MELDUNG = 'Zu diesem Import gibt es schon eine Korrektur oder einen Storno in deinen Belegen, deshalb lässt er sich nicht zurückziehen. Die Korrektur zuerst löschen, danach geht der Rückzug. Liegt sie in einem festgeschriebenen Monat, den Monat zuerst entsperren; ist das nicht möglich, bleibt der Import dauerhaft nicht zurückziehbar. Es wurde nichts geändert.';
+// Phase 2 W4 (Schalter korrektur_gefuehrt, fehlt = aus; Kontenliste): je Korrektur die Zeiträume, in die sie wirkt, und die festgeschriebenen davon. Weg für den geführten Rückzug (A2):
+// 'entsperren' (zuerst den Zeitraum entsperren, dann löschen) oder 'loeschen'. Ohne Schalter kein Feld (Antwort byte-gleich). Wirft nie.
+export function korrekturZeitraeume(c, k, referenzen) {
+  try {
+    if (featureAktiv(c.config, 'korrektur_gefuehrt') !== true) return {};
+    const fest = Array.isArray(k.festPerioden) ? k.festPerioden : [];
+    const liste = [...referenzen].sort((a, b) => (a.id < b.id ? -1 : 1)).map((x) => {
+      const zeitraeume = wirkPerioden({ id: x.id, schema_version: 2, steuer: x.daten.steuer }, c.profil, k.kernOpt);
+      const festgeschrieben = zeitraeume.filter((p) => fest.includes(p));
+      return { id: x.id, zeitraeume, festgeschrieben, weg: festgeschrieben.length ? 'entsperren' : 'loeschen' };
+    });
+    return { korrektur_zeitraeume: liste };
+  } catch { return {}; }
+}
 export async function aktionZurueckziehen(c, w) {
   const { fs, uid, body: a, zeit, env } = c;
   const k = await w.kontextLesen(c, a.import_id);
@@ -227,7 +241,7 @@ export async function aktionZurueckziehen(c, w) {
   if (!probe.ok) {
     // Der Grund heißt korrektur_vorhanden nur, wenn es OHNE die Korrekturen der App gegangen wäre (sonst nennt die Meldung den falschen Weg)
     const ohneKorrekturen = referenzen.length ? gegenprobeRueckzug({ originale: stornos, stornos: gebildet, profil: c.profil, kernOpt: k.kernOpt }) : null;
-    if (referenzen.length && ohneKorrekturen.ok) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'korrektur_vorhanden', meldung: ZURUECKZIEHEN_KORREKTUR_MELDUNG, belege: referenzen.length, korrekturen: referenzen.map((x) => x.id).sort() });
+    if (referenzen.length && ohneKorrekturen.ok) return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'korrektur_vorhanden', meldung: ZURUECKZIEHEN_KORREKTUR_MELDUNG, belege: referenzen.length, korrekturen: referenzen.map((x) => x.id).sort(), ...korrekturZeitraeume(c, k, referenzen) });
     const offen = stornos.filter((s, i) => probe.uebrigIds.includes(s.id) || probe.uebrigIds.includes(gebildet[i].id));
     return fehl(c, 409, 'NICHT_ZURUECKZIEHBAR', { grund: 'kern_kann_nicht_spiegeln', meldung: ZURUECKZIEHEN_NICHT_MOEGLICH_MELDUNG, steuerfaelle: [...new Set(offen.map((s) => (s.daten.bericht_art === 'korrektur' ? 'KORREKTUR' : String(s.daten.steuer && s.daten.steuer.steuerfall))))].sort(), belege: offen.length });
   }
