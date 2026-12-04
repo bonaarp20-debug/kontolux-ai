@@ -13,7 +13,7 @@
 import * as Steuerkern from '../steuerkern/index.js';
 import {
   antwort, fehlerAntwort, grundpruefung, istObjekt, nurSchluessel, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, featureAusAntwort, jetztIso, schichtFuer, regelFehler,
-  listeAlle, ANFRAGE_ID_MUSTER, FEATURE_KLAERUNGSDIALOG, FEATURE_K3_NULL_TEIL,
+  listeAlle, ANFRAGE_ID_MUSTER, FEATURE_KLAERUNGSDIALOG, FEATURE_K3_NULL_TEIL, FEATURE_STEUERFREI_SPENDE,
 } from './gemeinsam.js';
 import { schreibe, FirestoreFehler, BudgetFehler } from './firestore.js';
 import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
@@ -51,7 +51,15 @@ const USTID_TEXT = /^[A-Za-z0-9 .-]{4,20}$/;
 const ustIdNorm = (x) => String(x).replace(/[\s.\-]/g, '').toUpperCase();
 const UST_ID_EU_FORMAT = /^(AT|BE|BG|CY|CZ|DK|EE|EL|ES|FI|FR|HR|HU|IE|IT|LT|LU|LV|MT|NL|PL|PT|RO|SE|SI|SK|XI)[0-9A-Z+*]{2,12}$/; // gleich Kern wirkung.js UST_ID_EU (Paritätstest p2-w9)
 const KANAL_EINLOESUNG = 'gutschein_einloesung'; // Kern K2.1 (tabellen.js KANAL_GUTSCHEIN_EINLOESUNG)
-const NULL_ARTEN = Object.freeze({ gutschein_mehrzweck: { steuerwahl: 'gutschein_mehrzweck', steuerfall: 'A_GUTSCHEIN_MEHRZWECK', text: 'Gutschein-Verkauf (Mehrzweck)' }, paragraf_12_3: { steuerwahl: 'inland_0_pv', steuerfall: 'A_INLAND_0_PV', text: 'Verkauf mit 0 % nach § 12 Abs. 3 UStG' } });
+const NULL_ARTEN = Object.freeze({ gutschein_mehrzweck: { steuerwahl: 'gutschein_mehrzweck', steuerfall: 'A_GUTSCHEIN_MEHRZWECK', text: 'Gutschein-Verkauf (Mehrzweck)', wirkung: 'keine_voranmeldung' }, paragraf_12_3: { steuerwahl: 'inland_0_pv', steuerfall: 'A_INLAND_0_PV', text: 'Verkauf mit 0 % nach § 12 Abs. 3 UStG', wirkung: 'kz_87' },
+  // PHASE2-L2 K2.4 (CK L5, Schalter steuerfrei_spende zusätzlich zu k3_null_teil): steuerfreier Umsatz nach § 4 Nr. 8 bis 29 UStG (Kz 48, Kern steuerfrei48Fehlt), nur mit Nummer und Bestätigung
+  steuerfrei_4_8_29: { steuerwahl: 'steuerfrei_4_8_29', steuerfall: 'A_STEUERFREI_4_8_29', text: 'Steuerfreier Umsatz nach § 4 Nr. 8 bis 29 UStG', wirkung: 'kz_48', k24: true },
+  // Durchlaufende Spende (§ 10 Abs. 1 S. 5 UStG, UStAE 10.4 Abs. 1-2; § 4 Abs. 3 S. 2 EStG): kein eigener Beleg; der Teil scheidet aus (Original gekürzt), nur mit beiden Bestätigungen
+  spende_durchlaufend: { steuerwahl: null, steuerfall: null, text: 'Durchlaufende Spende', wirkung: 'keine', k24: true, durchlaufend: true },
+});
+const K24_SCHLUESSEL = ['steuerfrei_bestaetigt', 'spende_name_betrag_bekannt', 'spende_kein_eigener_anspruch']; // PHASE2-L2 K2.4
+export const SPENDE_TEXT_VERSION = 'k24-1'; // Fassung der zwei Bestätigungstexte (UStAE 10.4 Abs. 2 S. 1) im Dialog
+const STEUERFREI_NUMMER = /^(8|9|1[0-9]|2[0-9])[a-z]?$/; // gleich Kern wirkung.js STEUERFREI_NUMMER
 export const MEHRZWECK_TEXT_VERSION = 'k3-1'; // Fassung des Bestätigungstextes im Dialog (A5); steht mit dem Datum am Dokument (bestaetigung_mehrzweck, Kern K2.1)
 export const geschwisterId = (id) => `${id}_n0`;
 // P5a Teil 2: Steuerarten, die ein Gebührenbeleg aus dem Bericht beim Klären annimmt (Reverse Charge und UNKLAR nicht)
@@ -123,21 +131,22 @@ export function versandAusPlattform(pd, betragCent) {
 // ---------------------------------------------------------------------------------------------
 // Eingabe (rein): Form der Anfrage. Ergebnis null oder Fehlercode (400).
 // ---------------------------------------------------------------------------------------------
-export function eingabeFehler(body, { k3 = false, aw = false } = {}) {
+export function eingabeFehler(body, { k3 = false, aw = false, k24 = false } = {}) {
   if (body.aktion !== BELEG_KLAEREN_AKTION) return 'AKTION_UNBEKANNT';
-  if (!nurSchluessel(body, [...SCHLUESSEL, ...(k3 ? K3_SCHLUESSEL : []), ...(aw ? AW_SCHLUESSEL : [])])) return 'SCHLUESSEL_UNBEKANNT';
+  if (!nurSchluessel(body, [...SCHLUESSEL, ...(k3 ? K3_SCHLUESSEL : []), ...(aw ? AW_SCHLUESSEL : []), ...(k3 && k24 ? K24_SCHLUESSEL : [])])) return 'SCHLUESSEL_UNBEKANNT';
   if (!ANFRAGE_ID_MUSTER.test(String(body.anfrage_id || ''))) return 'ANFRAGE_ID_UNGUELTIG';
   if (typeof body.beleg_id !== 'string' || !DOK_ID_MUSTER.test(body.beleg_id)) return 'BELEG_ID_UNGUELTIG';
   if (body.update_time !== undefined && (typeof body.update_time !== 'string' || body.update_time.length > 40)) return 'UPDATE_TIME_UNGUELTIG';
   const vorschau = body.modus === 'vorschau';
   if (body.modus !== undefined && !vorschau) return 'MODUS_UNGUELTIG';
   if (!vorschau && body.bestaetigt !== true) return 'BESTAETIGUNG_FEHLT';
-  for (const kf of ['nur_nutzerwerte', 'ku_warnung_bestaetigt', 'abweichung_bestaetigt', 'datum_abweichung_bestaetigt', 'land_unbekannt_bestaetigt', 'einzelbelege_ok', 'doppelt_anderer_verkauf_bestaetigt', 'anbieter_ausland_bestaetigt', ...(k3 ? K3_SCHLUESSEL : []), ...(aw ? AW_SCHLUESSEL : [])]) if (body[kf] !== undefined && typeof body[kf] !== 'boolean') return 'ANGABEN_UNGUELTIG';
+  for (const kf of ['nur_nutzerwerte', 'ku_warnung_bestaetigt', 'abweichung_bestaetigt', 'datum_abweichung_bestaetigt', 'land_unbekannt_bestaetigt', 'einzelbelege_ok', 'doppelt_anderer_verkauf_bestaetigt', 'anbieter_ausland_bestaetigt', ...(k3 ? K3_SCHLUESSEL : []), ...(aw ? AW_SCHLUESSEL : []), ...(k3 && k24 ? K24_SCHLUESSEL : [])]) if (body[kf] !== undefined && typeof body[kf] !== 'boolean') return 'ANGABEN_UNGUELTIG';
   const a = body.angaben;
   if (!istObjekt(a) || !nurSchluessel(a, [...ANGABEN_SCHLUESSEL, ...(k3 ? ['null_teil', 'einloesung_cent'] : []), ...(aw ? ['ausland_ware'] : [])])) return 'ANGABEN_UNGUELTIG';
   if (a.einloesung_cent !== undefined && (!ganz(a.einloesung_cent, 1, CENT_MAX) || a.gebuehr_steuerart !== undefined)) return 'ANGABEN_UNGUELTIG'; // W7
   const nt = a.null_teil;
-  if (nt !== undefined && (!istObjekt(nt) || !nurSchluessel(nt, ['art', 'brutto_cent']) || typeof nt.art !== 'string' || nt.art.length > 40 || !ganz(nt.brutto_cent, 1, CENT_MAX) || a.ku_einnahme !== undefined || a.gebuehr_steuerart !== undefined)) return 'ANGABEN_UNGUELTIG';
+  if (nt !== undefined && nt !== null && istObjekt(nt) && nt.nummer !== undefined && (!k24 || typeof nt.nummer !== 'string' || nt.nummer.length > 4)) return 'ANGABEN_UNGUELTIG'; // PHASE2-L2 K2.4
+  if (nt !== undefined && (!istObjekt(nt) || !nurSchluessel(nt, ['art', 'brutto_cent', ...(k24 ? ['nummer'] : [])]) || typeof nt.art !== 'string' || nt.art.length > 40 || !ganz(nt.brutto_cent, 1, CENT_MAX) || a.ku_einnahme !== undefined || a.gebuehr_steuerart !== undefined)) return 'ANGABEN_UNGUELTIG';
   if (a.ku_einnahme !== undefined && (a.ku_einnahme !== true || a.positionen !== undefined)) return 'ANGABEN_UNGUELTIG'; // K2: Kleinunternehmer-Einnahme hat keine Sätze
   if (a.gebuehr_steuerart !== undefined) return typeof a.gebuehr_steuerart === 'string' && a.gebuehr_steuerart.length <= 40 && Object.keys(a).length === 1 ? versandFehler(body) : 'ANGABEN_UNGUELTIG'; // Gebührenbeleg: nur die Steuerart
   if (typeof a.rechnungsdatum !== 'string' || !TAG.test(a.rechnungsdatum)) return 'ANGABEN_UNGUELTIG';
@@ -200,7 +209,7 @@ async function gutscheinSaldo(fs, uid, id) {
     return { verkauft_cent, eingeloest_cent };
   } catch { return null; }
 }
-const nullBestaetigungDok = (b) => (b && b.bestaetigung_mehrzweck ? { bestaetigung_mehrzweck: b.bestaetigung_mehrzweck } : {});
+const nullBestaetigungDok = (b) => (b && b.bestaetigung_mehrzweck ? { bestaetigung_mehrzweck: b.bestaetigung_mehrzweck } : b && b.steuerfrei_nummer ? { steuerfrei_nummer: b.steuerfrei_nummer, bestaetigung: b.bestaetigung } : {}); // PHASE2-L2 K2.4: Nummer und Bestätigung am Dokument
 // W6: Zahlungen des Belegs auf einen Teil umlegen: nur eindeutig (genau eine Zahlung über den ganzen Betrag oder keine), sonst null (nie geraten)
 function zahlungenFuerTeil(zahlungen, brutto, teil) {
   const z = Array.isArray(zahlungen) ? zahlungen : [];
@@ -215,6 +224,7 @@ function zahlungenFuerTeil(zahlungen, brutto, teil) {
 // ---------------------------------------------------------------------------------------------
 export function klaerungBauen(uid, id, dok, angaben, kontext) {
   const { k3 = false, mehrzweckBestaetigt = false, p123Bestaetigt = false, geschwister = null, einlSaldo = null, einlUeberBestaetigt = false } = kontext; // Phase 2 W6; Integration CS S-7
+  const { k24 = false, steuerfreiBestaetigt = false, spendeNameBetrag = false, spendeKeinAnspruch = false } = kontext; // PHASE2-L2 K2.4
   const { awAn = false, awNachweis = false, awZm = false, awGlobalE = false } = kontext; // Phase 2 W9; CU S-1
   const aw = angaben.ausland_ware !== undefined ? angaben.ausland_ware : null;
   const awArt = aw ? AW_ARTEN[aw.art] : null;
@@ -325,12 +335,21 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   const ntArt = nt ? NULL_ARTEN[nt.art] : null;
   if (nt && !k3) return nein('null_prozent_nicht_unterstuetzt');
   if (nt && !ntArt) return nein('null_art_unzulaessig');
+  if (nt && ntArt.k24 && !k24) return nein('null_art_unzulaessig'); // PHASE2-L2 K2.4: nur mit Schalter steuerfrei_spende
+  const ntNummer = nt && nt.art === 'steuerfrei_4_8_29' && typeof nt.nummer === 'string' ? nt.nummer.trim().toLowerCase() : null;
+  if (nt && nt.art === 'steuerfrei_4_8_29' && !(ntNummer && STEUERFREI_NUMMER.test(ntNummer))) return nein('steuerfrei_nummer_fehlt');
+  if (nt && nt.art !== 'steuerfrei_4_8_29' && nt.nummer !== undefined) return nein('null_art_unzulaessig');
   const nurNull = !!nt && Array.isArray(angaben.positionen) && angaben.positionen.length === 0;
+  const spende = !!nt && ntArt.durchlaufend === true; // PHASE2-L2 K2.4: durchlaufende Spende, kein eigener Beleg
+  if (spende && nurNull) return nein('spende_ganze_bestellung');
   const restBrutto = nt ? brutto - nt.brutto_cent : brutto;
   if (nt && (nurNull ? restBrutto !== 0 : restBrutto <= 0)) return nein('summe_passt_nicht');
   if (nt && !vorschau && nt.art === 'gutschein_mehrzweck' && mehrzweckBestaetigt !== true) return nein('mehrzweck_bestaetigung_fehlt');
   if (nt && !vorschau && nt.art === 'paragraf_12_3' && p123Bestaetigt !== true) return nein('paragraf_12_3_bestaetigung_fehlt');
-  if (nt && !nurNull && geschwister) return nein('geschwister_vorhanden');
+  if (nt && !vorschau && nt.art === 'steuerfrei_4_8_29' && steuerfreiBestaetigt !== true) return nein('steuerfrei_bestaetigung_fehlt');
+  // UStAE 10.4 Abs. 2 S. 1: durchlaufend nur, wenn Name und Betrag gegenseitig bekannt sind und du keinen eigenen Anspruch hast; fehlt eine Bestätigung: Prüfen mit Weg (App), nichts gebucht
+  if (spende && !vorschau && (spendeNameBetrag !== true || spendeKeinAnspruch !== true)) return nein('spende_bestaetigung_fehlt');
+  if (nt && !nurNull && !spende && geschwister) return nein('geschwister_vorhanden');
   // Phase 2 W7 (K3-E, BP-k3 3.10): Teil der Bestellung, den der Kunde mit einem schon als Mehrzweck-Verkauf gebuchten Gutschein bezahlt hat (Angabe des Nutzers, nie geraten).
   // Zahlung mit Kanal gutschein_einloesung (Kern K2.1): Umsatzsteuer wie eine Zahlung, kein zweiter EÜR-Zufluss (§ 3 Abs. 15 UStG; § 11 Abs. 1 EStG).
   const einl = angaben.einloesung_cent !== undefined ? angaben.einloesung_cent : null;
@@ -390,7 +409,7 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
       if (!z || z.betrag_cent !== restBrutto) throw new Error('zahlungen');
       ein.zahlungen = [...(restBrutto - einl > 0 ? [{ ...z, betrag_cent: restBrutto - einl }] : []), { ...z, betrag_cent: einl, kanal: KANAL_EINLOESUNG }];
     }
-    if (nurNull) Object.assign(ein, nullBestaetigung);
+    if (nurNull) Object.assign(ein, nullEingabe);
     if (aw) {
       const { land: _l, ust_id: _u, gebiet: _g, ...gpRest } = istObjekt(ein.gegenpartei) ? ein.gegenpartei : {}; // eslint-disable-line no-unused-vars
       ein.gegenpartei = { ...gpRest, land: aw.land, ...(awUid ? { ust_id: awUid } : {}) };
@@ -399,7 +418,8 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
     }
     return Steuerkern.normalisiereEingabe(ein, { profil, stichtag: heute });
   };
-  const nullBestaetigung = !nt ? {} : nt.art === 'gutschein_mehrzweck' ? { bestaetigung_mehrzweck: { datum: heute, text_version: MEHRZWECK_TEXT_VERSION } } : { bestaetigung_12_abs_3: true };
+  const nullBestaetigung = !nt || spende ? {} : nt.art === 'gutschein_mehrzweck' ? { bestaetigung_mehrzweck: { datum: heute, text_version: MEHRZWECK_TEXT_VERSION } } : nt.art === 'steuerfrei_4_8_29' ? { steuerfrei_nummer: ntNummer, bestaetigung: { steuerfrei_4_8_29: true, datum: heute } } : { bestaetigung_12_abs_3: true };
+  const nullEingabe = nullBestaetigung.steuerfrei_nummer ? {} : nullBestaetigung; // K2.4: Nummer und Bestätigung nur am Dokument (Kern liest sie dort)
   let r;
   try { r = kernLauf(re, le); } catch (err) { return nein(err && err.message === 'zahlungen' ? 'zahlungen_unklar' : 'kern_fehler'); }
   const neu = r && r.beleg;
@@ -413,11 +433,11 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   // W6: Geschwister <id>_n0 mit dem 0-%-Teil (gleicher Kern-Weg, Steuerfall nur mit der Bestätigung am Dokument)
   const sid = geschwisterId(id);
   let neuG = null;
-  if (nt && !nurNull) {
+  if (nt && !nurNull && !spende) {
     try {
       const z = zahlungenFuerTeil(klaerungEingabe(sid, s, ntArt.steuerwahl).zahlungen, brutto, nt.brutto_cent);
       if (!z) return nein('zahlungen_unklar');
-      const einG = { ...klaerungEingabe(sid, s, ntArt.steuerwahl), rechnungsdatum: re, leistungsdatum: le, betrag: { cent: nt.brutto_cent, art: 'brutto' }, zahlungen: z, ...nullBestaetigung };
+      const einG = { ...klaerungEingabe(sid, s, ntArt.steuerwahl), rechnungsdatum: re, leistungsdatum: le, betrag: { cent: nt.brutto_cent, art: 'brutto' }, zahlungen: z, ...nullEingabe };
       delete einG.leistung; delete einG.kategorie;
       const rg = Steuerkern.normalisiereEingabe(einG, { profil, stichtag: heute });
       neuG = rg && rg.beleg;
@@ -426,7 +446,9 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
       if (((vg && vg.blocker) || []).length) return nein('kern_ungueltig', { blocker: [...new Set(vg.blocker.map((x) => x && x.code).filter((c) => typeof c === 'string'))].slice(0, 10) });
     } catch { return nein('kern_fehler'); }
   }
-  const gruppe = nt && !nurNull ? { id, gesamt_cent: brutto, teile: [id, sid] } : null;
+  const gruppe = nt && !nurNull && !spende ? { id, gesamt_cent: brutto, teile: [id, sid] } : null;
+  // PHASE2-L2 K2.4: durchlaufende Spende am Original (Daten, nie im Steuerteil); das Original zählt nur den Rest (Rücknahme stellt alles her)
+  const spendeDok = spende ? { betrag: restBrutto / 100, spende_durchlaufend: { brutto_cent: nt.brutto_cent, gesamt_cent: brutto, datum: heute, text_version: SPENDE_TEXT_VERSION, name_betrag_bekannt: true, kein_eigener_anspruch: true } } : {};
   // W9: Daten am Dokument (Kern -30 FELDER_KERN30: bestaetigung, eigene_ust_id), nie im Steuerteil
   const awDok = aw ? { bestaetigung: { [awArt.nachweis]: true, datum: heute }, ...(aw.eigene_ust_id !== undefined && awArt.lage === 'eu' ? { eigene_ust_id: ustIdNorm(aw.eigene_ust_id) } : {}) } : {};
 
@@ -464,15 +486,15 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   // Festschreibung: nie in einen festgeschriebenen oder gerade gesperrten Zeitraum hinein ändern (auch die Vorschau meldet es schon)
   if (festPerioden.length) {
     const vorher = wirkPerioden({ steuer: s }, profil, kernOptionen);
-    const nachher = wirkPerioden({ ...neu, ...nullBestaetigung, ...awDok, ...(gruppe ? { klaerung_gruppe: { ...gruppe, rolle: 'rest' } } : {}) }, profil, kernOptionen);
-    const geschw = neuG ? wirkPerioden({ ...neuG, ...nullBestaetigung, klaerung_gruppe: { ...gruppe, rolle: 'null', art: nt.art } }, profil, kernOptionen) : []; // W6: beide Teile, nie halb
+    const nachher = wirkPerioden({ ...neu, ...(nurNull ? nullBestaetigungDok(nullBestaetigung) : {}), ...awDok, ...(gruppe ? { klaerung_gruppe: { ...gruppe, rolle: 'rest' } } : {}) }, profil, kernOptionen);
+    const geschw = neuG ? wirkPerioden({ ...neuG, ...nullBestaetigungDok(nullBestaetigung), klaerung_gruppe: { ...gruppe, rolle: 'null', art: nt.art } }, profil, kernOptionen) : []; // W6: beide Teile, nie halb
     if ([...vorher, ...nachher, ...geschw].some((p) => festPerioden.includes(p))) return nein('zeitraum_festgeschrieben', { gesperrt: true });
   }
   if (vorschau) return { code: 'vorschau', vorschau: { steuerfall: neu.steuer.steuerfall, positionen: ergebnisPos, summe: neu.steuer.summe, rechnungsdatum: re, leistungsdatum: le, abweichungen_zur_plattform: abweichungen, quelle_vorbelegung: plattformPos.length ? 'plattform' : null, nur_nutzerwerte: !!pdGrund, ...(kat !== undefined ? { kategorie: kat } : {}),
     abweichung_bestaetigung_noetig: ustNiedriger, datum_abweichung_bestaetigung_noetig: datumAbweichung, ...(anbieterAusland ? { anbieter_land: anbieterLand, anbieter_ausland_bestaetigung_noetig: true } : {}), ...(doppeltAktiv && doppeltNetz ? { doppelt_bestaetigung_noetig: true } : {}), ...(einnahmeOk && bericht.netzNoetig ? { einzelbelege_bestaetigung_noetig: true } : {}), ...(einnahmeOk ? { bericht: { tag: bericht.tag, land: bericht.land, zahlungen: bericht.zahlungen, land_bestaetigung_noetig: landUnbekannt } } : {}), ...(datumAbweichung ? { referenz_datum: referenz } : {}), ...(hinweisAusland ? { hinweis_ausland_ungeprueft: true } : {}), ...(geb ? { gebuehr_steuerart: angaben.gebuehr_steuerart } : {}), ...(ku ? { ku_einnahme: true, warnung_14c: warn14 } : {}),
     ...(einl !== null ? { einloesung_cent: einl, ...(einlUeber ? { einloesung_ueber_verkauf: { verkauft_cent: einlSaldo.verkauft_cent, eingeloest_cent: einlSaldo.eingeloest_cent }, bestaetigung_einloesung_noetig: true } : {}) } : {}),
     ...(aw ? { ausland_ware: { art: aw.art, kz: awArt.kz, bestaetigungen_noetig: [...(awArt.lage === 'eu' ? ['nachweis_bestaetigt', 'zm_bestaetigt'] : ['nachweis_bestaetigt']), ...(geVerdacht ? ['global_e_bestaetigt'] : [])], ...(geVerdacht ? { global_e: true, betrag_cent: brutto } : {}) } } : {}),
-    ...(nt ? { null_teil: { steuerfall: ntArt.steuerfall, brutto_cent: nt.brutto_cent, wirkung: nt.art === 'gutschein_mehrzweck' ? 'keine_voranmeldung' : 'kz_87', geschwister: !nurNull } } : {}) } };
+    ...(nt ? { null_teil: { steuerfall: ntArt.steuerfall, brutto_cent: nt.brutto_cent, wirkung: ntArt.wirkung, geschwister: !nurNull && !spende, ...(spende ? { bestaetigungen_noetig: ['spende_name_betrag_bekannt', 'spende_kein_eigener_anspruch'] } : nt.art === 'steuerfrei_4_8_29' ? { nummer: ntNummer, bestaetigungen_noetig: ['steuerfrei_bestaetigt'] } : {}) } } : {}) } };
   if (aw && awNachweis !== true) return nein('nachweis_bestaetigung_fehlt'); // W9: Gelangens- bzw. Ausfuhrnachweis (§ 6a Abs. 3, § 6 Abs. 4 UStG)
   if (aw && awArt.lage === 'eu' && awZm !== true) return nein('zm_bestaetigung_fehlt'); // W9: ohne ZM entfällt die Steuerfreiheit (§ 4 Nr. 1 Buchst. b UStG)
   // CU S-1 (Entscheidung Hauptsitzung 04.12., CK 5 Stufe C, CR Variante K): an Global-e steuerfrei nur von Hand mit Nachweis und ausdrücklicher Bestätigung, dass laut Vertrag Global-e
@@ -494,9 +516,9 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   let alt;
   if (geb) { const lf = Steuerkern.legacyFelder({ schema_version: 2, id, steuer: steuerOhne }); alt = { mwst_satz: lf.mwst_satz, betrag_netto: lf.betrag_netto }; } // Gebühr: einzelner Eingangsbeleg wie im Bericht-Plan
   else alt = Steuerkern.kassenbelegAltfelder(steuerOhne);
-  const buchungstext = [...textOhneOffenHinweis(aw ? ohneGlobalEHinweis(d.buchungstext) : d.buchungstext), aw ? `Von dir bestätigt am ${datumText(heute)}: ${awArt.text}${geVerdacht ? ' (Käufer Global-e)' : ''}` : ku ? `Von dir bestätigt am ${datumText(heute)}: als Kleinunternehmer-Einnahme gebucht. ${warn14}` : geb ? `Von dir bestätigt am ${datumText(heute)}: Gebühren ${angaben.gebuehr_steuerart === 'DE_UST_AUSGEWIESEN' ? 'mit deutscher Umsatzsteuer (19 %)' : 'ohne Umsatzsteuer (steuerfrei laut Anbieter)'}` : (nurNull ? `Von dir bestätigt am ${datumText(heute)}: ${ntArt.text}` : vermerk(heute, ergebnisPos)), ...(nt && !nurNull ? [`0-%-Teil ${euro(nt.brutto_cent)} als eigener Beleg`] : []), ...(einl !== null ? [`davon ${euro(einl)} mit einem schon gebuchten Gutschein bezahlt`] : []), ...(abweichungen.length ? ['abweichend von den Angaben der Plattform'] : []), ...(pdGrund ? ['Beträge von dir eingegeben'] : [])].join(' · ');
+  const buchungstext = [...textOhneOffenHinweis(aw ? ohneGlobalEHinweis(d.buchungstext) : d.buchungstext), aw ? `Von dir bestätigt am ${datumText(heute)}: ${awArt.text}${geVerdacht ? ' (Käufer Global-e)' : ''}` : ku ? `Von dir bestätigt am ${datumText(heute)}: als Kleinunternehmer-Einnahme gebucht. ${warn14}` : geb ? `Von dir bestätigt am ${datumText(heute)}: Gebühren ${angaben.gebuehr_steuerart === 'DE_UST_AUSGEWIESEN' ? 'mit deutscher Umsatzsteuer (19 %)' : 'ohne Umsatzsteuer (steuerfrei laut Anbieter)'}` : (nurNull ? `Von dir bestätigt am ${datumText(heute)}: ${ntArt.text}` : vermerk(heute, ergebnisPos)), ...(nt && !nurNull && !spende ? [`0-%-Teil ${euro(nt.brutto_cent)} als eigener Beleg`] : []), ...(spende ? [`davon ${euro(nt.brutto_cent)} durchlaufende Spende (zählt nicht, von dir bestätigt)`] : []), ...(einl !== null ? [`davon ${euro(einl)} mit einem schon gebuchten Gutschein bezahlt`] : []), ...(abweichungen.length ? ['abweichend von den Angaben der Plattform'] : []), ...(pdGrund ? ['Beträge von dir eingegeben'] : [])].join(' · ');
   // W6: Original gekürzt auf den Rest (betrag ist Altfeld im Fingerabdruck), Gruppe und Bestätigung als Daten am Dokument (nie im Steuerteil)
-  const dokNeu = { ...(gruppe ? { betrag: restBrutto / 100, klaerung_gruppe: { ...gruppe, rolle: 'rest' } } : {}), ...(nurNull ? nullBestaetigungDok(nullBestaetigung) : {}), ...awDok,
+  const dokNeu = { ...(gruppe ? { betrag: restBrutto / 100, klaerung_gruppe: { ...gruppe, rolle: 'rest' } } : {}), ...spendeDok, ...(nurNull ? nullBestaetigungDok(nullBestaetigung) : {}), ...awDok,
     ...(aw && brutto !== bruttoBeleg ? { betrag: brutto / 100 } : {}), ...(aw && geVerdacht ? { global_e: { ...d.global_e, status: 'ausland_ware', ...(brutto !== bruttoBeleg ? { betrag_cent: brutto } : {}) } } : {}) };
   const neuLegacy = { mwst_satz: alt.mwst_satz, betrag_netto: alt.betrag_netto, datum: re, ...(kat !== undefined ? { kategorie: kat } : {}), ...dokNeu };
   const dNeu = { ...d, ...neuLegacy };
@@ -517,6 +539,10 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
     if (Steuerkern.driftStatus(probe) !== 'ok') return nein('drift_gegenprobe');
     const gelesen = Steuerkern.belegFuerKern(probe, profil);
     if (!gelesen || gelesen.quelle !== 'v2' || !gelesen.beleg || gelesen.beleg.steuer.steuerfall !== steuer.steuerfall) return nein('drift_gegenprobe');
+    if (nurNull && nt.art === 'steuerfrei_4_8_29') { // PHASE2-L2 K2.4: Kz 48 nur, wenn der Kern rechnet
+      const aus = Steuerkern.belegWirkungen(gelesen.beleg, profil).find((w) => w.status === 'ausgeschlossen');
+      if (aus) return nein(typeof aus.hinweis_detail === 'string' && aus.hinweis_detail.startsWith('steuerfrei_') ? aus.hinweis_detail : 'kern_schliesst_aus');
+    }
     if (aw) { // W9: der Kern rechnet Kz 41/43 nur mit allen Pflichtangaben; schließt er aus, wird nichts geschrieben
       const aus = Steuerkern.belegWirkungen(gelesen.beleg, profil).find((w) => w.status === 'ausgeschlossen');
       if (aus) return nein(typeof aus.hinweis_detail === 'string' && aus.hinweis_detail.startsWith('ausland_ware_') ? aus.hinweis_detail : 'kern_schliesst_aus');
@@ -543,6 +569,7 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
       if (Steuerkern.driftStatus(probeG) !== 'ok') return nein('drift_gegenprobe');
       const gl = Steuerkern.belegFuerKern(probeG, profil);
       if (!gl || gl.quelle !== 'v2' || !gl.beleg || gl.beleg.steuer.steuerfall !== ntArt.steuerfall) return nein('drift_gegenprobe');
+      if (nt.art === 'steuerfrei_4_8_29') { const aus = Steuerkern.belegWirkungen(gl.beleg, profil).find((w) => w.status === 'ausgeschlossen'); if (aus) return nein(typeof aus.hinweis_detail === 'string' && aus.hinweis_detail.startsWith('steuerfrei_') ? aus.hinweis_detail : 'kern_schliesst_aus'); } // PHASE2-L2 K2.4
       geschwisterWrite = schreibe.anlegen(dokPfad(uid, sid), { ...dG, schema_version: 2, steuer: stG });
     } catch { return nein('kern_fehler'); }
   }
@@ -615,7 +642,7 @@ export function ruecknahmeBauen(uid, id, dok, kontext) {
   if (gSteuer && festPerioden.length && wirkPerioden({ ...geschwister.daten, id: sid }, profil, kernOptionen).some((p) => festPerioden.includes(p))) return nein('zeitraum_festgeschrieben', { gesperrt: true });
   const felder = {};
   const mitKategorie = Object.prototype.hasOwnProperty.call(lv, 'kategorie'); // nur Klärungen mit gewählter Kategorie (P3) stellen sie wieder her; ältere Marken lassen sie unberührt
-  const w6Felder = ['betrag', 'klaerung_gruppe', 'bestaetigung_mehrzweck', 'global_e', 'fremd', 'bestaetigung', 'eigene_ust_id'].filter((f) => Object.hasOwn(lv, f)); // W6: nur Klärungen mit 0-%-Teil; Global-e: Betrag, Marke, fremd
+  const w6Felder = ['betrag', 'klaerung_gruppe', 'bestaetigung_mehrzweck', 'global_e', 'fremd', 'bestaetigung', 'eigene_ust_id', 'spende_durchlaufend', 'steuerfrei_nummer'].filter((f) => Object.hasOwn(lv, f)); // W6: nur Klärungen mit 0-%-Teil; Global-e: Betrag, Marke, fremd
   const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'buchungstext', 'ust_unklar', 'gutschein_einloesung', ...(mitKategorie ? ['kategorie'] : []), ...(k.bericht_sammelbeleg === true ? ['bericht_zahlungsrefs', 'bericht_zahlungsnetz'] : []), ...w6Felder]; // Felder ohne Wert in 'felder' werden gelöscht
   for (const f of ['mwst_satz', 'betrag_netto', 'datum', 'buchungstext', 'ust_unklar', ...(mitKategorie ? ['kategorie'] : []), ...w6Felder]) if (lv[f] !== null && lv[f] !== undefined) felder[f] = lv[f];
   if (vorher) felder.steuer = vorher;
@@ -711,7 +738,7 @@ export async function regelBelegKlaeren(body, env, cors = {}, deps = {}) {
   if (gp) return fehlerAntwort(gp === 'NICHT_ANGEMELDET' ? 401 : 400, gp, cors);
   const fehler = eingabeFehler(body);
   // Phase 2 W6/W9: null_teil, ausland_ware und ihre Bestätigungen nur mit Schalter k3_null_teil bzw. ausland_ware; ohne Schalter dieselbe 400-Antwort wie bisher (Reihenfolge der Prüfungen unverändert)
-  if (fehler && eingabeFehler(body, { k3: true, aw: true }) !== null) return fehlerAntwort(400, fehler, cors);
+  if (fehler && eingabeFehler(body, { k3: true, aw: true, k24: true }) !== null) return fehlerAntwort(400, fehler, cors);
   const uid = body.userId;
   const id = body.beleg_id;
   const zeit = jetztIso(deps);
@@ -721,7 +748,7 @@ export async function regelBelegKlaeren(body, env, cors = {}, deps = {}) {
       const f0 = await schichtFuer(deps);
       const c0 = (await f0.batchGet([CONFIG_PFAD])).get(CONFIG_PFAD);
       const cf0 = configFuerKonto(configBereinigen(c0?.daten), uid);
-      if (eingabeFehler(body, { k3: featureAktiv(cf0, FEATURE_K3_NULL_TEIL) === true, aw: featureAktiv(cf0, FEATURE_AUSLAND_WARE) === true }) !== null) return fehlerAntwort(400, fehler, cors);
+      if (eingabeFehler(body, { k3: featureAktiv(cf0, FEATURE_K3_NULL_TEIL) === true, aw: featureAktiv(cf0, FEATURE_AUSLAND_WARE) === true, k24: featureAktiv(cf0, FEATURE_STEUERFREI_SPENDE) === true }) !== null) return fehlerAntwort(400, fehler, cors);
     }
     const l = await gemeinsamLesen(body, deps, cors);
     if (l.antwort) return l.antwort;
@@ -729,6 +756,7 @@ export async function regelBelegKlaeren(body, env, cors = {}, deps = {}) {
     const cfg = configFuerKonto(configBereinigen(docs.get(CONFIG_PFAD)?.daten), uid);
     const k3 = featureAktiv(cfg, FEATURE_K3_NULL_TEIL) === true;
     const awAn = featureAktiv(cfg, FEATURE_AUSLAND_WARE) === true; // W9
+    const k24 = k3 && featureAktiv(cfg, FEATURE_STEUERFREI_SPENDE) === true; // PHASE2-L2 K2.4
     const mitNull = k3 && istObjekt(body.angaben) && body.angaben.null_teil !== undefined;
     const geschwister = mitNull ? ((await fs.batchGet([dokPfad(uid, geschwisterId(id))])).get(dokPfad(uid, geschwisterId(id))) || null) : null;
     const pd = await plattformDatenDesBelegs(env, uid, id, dok.daten);
@@ -749,6 +777,7 @@ export async function regelBelegKlaeren(body, env, cors = {}, deps = {}) {
     const kontext = { profil, zeit, anfrage_id: body.anfrage_id, festPerioden: [], kernOptionen: undefined, pdGrund, updateTimeErwartet: typeof body.update_time === 'string' ? body.update_time : null, vorschau,
       nurNutzerwerte: body.nur_nutzerwerte === true, kuBestaetigt: body.ku_warnung_bestaetigt === true, abweichungBestaetigt: body.abweichung_bestaetigt === true, datumAbweichungBestaetigt: body.datum_abweichung_bestaetigt === true, landBestaetigt: body.land_unbekannt_bestaetigt === true, bericht, doppelt, marke, doppeltAnderer: body.doppelt_anderer_verkauf_bestaetigt === true, anbieterBestaetigt: body.anbieter_ausland_bestaetigt === true,
       k3, mehrzweckBestaetigt: k3 && body.mehrzweck_bestaetigt === true, p123Bestaetigt: k3 && body.paragraf_12_3_bestaetigt === true, geschwister,
+      k24, steuerfreiBestaetigt: k24 && body.steuerfrei_bestaetigt === true, spendeNameBetrag: k24 && body.spende_name_betrag_bekannt === true, spendeKeinAnspruch: k24 && body.spende_kein_eigener_anspruch === true,
       awAn, awNachweis: awAn && body.nachweis_bestaetigt === true, awZm: awAn && body.zm_bestaetigt === true, awGlobalE: awAn && body.global_e_bestaetigt === true,
       einlSaldo: k3 && istObjekt(body.angaben) && Number.isSafeInteger(body.angaben.einloesung_cent) ? await gutscheinSaldo(fs, uid, id) : null, einlUeberBestaetigt: k3 && body.einloesung_ueber_verkauf_bestaetigt === true };
     let e = klaerungBauen(uid, id, dok, body.angaben, kontext);

@@ -5515,6 +5515,7 @@ async function handleDatevExport(body, env, cors = {}) {
     const rcGebucht = []; const rcOffen = []; const rcAusgangOffen = []; const rcOhneUstId = [];
     const einloesungGebucht = []; const einloesungOffen = []; const k3Mehrzweck = []; const k3Null = []; // CU M-4: Einlösung (W7) und Geschwister (W6)
     const auslandWare = []; // Phase 2 W9: ig. Lieferung (Kz 41) und Ausfuhr (Kz 43), Konto nicht geraten (CK L2 4.4)
+    const steuerfrei48 = []; // PHASE2-L2 K2.4: steuerfreie Umsätze § 4 Nr. 8 bis 29 (Kz 48), Konto nicht geraten
     const afaBelege = []; let gwgGebucht = 0; let faOhneNr = 0; const faEstPrivat = []; const faOffen = []; let pauschalenPrivat = 0;
     let ohneSatzAusgelassen = 0;
     let ohneSatzMarkiert = 0;
@@ -6154,6 +6155,7 @@ async function handleDatevExport(body, env, cors = {}) {
         const sk = skr === 'SKR04' ? 'SKR04' : 'SKR03';
         if (st && st.steuerfall === 'A_GUTSCHEIN_MEHRZWECK') return { konto: KASSE_MEHRZWECK_KONTO[sk], marke: ' [Mehrzweck-Gutschein Konto prüfen]', art: 'mehrzweck' };
         if (st && st.steuerfall === 'A_INLAND_0_PV') return { konto: KASSE_ERLOES_0_KONTO[sk], marke: ' [0 % Konto prüfen]', art: 'p123' };
+        if (st && st.steuerfall === 'A_STEUERFREI_4_8_29') return { konto: erloeskontoExport('0', false, sk), marke: ' [Kz 48 Konto prüfen]', art: 'steuerfrei48' }; // PHASE2-L2 K2.4
         return null;
       })();
       const plattformSatzOffen = !k3Teil && istEinnahme && !kleinunternehmer && !importKontoGilt && !kategorie && mwstSatz === 'keine'
@@ -6221,10 +6223,10 @@ async function handleDatevExport(body, env, cors = {}) {
             const kzAw = sfAw === 'A_IG_LIEFERUNG' ? 41 : 43;
             auslandWare.push(rechnungsnr); satzHinweis += ` [Kz ${kzAw} Konto prüfen]`;
             if (kzAw === 41) ustIdSpalte = datevUstId(stAw);
-          }
+          } else if (sfAw === 'A_STEUERFREI_4_8_29') { steuerfrei48.push(rechnungsnr); satzHinweis += ' [Kz 48 Konto prüfen]'; } // PHASE2-L2 K2.4
         }
       }
-      if (k3Teil) { gegenkonto = k3Teil.konto; satzHinweis += k3Teil.marke; (k3Teil.art === 'mehrzweck' ? k3Mehrzweck : k3Null).push(rechnungsnr); } // CU M-4
+      if (k3Teil) { gegenkonto = k3Teil.konto; satzHinweis += k3Teil.marke; (k3Teil.art === 'mehrzweck' ? k3Mehrzweck : k3Teil.art === 'steuerfrei48' ? steuerfrei48 : k3Null).push(rechnungsnr); } // CU M-4; PHASE2-L2 K2.4
       const ohneSchluessel = alleErloeskonten.has(String(gegenkonto)) && (!istEinnahme || kleinunternehmer);
       const bu = (satzFehlt || ohneBuErzwingen) ? '' : buSchluesselExport(ohneSchluessel ? 'keine' : mwstSatz, kleinunternehmer, istEinnahme, gegenkonto, skr);
       const freitext = firestoreValue(fields.buchungstext) || '';
@@ -6609,6 +6611,7 @@ async function handleDatevExport(body, env, cors = {}) {
       if (einloesungOffen.length) warnen(`${einloesungOffen.length} Rechnung(en) mit Gutschein-Einlösung ließen sich nicht aufteilen und stehen voll gegen die Bank: ${nr(einloesungOffen)}. Buche in DATEV den Gutschein-Teil von der Bank auf ${KASSE_MEHRZWECK_KONTO[skrK0]} um, sonst zählt der Erlös doppelt.`);
       if (k3Mehrzweck.length) warnen(`${k3Mehrzweck.length} Verkauf/Verkäufe von Mehrzweck-Gutscheinen aus aufgeteilten Bestellungen (Buchungstext mit [Mehrzweck-Gutschein Konto prüfen]) stehen auf ${KASSE_MEHRZWECK_KONTO[skrK0]} (Erlöse ohne Umsatzsteuer, wie im Kassenbuch): ${nr(k3Mehrzweck)}. Die Umsatzsteuer entsteht erst bei der Einlösung. Prüfe in DATEV, ob das Konto zu deinem Kontenplan passt, und buche sonst dort um.`);
       if (k3Null.length) warnen(`${k3Null.length} Verkauf/Verkäufe mit 0 % nach § 12 Abs. 3 UStG aus aufgeteilten Bestellungen (Buchungstext mit [0 % Konto prüfen]) stehen auf ${KASSE_ERLOES_0_KONTO[skrK0]} (Erlöse 0 % USt): ${nr(k3Null)}. Prüfe in DATEV, ob das Konto zu deinem Kontenplan passt, und buche sonst dort um.`);
+      if (steuerfrei48.length) warnen(`${steuerfrei48.length} Rechnung(en) über steuerfreie Umsätze nach § 4 Nr. 8 bis 29 UStG (Buchungstext mit [Kz 48 Konto prüfen]) stehen auf ${erloeskontoExport('0', false, skrK0)} (Erlöse ohne Umsatzsteuer): ${nr(steuerfrei48)}. Kontolux setzt dafür kein eigenes Konto, weil die Kontonummern noch nicht mit dem DATEV-Kontenrahmen abgeglichen sind. Buche sie in DATEV auf das Erlöskonto für steuerfreie Umsätze ohne Vorsteuerabzug um; die Bezeichnung steht im Kontenrahmen.`); // PHASE2-L2 K2.4
       if (auslandWare.length) warnen(`${auslandWare.length} Rechnung(en) über steuerfreie Warenlieferungen (Buchungstext mit [Kz 41 Konto prüfen] bzw. [Kz 43 Konto prüfen]) stehen auf ${erloeskontoExport('0', false, skrK0)} (Erlöse ohne Umsatzsteuer): ${nr(auslandWare)}. Kontolux setzt dafür kein eigenes Konto, weil die Kontonummern noch nicht mit dem DATEV-Kontenrahmen abgeglichen sind. Buche sie in DATEV auf das Erlöskonto für steuerfreie innergemeinschaftliche Lieferungen (Kz 41) bzw. Ausfuhrlieferungen (Kz 43) um; die Bezeichnung steht im Kontenrahmen.`);
       if (faOhneNr) warnen(`${faOhneNr} Finanzamt-Buchung(en) ohne Nummer: Belegfeld 1 enthält dort das Belegdatum.`);
       if (faEstPrivat.length) warnen(`${faEstPrivat.length} Zahlung(en) ans Finanzamt (Einkommensteuer) sind als Privatentnahme gebucht, nicht als Betriebsausgabe: ${nr(faEstPrivat)}.`);
@@ -11892,8 +11895,10 @@ async function steuerfallFuerPlattformBeleg(plattform, belegData, payload, { env
   // Klärungsweg P3 (K1): Versandanteil je Satz nur für Shopify-Bestellungen und nur bei Schalter klaerungsdialog (sonst Dokument byte-gleich)
   const mitVersand = plattform === 'shopify' && !ohneSteuer && !bezugRef && Array.isArray(payload && payload.shipping_lines) && payload.shipping_lines.length > 0
     && await versandFeatureAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId });
+  // PHASE2-L2 Punkt 5 (K3-H): Gutschein-Hinweis nur bei Schalter k3_hinweis, nur Bestellungen (keine Erstattung)
+  const k3Hinweis = (plattform === 'shopify' || plattform === 'mollie') && !ohneSteuer && !bezugRef && await phase2SchalterAn('k3_hinweis', { token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId });
   const r = plattformAuswerten(plattform, payload, {
-    mitVersand, extra, ref, bezug: bezugRef ? { ref: bezugRef, beleg_id: (orig && orig.beleg_id) || null } : null, original: (orig && orig.gegenpartei) || null,
+    mitVersand, k3Hinweis, extra, ref, bezug: bezugRef ? { ref: bezugRef, beleg_id: (orig && orig.beleg_id) || null } : null, original: (orig && orig.gegenpartei) || null,
     waehrung, waehrungKunde, leistungDatum: belegData.bezahlt_am, leistungHerkunft, hinweise: hw, ohneSteuer,
   });
   let kategorie = null;

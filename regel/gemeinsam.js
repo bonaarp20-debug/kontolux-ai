@@ -219,7 +219,7 @@ export const FEATURES_BERICHT = Object.freeze(['bericht_import', 'bericht_import
 export const FEATURES_KLAERUNG = Object.freeze(['klaerungsdialog', 'klaerung_fremd']); // gleich FEATURE_KLAERUNGSDIALOG und FEATURE_KLAERUNG_FREMD (unten definiert)
 // PHASE2-P0 (CI-phase2-ausfuehrungsplan.md 3.3 Nr. 6): Schalter der Phase 2. Fehlender Name = aus (featureAktiv, nicht in FEATURE_STANDARD), Kontenliste für Pilotkonten.
 // Heute fragt kein Code sie ab (ohne Wirkung); das jeweilige Paket bindet seinen Schalter. Gleiche Namen in der App: regel/loader.js FEATURES und STANDARD_AUS.
-export const FEATURES_PHASE2 = Object.freeze(['reise_nachbuchen', 'korrektur_gefuehrt', 'ku_firmenkunde', 'erstattung_altfaelle', 'erstattung_anteilig', 'k3_null_teil', 'ausland_ware', 'tageskurs_antrag', 'global_e']); // W-8 (5): global_e (regel/global-e.js FEATURE_GLOBAL_E) mit Kontenliste
+export const FEATURES_PHASE2 = Object.freeze(['reise_nachbuchen', 'korrektur_gefuehrt', 'ku_firmenkunde', 'erstattung_altfaelle', 'erstattung_anteilig', 'k3_null_teil', 'ausland_ware', 'tageskurs_antrag', 'global_e', 'steuerfrei_spende', 'reise_firmenwagen', 'p5b_einzelruecknahme', 'p5b_tip', 'k3_hinweis', 'sitzland_hand', 'tageskurs_abgelehnt']); // W-8 (5): global_e (regel/global-e.js FEATURE_GLOBAL_E) mit Kontenliste; PHASE2-L2: steuerfrei_spende (K2.4)
 // Phase-1-Nachtrag H3 (Jona 04.12.2026): Kontenliste auch für alle übrigen Schalter des Drehbuchs, damit jedes Gate erst nur für Testkonten gelten kann. Ohne Eintrag in
 // features_konten unverändert (configFuerKonto gibt dasselbe Objekt zurück); die Liste schaltet nie etwas ein. Die Kern-Optionen eines Kontos folgen ihr (kernOptionenFuerKontoLaden).
 // Gleich der Liste im Lader der App (regel/loader.js FEATURES_KONTEN, Paritätstest scripts/test-p1nachtrag-app.mjs). bericht_lesen liest nur die App.
@@ -257,6 +257,8 @@ export const FEATURE_ERSTATTUNG_ALTFAELLE = 'erstattung_altfaelle';
 export const FEATURE_ERSTATTUNG_ANTEILIG = 'erstattung_anteilig';
 // Phase 2 W6 (K3-W): 0-%-Teil einer Bestellung als eigener Beleg (beleg_klaeren null_teil). Name aus FEATURES_PHASE2 (Kontenliste).
 export const FEATURE_K3_NULL_TEIL = 'k3_null_teil';
+// PHASE2-L2 K2.4 (CK L5): 0-%-Teil als steuerfreier Umsatz nach § 4 Nr. 8 bis 29 (Kz 48) oder durchlaufende Spende (nur mit beiden Bestätigungen nach UStAE 10.4). Braucht zusätzlich k3_null_teil.
+export const FEATURE_STEUERFREI_SPENDE = 'steuerfrei_spende';
 // Projekt Integrationen, Phase 1 Paket 2 (Mischsätze, Variante A): Schalter 'mischsatz'. Fehlt oder nicht lesbar = aus (featureAktiv, nicht in FEATURE_STANDARD). Aus: Plattform-Belege mit mehreren
 // Steuersätzen (oder einem Satz, der von der Integrationseinstellung abweicht) bekommen wie bisher den Satz der Einstellung. An: der Beleg bleibt offen ('gemischt' bzw. Satz offen, mit Hinweis).
 // Ohne AGB-Bindung (es wird nichts gerechnet, nur nichts geraten), nur im Worker gelesen; die App liest den Namen nicht (sie reagiert auf die Daten 'gemischt'). Kein Eintrag in FEATURES_*.

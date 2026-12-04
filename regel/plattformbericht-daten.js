@@ -222,7 +222,7 @@ export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilen
     erstellt_am: p0.erstellt_am || zeitstempel(zeit), aktualisiert_am: zeitstempel(zeit),
   };
   // Klärungsweg P5b (Vertrag v7): Entscheidungen je Zeile und bewusst ausgenommene Zeilen bleiben bei jedem späteren Aufruf erhalten; ohne sie (v6) kein neues Feld
-  if (istObjekt(p0.entscheidungen) || entscheidung) { p.entscheidungen = { ...(istObjekt(p0.entscheidungen) ? p0.entscheidungen : {}), ...(entscheidung ? { [entscheidung.z16]: entscheidung.wert } : {}) }; for (const k16 of (entscheidung && entscheidung.entfernen) || []) if (k16 !== (entscheidung && entscheidung.z16)) delete p.entscheidungen[k16]; }
+  if (istObjekt(p0.entscheidungen) || entscheidung) { p.entscheidungen = { ...(istObjekt(p0.entscheidungen) ? p0.entscheidungen : {}), ...(entscheidung ? { [entscheidung.z16]: entscheidung.wert } : {}) }; for (const k16 of (entscheidung && entscheidung.entfernen) || []) if (k16 !== (entscheidung && entscheidung.z16) || entscheidung.wert === null) delete p.entscheidungen[k16]; } // PHASE2-L2 Punkt 3: wert null = Einzelrücknahme (Eintrag entfernt)
   if (Array.isArray(p0.zeilen_ausgenommen)) p.zeilen_ausgenommen = p0.zeilen_ausgenommen;
   // Nachlesung BS (Auftrag 3): Zeilen der Datei, die die App nicht lesen konnte; gilt für die Datei, der erste Wert bleibt (nur mit bericht_zeilen_entscheiden gesendet)
   if (istObjekt(p0.zeilen_nicht_gelesen)) p.zeilen_nicht_gelesen = p0.zeilen_nicht_gelesen;

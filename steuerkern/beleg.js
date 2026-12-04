@@ -328,7 +328,7 @@ export function fremdKursMonat(steuer, profil) {
 // K4: ein gültiges fremd wird als eingefrorene Kopie an den Kern-Beleg gehängt (nur Daten, keine Zahlenänderung); ohne gültiges Feld bleibt der Beleg wie er ist
 // KERN-30 (K1.3, K1.4): Daten am Dokument (oberste Ebene, nie in steuer; docs/phase2/kern30-schnittstelle.md Abschnitt 0). Nur übernommen, wenn vorhanden (Rückfall byte-gleich).
 // CS M-1 (W-4): auch die K2-Felder bestaetigung_mehrzweck und klaerung_gruppe (sonst rechnen App über belegFuerKern und Worker mit rohen Daten verschieden)
-const DOK_FELDER_30 = Object.freeze(['bestaetigung', 'ausgewiesene_steuer_cent', 'berichtigung_14c', 'eigene_ust_id', 'bestaetigung_mehrzweck', 'klaerung_gruppe']);
+const DOK_FELDER_30 = Object.freeze(['bestaetigung', 'ausgewiesene_steuer_cent', 'berichtigung_14c', 'eigene_ust_id', 'bestaetigung_mehrzweck', 'klaerung_gruppe', 'steuerfrei_nummer']); // PHASE2-L2 K2.4: steuerfrei_nummer
 export function mitDokFeldern(beleg, dok) {
   if (istObjekt(beleg) && istObjekt(dok)) for (const f of DOK_FELDER_30) if (Object.hasOwn(dok, f) && dok[f] !== undefined) beleg[f] = frierTief(JSON.parse(JSON.stringify(dok[f])));
   return beleg;
@@ -689,6 +689,10 @@ export function normalisiereEingabe(eingabe, kontext) {
       } else if (!istKorrektur && (wahl === 'ig_lieferung' || wahl === 'ausfuhr')) {
         // KERN-30 (K1.4): Warenlieferung an ein Unternehmen im EU-Ausland bzw. ins Drittland, steuerfrei; gerechnet nur mit Pflichtangaben (wirkung.js)
         steuerfall = wahl === 'ig_lieferung' ? 'A_IG_LIEFERUNG' : 'A_AUSFUHR';
+        satzBp = SATZ_NULL_BP;
+      } else if (!istKorrektur && wahl === 'steuerfrei_4_8_29') {
+        // PHASE2-L2 K2.4: steuerfreier Umsatz nach § 4 Nr. 8 bis 29 UStG (Kz 48); gerechnet nur mit Nummer und Bestätigung am Dokument (wirkung.js steuerfrei48Fehlt)
+        steuerfall = 'A_STEUERFREI_4_8_29';
         satzBp = SATZ_NULL_BP;
       } else if (w === 'inland_19') steuerfall = 'A_INLAND_19';
       else if (w === 'inland_7') steuerfall = 'A_INLAND_7';

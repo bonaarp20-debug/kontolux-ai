@@ -28,7 +28,7 @@ const istObjekt = (x) => x !== null && typeof x === 'object' && !Array.isArray(x
 // nicht gezählt und genannt (GESAMTUMSATZ_UNVOLLSTAENDIG). Die Warnungen stehen in grenzen.warnungen, nicht in den Zahlen-Warnungen der
 // Auswertung (die Zahlen selbst ändern sich durch die Grenzprüfung nicht).
 // ---------------------------------------------------------------------------------------------
-const UMSATZ_STEUERFAELLE = Object.freeze(['A_KU', 'A_INLAND_19', 'A_INLAND_7', 'A_INLAND_0_PV', 'A_IG_LIEFERUNG', 'A_AUSFUHR']); // K1.4: ig. Lieferung und Ausfuhr sind steuerbar und nach § 4 Nr. 1 steuerfrei; § 19 Abs. 2 Nr. 1, 2 UStG nimmt nur § 4 Nr. 8 bis 29 aus (docs/quellen/ustg-19.md Z. 16-21)
+const UMSATZ_STEUERFAELLE = Object.freeze(['A_KU', 'A_INLAND_19', 'A_INLAND_7', 'A_INLAND_0_PV', 'A_IG_LIEFERUNG', 'A_AUSFUHR', 'A_STEUERFREI_4_8_29']); // PHASE2-L2 K2.4: vorsichtig mitgezählt (§ 19 Abs. 2 Nr. 1, 2 nimmt nur einen Teil der Nr. 8 bis 29 aus, Nr. 8 a-h, 9 a, 10 nur als Hilfsumsatz; Kontolux kennt das nicht) // K1.4: ig. Lieferung und Ausfuhr sind steuerbar und nach § 4 Nr. 1 steuerfrei; § 19 Abs. 2 Nr. 1, 2 UStG nimmt nur § 4 Nr. 8 bis 29 aus (docs/quellen/ustg-19.md Z. 16-21)
 const UMSATZ_KZ = Object.freeze([111, 112, 103]);
 const NICHT_STEUERBAR = Object.freeze(['A_NICHT_STEUERBAR_EU_B2B_DL', 'A_NICHT_STEUERBAR_DRITTLAND_B2B_DL']);
 

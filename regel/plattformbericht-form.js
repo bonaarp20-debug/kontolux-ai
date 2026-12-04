@@ -331,7 +331,7 @@ export function anfrageFormPruefen(body, opts = {}) {
   if (!istObj(body)) return { ok: false, fehler: fe('FORM', 'body') };
   const aktion = body.aktion;
   // Klärungsweg P5b (Vertrag v7): die Aktionen zeile_vorschau, zeile_entscheiden und zeilen_ausnehmen gibt es nur bei eingeschaltetem Schalter bericht_zeilen_entscheiden (opts.zeilen); sonst AKTION_UNBEKANNT wie in v6
-  const zeilenAktion = opts && opts.zeilen === true && typeof aktion === 'string' && AKTIONEN_ZEILEN.includes(aktion);
+  const zeilenAktion = opts && opts.zeilen === true && typeof aktion === 'string' && AKTIONEN_ZEILEN.includes(aktion) && (aktion !== 'zeile_zuruecknehmen' || opts.einzel === true); // PHASE2-L2 Punkt 3: Einzelrücknahme nur mit Schalter p5b_einzelruecknahme
   if (typeof aktion !== 'string' || (!Object.hasOwn(FELDER, aktion) && !zeilenAktion)) return { ok: false, fehler: fe('AKTION_UNBEKANNT') };
   // Nachlesung BS (Auftrag 3): buchen kennt lokal_nicht_gelesen nur mit eingeschaltetem bericht_zeilen_entscheiden; sonst SCHLUESSEL_UNBEKANNT wie in v6
   const schluessel = [...BASIS, ...(zeilenAktion ? FELDER_ZEILEN_AKTIONEN[aktion] : FELDER[aktion]), ...(aktion === 'buchen' && opts && opts.zeilen === true ? ['lokal_nicht_gelesen'] : [])];

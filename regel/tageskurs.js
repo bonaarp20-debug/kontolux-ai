@@ -78,7 +78,8 @@ export function wartetAufGestattung(d, waehrung) {
 export function nachtragBauen(uid, id, dok, gst, profil, optionen, festPerioden) {
   const d = dok.daten;
   const f = d.fremd;
-  const fNeu = { ...f, gestattung: { datum: gst.gestattet_am, nachweis_beleg_id: f.kurs_beleg.nachweis_beleg_id, ...(typeof gst.gilt_ab === 'string' ? { gilt_ab: gst.gilt_ab } : {}) } }; // Integration (Kern-Wunsch CS S-3): gilt_ab am Beleg, der Kern prüft es
+  const { ohne_gestattung: _og, ...fOhne } = f; void _og; // PHASE2-L2 Punkt 7: mit der Gestattung entfällt die Marke
+  const fNeu = { ...fOhne, gestattung: { datum: gst.gestattet_am, nachweis_beleg_id: f.kurs_beleg.nachweis_beleg_id, ...(typeof gst.gilt_ab === 'string' ? { gilt_ab: gst.gilt_ab } : {}) } }; // Integration (Kern-Wunsch CS S-3): gilt_ab am Beleg, der Kern prüft es
   const teile = String(d.buchungstext || '').split(' · ');
   const i = teile.findIndex((t) => t.startsWith(TAGESKURS_TEXT_ANFANG) && t.includes('zum Tageskurs'));
   if (i >= 0) teile[i] = tageskursText(f.waehrung, f.betrag_cent, f.kurs, gst);
@@ -116,7 +117,23 @@ async function wartendeLaden(fs, uid, waehrung, max = Infinity) {
 
 // CU S-3: Weg nach Ablehnung oder Rückzug, je nachdem, ob das BMF einen Monatskurs veröffentlicht. Ohne BMF-Kurs gibt es keinen gesetzlichen Kurs (CK 3.1): die Belege bleiben gebucht
 // und markiert (zählen noch nicht), ein neuer Antrag ist möglich, und eine spätere Gestattung trägt sie nach. Kern-Wunsch W-9 (vorsichtig melden statt ausschließen) offen bei K/Jona.
-export function ablehnungsWeg(waehrung) {
+// PHASE2-L2 Punkt 7 (W-9, Schalter tageskurs_abgelehnt): Beleg einer Währung ohne BMF-Kurs nach Ablehnung markieren (fremd.ohne_gestattung); der Kern rechnet ihn dann mit dem
+// belegten Tageskurs (HN_KURS_OHNE_GESTATTUNG). Ergebnis { write } | { gesperrt: true } | null (Kern rechnet nicht: nichts schreiben).
+export function ohneGestattungBauen(uid, id, dok, datum, profil, optionen, festPerioden) {
+  const d = dok.daten; const f = d.fremd;
+  if (!istObjekt(f) || !istObjekt(f.kurs_beleg) || typeof f.kurs_beleg.nachweis_beleg_id !== 'string') return null;
+  const fNeu = { ...f, ohne_gestattung: { datum, nachweis_beleg_id: f.kurs_beleg.nachweis_beleg_id } };
+  let kb;
+  try {
+    kb = Steuerkern.belegFuerKern({ ...d, fremd: fNeu, id }, profil, optionen).beleg;
+    const ws = kb ? Steuerkern.alleWirkungen([kb], profil, optionen) : [];
+    if (!ws.length || ws.some((w) => w.status === 'ausgeschlossen') || !ws.some((w) => w.status === 'berechnet' && w.welt === 'ust')) return null;
+  } catch { return null; }
+  if (wirkPerioden(kb, profil, optionen).some((p) => festPerioden.includes(p))) return { gesperrt: true };
+  return { write: schreibe.aendern(dokPfad(uid, id), { fremd: fNeu }, ['fremd'], { updateTime: dok.updateTime }) };
+}
+export function ablehnungsWeg(waehrung, { gemeldet = false } = {}) {
+  if (gemeldet && !BMF_WAEHRUNGEN.includes(waehrung)) return { bmf_kurs: false, weg: 'Für diese Währung gibt es keinen Monatskurs des Bundesministeriums der Finanzen. Damit der Umsatz nicht in deiner Voranmeldung fehlt, rechnet Kontolux die Belege vorsichtig mit dem Tageskurs aus deinem Nachweis und markiert sie. Bewahre den Nachweis auf. Du kannst den Tageskurs neu beantragen; mit der Gestattung entfällt die Markierung.' }; // PHASE2-L2 Punkt 7
   const bmf = BMF_WAEHRUNGEN.includes(waehrung);
   return { bmf_kurs: bmf, weg: bmf
     ? 'Für diese Währung gilt der Monatskurs des Bundesministeriums der Finanzen: Nimm die Klärung je Beleg zurück und kläre ihn ohne Tageskurs neu.'
@@ -167,15 +184,29 @@ export async function regelTageskursGestattung(body, env, cors = {}, deps = {}) 
         else if (r && r.write) { writes.push(r.write); nachgetragen.push(w.id); }
       }
     }
+    // PHASE2-L2 Punkt 7 (W-9): abgelehnt, Währung ohne BMF-Kurs, Schalter tageskurs_abgelehnt: wartende Belege markieren, damit der Umsatz gemeldet wird (vorsichtig)
+    const gemeldet = [];
+    if (body.schritt === 'abgelehnt' && !BMF_WAEHRUNGEN.includes(body.waehrung) && featureAktiv(config, 'tageskurs_abgelehnt') === true) {
+      const optionen = await kernOptionenFuerKontoLaden(uid, config, { fs });
+      const fest = (await listeAlle(fs, `users/${uid}/festschreibung`)).dokumente.filter((x) => ['festgeschrieben', 'sperre_laeuft'].includes(x.daten && x.daten.status)).map((x) => String(x.pfad).split('/').pop());
+      const altFest = await altFestMonate(fs, uid);
+      for (const w of wartende) {
+        if (istObjekt(w.dok.daten.fremd) && istObjekt(w.dok.daten.fremd.ohne_gestattung)) continue;
+        if (inAltFestMonat(w.dok, altFest)) { gesperrt.push(w.id); continue; }
+        const r = ohneGestattungBauen(uid, w.id, w.dok, berlinTag(zeit), profil, optionen, fest);
+        if (r && r.gesperrt) gesperrt.push(w.id);
+        else if (r && r.write) { writes.push(r.write); gemeldet.push(w.id); }
+      }
+    }
     const audit = await auditSchreibvorgaenge(uid, docs.get(kopfPfad(uid)), {
       aktion: TAGESKURS_AKTION, ziel: body.anfrage_id, vorher: { status: alt && alt.daten ? alt.daten.status || null : null }, nachher: { waehrung: body.waehrung, status: st.daten.status }, zeit,
-      details: { weg: TAGESKURS_AKTION, waehrung: body.waehrung, status: st.daten.status, nachgetragen: nachgetragen.length, gesperrt: gesperrt.length },
+      details: { weg: TAGESKURS_AKTION, waehrung: body.waehrung, status: st.daten.status, nachgetragen: nachgetragen.length, gesperrt: gesperrt.length, ...(gemeldet.length ? { gemeldet: gemeldet.length } : {}) },
     });
     await fs.commit([gWrite, ...writes, ...audit.writes]);
     nachgetragen = nachgetragen.sort();
     return antwort({ ok: true, code: 'gespeichert', waehrung: body.waehrung, status: st.daten.status, ...(body.schritt === 'gestattet' ? { nachgetragen, gesperrt: gesperrt.sort(), gilt_ab: st.daten.gilt_ab } : {}),
       ...(vorGestattung.length ? { vor_gestattung: vorGestattung.sort(), weg: 'Diese Belege liegen vor dem Monat, ab dem die Gestattung gilt. Gilt sie laut Schreiben des Finanzamts früher, speichere „gestattet“ erneut mit diesem Monat (gilt_ab). Sonst bleiben sie markiert und zählen nicht; nimm dann die Klärung zurück.' } : {}),
-      ...(body.schritt === 'abgelehnt' || body.schritt === 'zurueckgezogen' ? { wartende_belege: wartende.map((w) => w.id).sort(), ...ablehnungsWeg(body.waehrung) } : {}),
+      ...(body.schritt === 'abgelehnt' || body.schritt === 'zurueckgezogen' ? { wartende_belege: wartende.map((w) => w.id).sort(), ...ablehnungsWeg(body.waehrung, { gemeldet: gemeldet.length > 0 }), ...(gemeldet.length ? { gemeldet: gemeldet.sort() } : {}), ...(body.schritt === 'abgelehnt' && gesperrt.length ? { gesperrt: gesperrt.sort() } : {}) } : {}),
       ...(unvollstaendig ? { unvollstaendig: true, weg: body.schritt === 'gestattet' ? 'Es warten noch weitere Belege. Bitte „gestattet“ erneut speichern, bis keine mehr offen sind.' : 'Die Liste ist nicht vollständig. Nimm die genannten Klärungen zurück und speichere den Schritt erneut.' } : {}) }, 200, cors);
   } catch (err) {
     if (err instanceof FirestoreFehler && (err.klasse === 'PARALLEL' || err.art === 'konflikt')) return fehlerAntwort(409, 'PARALLELER_AUFRUF', cors);

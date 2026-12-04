@@ -349,6 +349,7 @@ export function drilldownFuer(ergebnis, kz, optionen) {
       for (const [satz, e] of kb) { const d = ustAusBrutto(e.brutto, satz) - e.ust; if (d !== 0) zeilen.push({ beleg_id: null, betrag_cent: d, rolle: 'ausgleich', grund: 'kleinbetrag_ustae_15_4', satz_bp: satz, text: 'Vorsteuer der Kleinbetragsrechnungen je Steuersatz aus der Bruttosumme (UStAE 15.4)', regel_id: 'R-ZP-10' }); }
     } else if (k === 48) {
       for (const w of ws) if (w.welt === 'ust' && w.periode === per && w.rolle === 'ku_steuerfrei' && w.kz48_offen !== true) zeilen.push(zeileAus(w, w.netto_cent));
+      for (const w of ws) if (w.welt === 'ust' && w.periode === per && w.status === 'berechnet' && w.kz === 48 && UMSATZ_ROLLEN.includes(w.rolle)) zeilen.push(zeileAus(w, w.netto_cent)); // PHASE2-L2 K2.4
     } else if (k === 46 || k === 84 || k === 47 || k === 85 || k === 67) {
       // KERN-B (§ 13b): Basis je Beleg; Steuer je Beleg plus Ausgleich auf die Steuer aus der Summe je Herkunft und Satz (ustvaFuer, E-2)
       const basisKz = k === 47 ? 46 : (k === 85 ? 84 : k);

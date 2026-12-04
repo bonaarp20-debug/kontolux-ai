@@ -11,7 +11,8 @@ import { auditKette } from './audit.js';
 import { PF } from './plattformbericht-daten.js';
 import { importId as importIdBilden, regelId, ZUSATZ_PRUEFEN_WENN_UNGLEICH_NULL, PARSER_CODES } from './plattformbericht-plan.js';
 import { paketPruefen, GRUENDE } from './plattformbericht-signatur.js';
-import { entscheidungNormal } from './plattformbericht-zeilen-form.js';
+import { entscheidungNormal, EINZELN_RUECKNEHMBAR, FEATURE_TIP } from './plattformbericht-zeilen-form.js';
+import { featureAktiv } from './gemeinsam.js';
 
 export const ENTSCHEIDUNGEN_MAX = 1000; // je Protokoll (Dokumentgröße); darüber ENTSCHEIDUNGEN_GRENZE
 export const AUSNAHMEN_MAX = 400;
@@ -31,6 +32,16 @@ const fehl = (c, status, code, extra = {}) => ({ antwort: fehlerAntwort(status, 
 const protokollRoh = (k) => (k.protokollDok && istObjekt(k.protokollDok.daten) ? k.protokollDok.daten : null);
 const vorzeichenRegel = (netto) => (netto > 0 ? '+' : netto < 0 ? '-' : '0');
 const sha32 = async (t) => (await sha256Hex(t)).slice(0, 32);
+
+// PHASE2-L2 Punkt 4: Trinkgeld der Zeile in Cent (Spalte tip als Dezimaltext mit Punkt) oder null
+export function tipCent(z) {
+  const t = istObjekt(z.zusatz) ? z.zusatz.tip : undefined;
+  if (typeof t !== 'string' || !BETRAG_TEXT.test(t)) return null;
+  const [g, n = ''] = t.replace('-', '').split('.');
+  if (n.length > 2 && /[1-9]/.test(n.slice(2))) return null;
+  const c = Number(g) * 100 + Number((n + '00').slice(0, 2));
+  return Number.isSafeInteger(c) ? (t.startsWith('-') ? -c : c) : null;
+}
 
 /** Zusatzspalten der Zeile mit Wert ungleich 0 oder unlesbar (wie der Plan: vorsichtig), sortiert. */
 export function zusatzSpaltenNichtNull(z, profilId) {
@@ -68,7 +79,7 @@ const ohneZeit = (w) => { const { am, tag, verworfen, einnahme_ausgenommen, gebu
 const gleich = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // Gemeinsame Vorbereitung von zeile_vorschau und zeile_entscheiden. Ergebnis { antwort } oder { k, alt, z16, zustand, rows, text, code, erlaubt, vorhanden, c2 }
-async function vorbereiten(c, w) {
+async function vorbereiten(c, w, { auchGebucht = false } = {}) {
   const { fs, uid, body: a, env } = c;
   const k = await w.kontextLesen(c, a.import_id);
   const alt = protokollRoh(k);
@@ -84,7 +95,7 @@ async function vorbereiten(c, w) {
   const vorhanden = Object.hasOwn(ents, z16) && istObjekt(ents[z16]) ? ents[z16] : null;
   const zustand = m[2];
   if (zustand === 'o') return fehl(c, 409, 'ZEILE_NICHT_OFFEN');
-  if (zustand === 'g') return { zustand, k, alt, z16, vorhanden, ents, ueberholt };
+  if (zustand === 'g' && !auchGebucht) return { zustand, k, alt, z16, vorhanden, ents, ueberholt };
   const paketEintrag = k.ix.pakete[Number(m[1])];
   if (!paketEintrag || paketEintrag.quelle_ref !== a.import_id || paketEintrag.herkunft !== 'bericht') return fehl(c, 404, 'ZEILE_UNBEKANNT');
   const paketDok = await fs.get(PF.paket(uid, paketEintrag.id));
@@ -214,6 +225,12 @@ async function entscheidungAufbauen(c, p) {
       const erwartet = zusatzSpaltenNichtNull(alle[0], profilId);
       if (!gleich(erwartet, [...e.spalten].sort())) return fehl(c, 409, 'ENTSCHEIDUNG_NICHT_ERLAUBT', { erlaubt: p.erlaubt, pruefen_code: p.code, grund: 'spalten_weichen_ab', zusatz_spalten: erwartet });
       replay = [alle[0]];
+      if (e.tip_als_umsatz !== undefined) { // PHASE2-L2 Punkt 4: nur Schalter p5b_tip, nur die Spalte tip, nur ein Verkauf mit positivem Trinkgeld
+        const tip = tipCent(alle[0]);
+        if (featureAktiv(c.config, FEATURE_TIP) !== true || !gleich(erwartet, ['tip']) || tip === null || tip <= 0 || !(alle[0].brutto_cent > 0)) return fehl(c, 409, 'ENTSCHEIDUNG_NICHT_ERLAUBT', { erlaubt: p.erlaubt, pruefen_code: p.code, grund: 'tip_nicht_moeglich' });
+        if (e.tip_als_umsatz === 'zusaetzlich') replay = [{ ...alle[0], brutto_cent: alle[0].brutto_cent + tip, netto_cent: alle[0].netto_cent + tip }];
+        wert.tip_cent = tip;
+      }
       break;
     }
     default: return fehl(c, 400, 'FORM', { feld: 'art' });
@@ -300,6 +317,34 @@ export async function aktionZeileEntscheiden(c, w) {
       ok: true, ergebnis: d.belege.length ? 'gebucht' : 'erledigt', ...(e.wirkung.grund ? { grund: e.wirkung.grund } : {}), import_id: a.import_id, tag: a.tag, z: a.z, entscheidung: a.entscheidung.art,
       belege: d.belege, pakete: d.pakete, protokoll: { status: d.protokoll_status },
     }, 200, c.cors),
+  };
+}
+
+// ── zeile_zuruecknehmen (PHASE2-L2 Punkt 3, Schalter p5b_einzelruecknahme) ──────────────────────────────────────────────────────────────
+// Nimmt EINE Entscheidung zurück, die selbst keinen Beleg angelegt hat (nicht_buchen, schon_erfasst): dieselbe Plan- und Buchungslogik wie zeile_entscheiden, nur ohne die Entscheidung
+// (die Zeile wird wieder „Prüfen“), Eintrag im Protokoll entfernt, Zuordnungs-Merker (schon_erfasst) im selben Commit gelöscht. Hat die Zeile einen Beleg (beleg_id/gebuehr_beleg_id) oder ist
+// die Art eine andere, bleibt es beim Weg über den Tag (RUECKNAHME_NUR_TAG). Ergebnis wie zeile_entscheiden mit ergebnis 'zurueckgenommen'.
+export async function aktionZeileZuruecknehmen(c, w) {
+  const { body: a, uid } = c;
+  const p = await vorbereiten(c, w, { auchGebucht: true });
+  if (p.antwort) return p;
+  if (p.zustand !== 'g' || !p.vorhanden) return fehl(c, 409, 'KEINE_ENTSCHEIDUNG');
+  const v = p.vorhanden;
+  const pb = (x) => typeof x === 'string' && x.startsWith('beleg_pb'); // vom Bericht angelegte Belege (schon_erfasst nennt den eigenen Beleg des Nutzers, der bleibt)
+  const mitBeleg = (p.rows || []).some((r) => istObjekt(r.zeile) && (pb(r.zeile.beleg_id) || pb(r.zeile.gebuehr_beleg_id) || (Array.isArray(r.zeile.entscheidung_belege) && r.zeile.entscheidung_belege.some(pb))));
+  if (!EINZELN_RUECKNEHMBAR.includes(v.art) || mitBeleg) return fehl(c, 409, 'RUECKNAHME_NUR_TAG', { art: v.art });
+  const replay = p.rows.map((r) => wiederherstellen(r.zeile));
+  const aufbau = { replay, zeilenEnt: { regeln: {}, regel_ids: [], plan: {}, deckung_ueberschreiben: [], protokoll: { z16: p.z16, wert: null, entfernen: [p.z16, ...p.ueberholt] }, merker: [], ruecknahme: p.z16 } }; // ruecknahme: die Zeile gilt für den Plan als nicht erledigt (Index p statt g)
+  const pc = { ...p, rows: p.rows };
+  const e = await planEinerZeile({ ...c, body: { ...a, entscheidung: { art: v.art } } }, w, pc, aufbau);
+  if (e.antwort) return e;
+  if (e.plan.belege.length || e.wirkung.ergebnis !== 'bleibt_offen') return fehl(c, 409, 'RUECKNAHME_NUR_TAG', { art: v.art, grund: 'plan_bucht' }); // nie eine Buchung aus der Rücknahme
+  const br = await w.buchen(e.c2);
+  if (br.antwort) return br;
+  const merkerWeg = v.art === 'schon_erfasst' && Array.isArray(v.beleg_ids) ? v.beleg_ids.filter((x) => typeof x === 'string').map((id) => schreibe.loeschen(PF.zuordnung(uid, id))) : [];
+  return {
+    writes: [...br.writes, ...merkerWeg], warteMs: br.warteMs,
+    erfolg: () => antwort({ ok: true, ergebnis: 'zurueckgenommen', import_id: a.import_id, tag: a.tag, z: a.z, entscheidung: v.art, pruefen_code: e.wirkung.pruefen_code || null }, 200, c.cors),
   };
 }
 

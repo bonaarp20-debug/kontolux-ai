@@ -488,7 +488,7 @@ const STEUERFAELLE_GERECHNET = Object.freeze(['A_KU', 'A_INLAND_19', 'A_INLAND_7
 const ANLAGEGUT_VERDAECHTIG = Object.freeze(['Bürobedarf', 'Software/EDV/SaaS']);
 const KORREKTUR_GRUENDE_NICHT_UNTERSTUETZT = Object.freeze(['uneinbringlich', 'ust_falsch_ausgewiesen', 'geschenk_nachtraeglich', 'skonto']);
 const UST_ROLLEN_MIT_KZ = Object.freeze(['umsatz', 'anzahlung', 'minderung', 'vorsteuer', 'vorsteuer_minderung', 'rc_umsatz', 'rc_vorsteuer', 'nst_umsatz']);
-const UST_KZ_BEKANNT = Object.freeze([81, 86, 87, 66, 46, 84, 67, 45, 41, 43]); // 41/43: K1.4 (A_IG_LIEFERUNG, A_AUSFUHR) // 46/84/67 nur aus reverseChargeWirkung (Kern-Option rc_eingang), 45 nur aus ossWirkungen (Kern-Option oss)
+const UST_KZ_BEKANNT = Object.freeze([81, 86, 87, 66, 46, 84, 67, 45, 41, 43, 48]); // 48: PHASE2-L2 K2.4 (A_STEUERFREI_4_8_29) // 41/43: K1.4 (A_IG_LIEFERUNG, A_AUSFUHR) // 46/84/67 nur aus reverseChargeWirkung (Kern-Option rc_eingang), 45 nur aus ossWirkungen (Kern-Option oss)
 const satzOk = (x) => x === null || x === undefined || (Number.isSafeInteger(x) && x >= 0 && x <= 10000);
 
 // TR3-kern (Entscheidung 13.11.2026, Welle 3, offene Frage "Software/SaaS über 800 EUR"): Cloud- und Software-Abonnements sind regelmäßig laufende
@@ -1166,6 +1166,21 @@ export function belegWirkungen(beleg, profil, optionen) {
         ausgangWirkungen(s, profil, ctx, out, opt);
         if (sf === 'A_IG_LIEFERUNG') igLieferungZeitraumSetzen(s, profil, out, vor);
       }
+    } else if (sf === 'A_STEUERFREI_4_8_29') {
+      // PHASE2-L2 K2.4 (CK L5): Kz 48 nur mit Nummer, Bestätigung und Regelbesteuerung, sonst ausgeschlossen mit Weg (EÜR-Zahlung als Lücke wie K7)
+      const fehlt = KORREKTUR_ARTEN.includes(s.beleg_art) ? 'steuerfrei_korrektur' : steuerfrei48Fehlt(beleg, s, profil);
+      if (fehlt) {
+        ctx.beleg_status = 'ausgeschlossen';
+        const hk = fehlt === 'steuerfrei_korrektur' ? 'HN_STEUERFREI_KORREKTUR' : 'HN_STEUERFREI_4_8_29';
+        if (!hinweise.includes(hk)) hinweise.push(hk);
+        const datum = KORREKTUR_ARTEN.includes(s.beleg_art) ? (istDatum(s.wirkdatum) ? s.wirkdatum : null) : (istObjekt(s.leistung) && istDatum(s.leistung.bis) ? s.leistung.bis : null);
+        const perA = datum ? ustPeriode(profil, datum, hinweise) : null;
+        out.push(mk(ctx, { welt: 'ust', periode: perA, datum_wirk: datum, rolle: 'hinweis', status: 'ausgeschlossen', regel_id: 'R-ZP-01', hinweis_detail: fehlt, euer_zahlungen: gesperrteZahlungen(s) }));
+        if (perA && !KORREKTUR_ARTEN.includes(s.beleg_art)) weitereHinweisWirkungen(s, profil, ctx, out, perA, { status: 'ausgeschlossen', regel_id: 'R-ZP-01', hinweis_detail: fehlt });
+      } else {
+        if (!hinweise.includes('HN_STEUERFREI_VORSTEUER')) hinweise.push('HN_STEUERFREI_VORSTEUER');
+        ausgangWirkungen(s, profil, ctx, out, opt);
+      }
     } else if (sf === 'FA_ZAHLUNG') {
       faWirkungen(s, profil, ctx, out);
     } else if (KORREKTUR_ARTEN.includes(s.beleg_art)) {
@@ -1239,12 +1254,17 @@ const FREMD_SATZ = Object.freeze({ A_INLAND_19: SATZ_REGEL_BP, A_INLAND_7: SATZ_
 // ist es da, muss es gültig sein und darf nicht nach dem Kursmonat liegen (sonst tageskurs_vor_gestattung).
 const gestattungOk = (g) => istObjekt(g) && istDatum(g.datum) && typeof g.nachweis_beleg_id === 'string' && g.nachweis_beleg_id.trim() !== ''
   && (g.gilt_ab === undefined || (typeof g.gilt_ab === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(g.gilt_ab)));
+// PHASE2-L2 Punkt 7 (W-9, Entscheidung 04.12., vorsichtig): Währung ohne BMF-Monatskurs, Tageskurs abgelehnt: der Umsatz darf nicht aus der Meldung fallen. Mit der Marke
+// fremd.ohne_gestattung { datum, nachweis_beleg_id } (setzt nur der Worker, Schalter tageskurs_abgelehnt) rechnet der Kern mit dem belegten Tageskurs und markiert (HN_KURS_OHNE_GESTATTUNG).
+// Ein gesetzlicher Kurs für diesen Fall fehlt (§ 16 Abs. 6 S. 1 bis 3 UStG; CK 3.1: Auslegung, [unbelegt]). Ohne Marke: byte-gleich.
+const ohneGestattungOk = (x) => istObjekt(x) && istDatum(x.datum) && typeof x.nachweis_beleg_id === 'string' && x.nachweis_beleg_id.trim() !== '';
 function fremdPruefung(f, s, profil) {
   const tageskurs = fremdGueltig(f) && f.kurs_quelle === 'tageskurs_gestattet';
   if (!fremdGueltig(f) || (f.kurs_quelle !== 'bmf_monat' && !tageskurs)) return null; // ohne gültiges Feld, OSS-Kurs oder unbekannte Quelle: nichts anfassen
   const sf = s.steuerfall;
-  if (tageskurs && !gestattungOk(f.gestattung) && Object.hasOwn(FREMD_SATZ, sf)) return { aus: 'tageskurs_ohne_gestattung', code: 'HN_KURS_GESTATTUNG' };
-  if (tageskurs && Object.hasOwn(FREMD_SATZ, sf) && typeof f.gestattung.gilt_ab === 'string' && typeof f.kurs_monat === 'string' && f.kurs_monat < f.gestattung.gilt_ab) return { aus: 'tageskurs_vor_gestattung', code: 'HN_KURS_GESTATTUNG' }; // CS S-3
+  const ohneG = tageskurs && !gestattungOk(f.gestattung) && ohneGestattungOk(f.ohne_gestattung); // PHASE2-L2 Punkt 7
+  if (tageskurs && !gestattungOk(f.gestattung) && !ohneG && Object.hasOwn(FREMD_SATZ, sf)) return { aus: 'tageskurs_ohne_gestattung', code: 'HN_KURS_GESTATTUNG' };
+  if (tageskurs && !ohneG && Object.hasOwn(FREMD_SATZ, sf) && typeof f.gestattung.gilt_ab === 'string' && typeof f.kurs_monat === 'string' && f.kurs_monat < f.gestattung.gilt_ab) return { aus: 'tageskurs_vor_gestattung', code: 'HN_KURS_GESTATTUNG' }; // CS S-3
   if (f.status !== 'endgueltig') {
     // Beleg ohne endgültigen Kurs ist über die Altfelder (Sofortsperre ust_unklar) ohnehin UNBEKANNT: nur der Hinweis. Rechnet er trotzdem, passt etwas nicht: ausschließen.
     // Der Hinweis "Kurs liegt noch nicht vor" gilt nur bei vorlaeufig_kurs_fehlt (AL M3); bei mischsatz, klaerung_managed_markets, nicht_unterstuetzt kommt nie ein Kurs
@@ -1263,7 +1283,7 @@ function fremdPruefung(f, s, profil) {
   // Satz am Beleg (Altfeld mwst_satz) muss der Satz der Einnahme in fremd sein (Kleinunternehmer: kein Satz); Betrag, Netto und Steuer müssen zur Umrechnung passen
   const satzAbweichend = sf !== 'A_KU' && Number.isSafeInteger(f.satz_bp) && f.satz_bp !== FREMD_SATZ[sf];
   if (u === null || su === null || satzAbweichend || u.euro_cent !== su.brutto_cent || (sf !== 'A_KU' && (u.netto_cent !== su.netto_cent || u.ust_cent !== su.ust_cent))) return { aus: 'fremd_betrag_abweichend', code: 'W_FREMD_BETRAG_ABWEICHEND' };
-  return { ok: true, km, u, ...(tageskurs ? { tageskurs: true } : {}) };
+  return { ok: true, km, u, ...(tageskurs ? { tageskurs: true } : {}), ...(ohneG ? { ohneGestattung: true } : {}) };
 }
 // Euro-Brutto der Plattform-Gutschrift VOR einer gesondert ausgewiesenen Gebühr (Y 2.1): euro_brutto_cent, oder euro_netto_cent plus gebuehr_euro_cent. Nur Netto ohne
 // Gebührenangabe reicht nicht: sonst stünde eine Gebühr als Kursdifferenz (X1 Nr. 3).
@@ -1275,7 +1295,7 @@ function plattformBrutto(pl) {
 }
 function fremdEinnahmeAbschluss(s, profil, ctx, out, f, fz) {
   const werte = { waehrung: f.waehrung, monat: f.kurs_monat, kurs: f.kurs, euro_cent: fz.u.euro_cent };
-  for (const h of fz.tageskurs ? ['HN_KURS_TAGESKURS_GESTATTET'] : ['W_WAEHRUNG_KURS_EINNAHME']) if (!ctx.hinweise.includes(h)) ctx.hinweise.push(h); // K1.5; CS S-4: HN_KURS_GESTATTUNG nur ohne Monatskurs
+  for (const h of fz.ohneGestattung ? ['HN_KURS_OHNE_GESTATTUNG'] : fz.tageskurs ? ['HN_KURS_TAGESKURS_GESTATTET'] : ['W_WAEHRUNG_KURS_EINNAHME']) if (!ctx.hinweise.includes(h)) ctx.hinweise.push(h); // K1.5; CS S-4: HN_KURS_GESTATTUNG nur ohne Monatskurs
   const zs = aktiveZahlungen(s);
   // Soll: die Umsatzsteuer gehört in den Monat des Kurses (Leistung), die Einnahme in der EÜR in den Monat der Zahlung (V3)
   if (fz.km.bezug === 'leistung' && zs.length && zs[0].datum.slice(0, 7) !== fz.km.monat && !ctx.hinweise.includes('HN_FREMD_SOLL_EUER')) ctx.hinweise.push('HN_FREMD_SOLL_EUER');
@@ -1458,7 +1478,7 @@ function ausgangWirkungen(s, profil, ctx, out, opt) {
   const skontoVor = skontoVorZ.some((x, zi) => x && skonto.je[zi]);
   const anteileAnz = teil || !skonto.je.some((x) => x) ? anteile
     : (skontoVor ? zahlungsAnteile(skontoAufteilung(gruppen, zahlungen.map((z, zi) => (skontoVorZ[zi] ? z : { ...z, skonto_cent: 0 }))).eff, zahlungen) : zahlungsAnteile(gruppen, zahlungen));
-  const istKz = (g) => (s.steuerfall === 'A_INLAND_0_PV' ? 87 : s.steuerfall === 'A_IG_LIEFERUNG' ? 41 : s.steuerfall === 'A_AUSFUHR' ? 43 : basisKz(g.satz_bp));
+  const istKz = (g) => (s.steuerfall === 'A_INLAND_0_PV' ? 87 : s.steuerfall === 'A_IG_LIEFERUNG' ? 41 : s.steuerfall === 'A_AUSFUHR' ? 43 : s.steuerfall === 'A_STEUERFREI_4_8_29' ? 48 : basisKz(g.satz_bp));
   const hinw = [];
   const ustW = (g, rolle, datum, netto, ust, regel, eid, kuAnzahlung) => {
     const per = ustPeriode(profil, datum, hinw);
@@ -1574,7 +1594,7 @@ function ausgangWirkungen(s, profil, ctx, out, opt) {
     }
     const jahr = String(jahrVon(z.datum));
     if (nettoS === 0 && ustS === 0) return;
-    if (s.steuerfall === 'A_INLAND_0_PV' || K7_FAELLE.includes(s.steuerfall)) { // K1.4: steuerfreie Warenlieferung ins Ausland: Zeile 16 Kz 103
+    if (s.steuerfall === 'A_INLAND_0_PV' || K7_FAELLE.includes(s.steuerfall) || s.steuerfall === 'A_STEUERFREI_4_8_29') { // K1.4: steuerfreie Warenlieferung ins Ausland, K2.4: § 4 Nr. 8 bis 29: Zeile 16 Kz 103
       out.push(mk(ctx, { welt: 'euer', periode: jahr, datum_wirk: z.datum, kz: 103, netto_cent: nettoS, betrag_cent: nettoS, rolle: 'einnahme', spalte: 'einnahme', satz_bp: 0, regel_id: 'R-EUER-03', ereignis_id: z.id }));
       return;
     }
@@ -1766,6 +1786,24 @@ export function auslandWareFehlt(beleg, s, profil, ohneStatus) { // ohneStatus: 
   }
   if (lage !== 'drittland') return 'ausland_ware_land_nicht_drittland';
   if (b.ausfuhrnachweis !== true) return 'ausland_ware_ausfuhrnachweis_fehlt';
+  return null;
+}
+
+// PHASE2-L2 K2.4 (CK L5): Pflichtangaben des steuerfreien Umsatzes nach § 4 Nr. 8 bis 29 UStG (Kz 48, docs/quellen/ustg-4.md; Vordruck USt 1 A 2026 Zeile 23).
+// Ausgang, Leistungsdatum, Regelbesteuerung am Tag der Leistung (Kleinunternehmer: A_KU, § 19 Abs. 1 UStG), keine ausgewiesene Steuer (sonst § 14c Abs. 1 UStG), Nummer der
+// Befreiung 8 bis 29 (optional mit Buchstabe) am Dokument (steuerfrei_nummer) und die Bestätigung des Nutzers (bestaetigung.steuerfrei_4_8_29 === true). Ergebnis: null oder Grund.
+export const STEUERFREI_NUMMER = /^(8|9|1[0-9]|2[0-9])[a-z]?$/;
+export function steuerfrei48Fehlt(beleg, s, profil) {
+  if (s.richtung !== 'ausgang') return 'steuerfrei_richtung';
+  const bis = istObjekt(s.leistung) && istDatum(s.leistung.bis) ? s.leistung.bis : null;
+  if (bis === null) return 'steuerfrei_leistung_fehlt';
+  if (statusAm(profil, bis).status !== 'regel') return 'steuerfrei_kleinunternehmer';
+  const pos = Array.isArray(s.positionen) ? s.positionen : [];
+  if (!istObjekt(s.summe) || s.summe.ust_cent !== 0 || pos.some((p) => !istObjekt(p) || p.ust_cent !== 0)) return 'steuerfrei_steuer_ausgewiesen';
+  const nr = istObjekt(beleg) && typeof beleg.steuerfrei_nummer === 'string' ? beleg.steuerfrei_nummer.trim().toLowerCase() : '';
+  if (!STEUERFREI_NUMMER.test(nr)) return 'steuerfrei_nummer_fehlt';
+  const b = istObjekt(beleg) && istObjekt(beleg.bestaetigung) ? beleg.bestaetigung : {};
+  if (b.steuerfrei_4_8_29 !== true) return 'steuerfrei_bestaetigung_fehlt';
   return null;
 }
 

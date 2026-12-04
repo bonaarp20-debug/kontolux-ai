@@ -556,6 +556,12 @@ const K7_AUS = sf('A_AUSFUHR', 'ausgang', '3b', { basis_kz: 43, steuer_zeile: nu
 const K7_QUELLE = { A_IG_LIEFERUNG: 'docs/quellen/ustg-6a.md (Abs. 1, 3), ustg-4.md (Nr. 1 Buchst. b), ustdv-17a.md, ustdv-17b.md, ustdv-17d.md, ustg-18a.md; Kz 41: elster-hilfe-ustva-2026.md Z. 131-134 (CK L2, Stufe A)',
   A_AUSFUHR: 'docs/quellen/ustg-6.md (Abs. 4), ustdv-8.md, ustdv-9.md, ustdv-10.md, ustdv-13.md; Kz 43: elster-hilfe-ustva-2026.md Z. 151-153 (CK L2, Stufe A)' };
 const k7 = (e) => ({ ...e, quelle: K7_QUELLE[e.code], konfidenz: 'A', freigeschaltet: true });
+// PHASE2-L2 K2.4 (CK L5, Stufe A): steuerfreie Umsätze nach § 4 Nr. 8 bis 29 UStG ohne Vorsteuerabzug, Zeile 23 Kz 48; EÜR Zeile 16 Kz 103. Nur Regelbesteuerung, nur mit
+// Nummer der Befreiung (steuerfrei_nummer am Dokument) und Bestätigung des Nutzers (bestaetigung.steuerfrei_4_8_29); sonst ausgeschlossen mit Weg (wirkung.js steuerfrei48Fehlt).
+// Vorsteuer aus Eingängen für diese Umsätze ist ausgeschlossen (§ 15 Abs. 2 S. 1 Nr. 1, Abs. 4 UStG): Hinweis HN_STEUERFREI_VORSTEUER mit Weg (die Zuordnung der Eingänge trifft der Nutzer).
+const K24 = { ...sf('A_STEUERFREI_4_8_29', 'ausgang', '3b', { basis_kz: 48, steuer_zeile: null }, { netto_kz: 103 }, ['steuerfrei_nummer', 'bestaetigung.steuerfrei_4_8_29'], '§ 4 Nr. 8 bis 29 UStG; § 15 Abs. 2 S. 1 Nr. 1, Abs. 4 UStG',
+  'steuerfrei_nummer: Nummer der Befreiung (8 bis 29, mit Buchstabe wie "11b"); Kleinunternehmer: A_KU (§ 19 Abs. 1 UStG)'),
+quelle: 'docs/quellen/ustg-4.md (Nr. 8 bis 29), ustg-15.md (Abs. 2 S. 1 Nr. 1, Abs. 4); Kz 48: bmf-2025-12-29-ust-voranmeldung-2026-vordruck-und-anleitung.md Z. 239-240 (CK L5, Stufe A)', konfidenz: 'A', freigeschaltet: true };
 
 export const STEUERFAELLE = frieren({
   A_INLAND_19: sf('A_INLAND_19', 'ausgang', '1', { basis_kz: 81, steuer_zeile: 13 }, { netto_kz: 112, ust_kz: 140 }, ['leistung'], '§ 12 Abs. 1 UStG'),
@@ -587,6 +593,7 @@ export const STEUERFAELLE = frieren({
   // KERN-30 K1.4
   A_IG_LIEFERUNG: k7(K7_IG),
   A_AUSFUHR: k7(K7_AUS),
+  A_STEUERFREI_4_8_29: K24, // PHASE2-L2 K2.4
 });
 
 export const SPERRGRUENDE = Object.freeze(['ig_lieferung', 'ausfuhr', 'dreieck', 'ig_erwerb', 'einfuhr', '13b_inland', 'oss_b2c', 'differenzbesteuerung', 'landwirt_24', 'steuerfrei_nr_8_29', 'option_9', 'mischnutzung', 'gebaeude_15_1b', 'ust_ausgewiesen_ku_14c', 'ausland_vorsteuer', 'fremdwaehrung_ohne_kurs', 'nicht_eur', 'leistungsort_sonderregeln', 'lager_ausland', 'ioss_einfuhr']);
@@ -604,16 +611,11 @@ export const UNBEKANNT_GRUENDE = Object.freeze(['satz_fehlt', 'mwst_keine_mehrde
 // Kennzahlen: USt 1 A 2026 (USTVA_2026 oben: Zeile 19 Kz 41, Zeile 22 Kz 43, Zeile 23 Kz 48, Zeile 47 Kz 69); EÜR: EUER_ZEILEN unten (Zeile 15 Kz 112,
 // Zeile 16 Kz 103). Rechtliche Einordnung offen bis Paket L (CJ-rechtsklaerung-phase2.md): konfidenz 'C', Quelle als Platzhalter.
 // ---------------------------------------------------------------------------------------------
-const L_OFFEN = (nr) => `[unbelegt] Paket L, Frage ${nr} (docs/integrationen-analyse/CI-phase2-ausfuehrungsplan.md Abschnitt 6)`;
-function sf30(code, ust, euer, pflichtfelder, norm, bem, lFrage) {
-  return { ...sf(code, 'ausgang', '3b', ust, euer, pflichtfelder, norm, bem), quelle: L_OFFEN(lFrage), konfidenz: 'C', freigeschaltet: false };
-}
+// PHASE2-L2: alle drei Steuerfälle sind freigeschaltet (K1.4, K2.4); die Liste bleibt die Schnittstelle.
 export const STEUERFAELLE_KERN30 = frieren({
   A_IG_LIEFERUNG: k7(K7_IG), // K1.4: freigeschaltet (steht auch in STEUERFAELLE)
   A_AUSFUHR: k7(K7_AUS),
-  A_STEUERFREI_4_8_29: sf30('A_STEUERFREI_4_8_29', { basis_kz: 48, steuer_zeile: null }, { netto_kz: 103 },
-    ['nummer'], '§ 4 Nr. 8 bis 29 UStG',
-    'nummer: Nummer der Befreiung (8 bis 29, als Text wie "11b"); Vorsteuerfolgen offen (K2.4)', 'L5'),
+  A_STEUERFREI_4_8_29: K24, // PHASE2-L2 K2.4: freigeschaltet (steht auch in STEUERFAELLE)
 });
 // Kz-69-Pfad (K1.3, freigeschaltet): kein eigener Steuerfall. Kleinunternehmer weist gegenüber einem bestätigten Firmenkunden Umsatzsteuer aus: nach UStAE Stand
 // 13.11.2026 unrichtiger Steuerausweis nach § 14c Abs. 1 UStG (14c.1 Abs. 2 S. 1; CK L3). Zeile 47 (Kz 69) als Information (wirkung.js ku14cWirkungen, ustva.js kz69Ku14cCent).
@@ -638,7 +640,7 @@ export const FELDER_KERN30 = frieren({
   eigene_ust_id: { ort: 'dokument', form: 'Text (eigene USt-IdNr. zum Zeitpunkt der Lieferung)', pakete: ['K1.4'] },
   ausgewiesene_steuer_cent: { ort: 'dokument', form: 'ganze Zahl > 0 (in der Rechnung ausgewiesene Steuer, Cent)', pakete: ['K1.3'] },
   berichtigung_14c: { ort: 'dokument', form: '{ datum: JJJJ-MM-TT (berichtigte Rechnung erteilt), rueckzahlung_datum?: JJJJ-MM-TT (Pflicht, wenn die Rechnung bezahlt war) }', pakete: ['K1.3'] },
-  nummer: { ort: 'dokument', form: 'Text "8" bis "29" mit Buchstabe (Nummer der Befreiung nach § 4 UStG)', pakete: ['K2.4'] },
+  steuerfrei_nummer: { ort: 'dokument', form: 'Text "8" bis "29", optional mit Buchstabe (Nummer der Befreiung nach § 4 UStG)', pakete: ['K2.4'] },
   bestaetigung_mehrzweck: { ort: 'dokument', form: '{ datum: JJJJ-MM-TT, text_version: Text }', pakete: ['K2.1'] },
   klaerung_gruppe: { ort: 'dokument', form: '{ id: Text, gesamt_cent: ganze Zahl, teile: [Beleg-ID, ...] }', pakete: ['K2.1', 'W6'] },
   'fremd.kurs_quelle': { ort: 'dokument', form: `'${KURS_QUELLE_TAGESKURS}' (neben 'bmf_monat', 'ezb_periodenende_oss')`, pakete: ['K1.5'] },

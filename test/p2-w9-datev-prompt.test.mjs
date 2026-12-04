@@ -106,3 +106,15 @@ test('W9 Chat: Schalter-Stand aus config/features (kern_max an, fehlt = aus); To
     assert.ok(mitWare <= grenze, `${name}: ${mitWare} > ${grenze}`);
   }
 });
+
+// PHASE2-L2 K2.4: steuerfreie Umsätze § 4 Nr. 8 bis 29 (Kz 48) wie die Warenlieferungen: Erlöskonto ohne USt, Marke, Warnung mit Weg, keine geratene Kontonummer
+test('L2 K2.4 DATEV: steuerfreier Umsatz § 4 Nr. 8 bis 29 mit Marke [Kz 48 Konto prüfen] und Warnung', async () => {
+  const sf = BELEG('steuerfrei_4_8_29', 'R-SF', { name: 'Kundin' }, { steuerfrei_nummer: '14a', bestaetigung: { steuerfrei_4_8_29: true, datum: '2026-03-10' } });
+  const r = await exportiere({ s: sf });
+  assert.equal(r.status, 200);
+  const z = r.zeilen.find((x) => ohne(x[10]) === 'R-SF');
+  assert.ok(z, JSON.stringify(r.zeilen));
+  assert.match(ohne(z[13]), /\[Kz 48 Konto prüfen\]/);
+  assert.equal(ohne(z[8]), '', 'kein BU-Schlüssel');
+  assert.match(r.warnung, /1 Rechnung\(en\) über steuerfreie Umsätze nach § 4 Nr\. 8 bis 29 UStG/);
+});
