@@ -239,7 +239,7 @@ test('Beleg mit anderer Quelle und Altbeleg gemischt ohne Steuerteil: Einnahme n
   assert.equal(zeilenVon(r, 'G1').length, 0);
   assert.deepEqual(kurz(r, 'G2'), [['100,00', 'H', '1200', '4930', '']]);
   assert.match(ohne(zeilenVon(r, 'G2')[0][13]), /\[Steuersatz prüfen\]$/);
-  assert.match(r.warnung, /Einnahme\(n\) mit mehreren Steuersätzen.*: G1\..*Steuerberater, er bucht sie von Hand/);
+  assert.match(r.warnung, /Einnahme\(n\) mit mehreren Steuersätzen.*: G1\..*in DATEV selbst nach/);
   assert.match(r.warnung, /Ausgabe\(n\) mit mehreren Steuersätzen.*: G2\./);
   assert.equal(zeilenVon(r, 'OK').length, 1);
 });
@@ -284,7 +284,7 @@ test('M-1 Ausgabe mit unklarer Aufteilung (Summe weicht ab, fremder Satz): ohne 
   assert.equal(zeilenVon(r, 'Y2').length, 0);
   assert.match(r.warnung, /Y2 \(summe_abweichend\)/);
   assert.match(r.warnung, /Y1 \(summe_abweichend\)/);
-  assert.match(r.warnung, /Steuerberater/);
+  assert.match(r.warnung, /in DATEV selbst nach/);
 });
 
 // Korrekturbeleg wie ihn der Korrektur-Dialog speichert (Kern-Eingabe weg korrektur_dialog, Altfeld typ storno, nie bezahlt)

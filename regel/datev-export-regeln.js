@@ -111,7 +111,7 @@ export function datevWarnHeader(text, max = WARN_HEADER_MAX) {
   const kodiert = encodeURIComponent(roh);
   const saetze = roh.split(/(?<=[.!?])\s+/).filter(Boolean);
   if (kodiert.length <= max) return { wert: kodiert, gekuerzt: false, saetze: saetze.length, behalten: saetze.length };
-  const hinweis = (rest) => ` … (${rest} weitere Hinweise wegen der Länge gekürzt: bitte den Export mit deinem Steuerberater durchsehen und nach Korrekturen erneut starten.)`;
+  const hinweis = (rest) => ` … (${rest} weitere Hinweise wegen der Länge gekürzt: bitte die genannten Belege in Kontolux korrigieren und den Export erneut starten, dann erscheinen die übrigen Hinweise.)`;
   let behalten = 0;
   let acc = '';
   for (const s of saetze) {
