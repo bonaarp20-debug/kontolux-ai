@@ -39,7 +39,9 @@ function summenMinderung(profil = PROFIL()) {
   const belegeK = [...einn(), ...erst().filter((x) => x.d.steuer)].map((x) => K.belegFuerKern({ ...x.d, id: x.id }, profil, kernOpt).beleg);
   const ws = K.alleWirkungen(belegeK, profil, kernOpt);
   const m = ws.filter((w) => w.welt === 'ust' && w.rolle === 'minderung' && w.status === 'berechnet');
-  return { je: m.map((w) => [w.netto_cent, w.ust_cent]).sort((a, b) => a[0] - b[0] || a[1] - b[1]), netto: m.reduce((a, w) => a + w.netto_cent, 0), ust: m.reduce((a, w) => a + w.ust_cent, 0), kz183: ws.filter((w) => w.welt === 'euer' && w.kz === 183 && w.status === 'berechnet').reduce((a, w) => a + w.netto_cent, 0), ausgeschlossen: ws.filter((w) => w.status && w.status !== 'berechnet') };
+  return { je: m.map((w) => [w.netto_cent, w.ust_cent]).sort((a, b) => a[0] - b[0] || a[1] - b[1]), netto: m.reduce((a, w) => a + w.netto_cent, 0), ust: m.reduce((a, w) => a + w.ust_cent, 0), kz183: ws.filter((w) => w.welt === 'euer' && w.kz === 183 && w.status === 'berechnet').reduce((a, w) => a + w.netto_cent, 0)
+    + ws.filter((w) => w.welt === 'euer' && w.k20b === true && w.status === 'berechnet').reduce((a, w) => a - w.betrag_cent, 0), // PHASE2 (K2.3 K20-B): EÜR-Rückzahlung = Kz 183 oder Minderung Kz 112/140
+  nur183: ws.filter((w) => w.welt === 'euer' && w.kz === 183 && w.status === 'berechnet').reduce((a, w) => a + w.netto_cent, 0), ausgeschlossen: ws.filter((w) => w.status && w.status !== 'berechnet') };
 }
 
 test('H1/K9 (G13): 100 € (19 %) mit 50 + 50: beide Teile sind Korrekturbelege, Summe der Minderungen = Original (-84,03 / -15,97), Kz 183 100,00, nichts ausgeschlossen', async () => {
@@ -49,6 +51,7 @@ test('H1/K9 (G13): 100 € (19 %) mit 50 + 50: beide Teile sind Korrekturbelege,
   assert.deepEqual(stati(), ['re_1:zugeordnet', 're_2:zugeordnet']);
   const m = summenMinderung();
   assert.deepEqual([m.netto, m.ust, m.kz183], [-8403, -1597, 10000]);
+  assert.equal(m.nur183, 0, 'K20-B: Regelbesteuerung mindert Kz 112/140 statt Kz 183');
   assert.equal(m.ausgeschlossen.length, 0, 'keine ausgeschlossene Korrektur im Kern');
   assert.deepEqual(m.je, [[-4202, -798], [-4201, -799]], 'der zweite Teil nimmt den Rest (Wirkung des Kerns, nicht das gespeicherte steuer)');
 });

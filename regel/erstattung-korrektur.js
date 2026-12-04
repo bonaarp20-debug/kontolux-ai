@@ -256,7 +256,8 @@ export function kernNimmtKorrekturAn({ profil, origId, origDaten, fruehere, docI
     const ku = (b) => istObjekt(b) && istObjekt(b.steuer) && b.steuer.steuerfall === 'A_KU';
     const zugelassen = (w) => !w.status || w.status === 'berechnet' || (w.status === 'information' && KU_VERMERKE.includes(w.rolle) && ku(belege.find((b) => b.id === w.beleg_id)));
     if (ws.some((w) => ids.has(w.beleg_id) && !zugelassen(w))) return false;
-    const euerKz183 = eigene.some((w) => w.welt === 'euer' && w.kz === 183 && w.status === 'berechnet');
+    // PHASE2 (K2.3 K20-B): mit plattform_erstattung mindert der Kern bei Regelbesteuerung Kz 112/140 (w.k20b) statt Kz 183; beides ist die EÜR-Wirkung der Rückzahlung
+    const euerKz183 = eigene.some((w) => w.welt === 'euer' && w.status === 'berechnet' && (w.kz === 183 || w.k20b === true));
     if (steuer && steuer.steuerfall === 'A_KU') return euerKz183 && !eigene.some((w) => w.welt === 'ust' && w.status === 'berechnet');
     return eigene.some((w) => w.welt === 'ust' && w.rolle === 'minderung' && w.status === 'berechnet') && euerKz183;
   } catch { return false; }
