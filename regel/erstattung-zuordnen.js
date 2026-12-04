@@ -27,7 +27,9 @@ const istTag = (x) => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && 
 export function eingabeFehler(body) {
   if (body.aktion !== ZUORDNEN_AKTION) return 'AKTION_UNBEKANNT';
   // token setzt der Router bei jedem geschützten Pfad (wie bei klaerung_beleg, vierte Korrekturrunde H-1); es wird hier nicht verwendet
-  if (!nurSchluessel(body, ['aktion', 'anfrage_id', 'erstattung_id', 'ursprung_id', 'altfall_bestaetigt', 'duplikat_bestaetigt', 'aufteilung', 'userId', 'token'])) return 'SCHLUESSEL_UNBEKANNT';
+  if (!nurSchluessel(body, ['aktion', 'anfrage_id', 'erstattung_id', 'ursprung_id', 'altfall_bestaetigt', 'duplikat_bestaetigt', 'aufteilung', 'aufteilung_aendern', 'userId', 'token'])) return 'SCHLUESSEL_UNBEKANNT';
+  // Integration A6 „Aufteilung ändern“: nur zusammen mit einer neuen Aufteilung
+  if (Object.hasOwn(body, 'aufteilung_aendern') && (body.aufteilung_aendern !== true || !istObjekt(body.aufteilung))) return 'AUFTEILUNG_UNGUELTIG';
   if (Object.hasOwn(body, 'aufteilung') && aufteilungFehler(body.aufteilung)) return 'AUFTEILUNG_UNGUELTIG';
   if (Object.hasOwn(body, 'altfall_bestaetigt') && typeof body.altfall_bestaetigt !== 'boolean' && body.altfall_bestaetigt !== undefined) return 'ALTFALL_BESTAETIGUNG_UNGUELTIG';
   if (Object.hasOwn(body, 'duplikat_bestaetigt') && typeof body.duplikat_bestaetigt !== 'boolean' && body.duplikat_bestaetigt !== undefined) return 'DUPLIKAT_BESTAETIGUNG_UNGUELTIG';
@@ -92,7 +94,7 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     const config = configFuerKonto(configBereinigen(docs.get(CONFIG_PFAD)?.daten), uid);
     if (featureAktiv(config, FEATURE_ERSTATTUNG_KORREKTUR) !== true) return featureAusAntwort(cors);
     const anteiligAn = featureAktiv(config, FEATURE_ERSTATTUNG_ANTEILIG) === true; // Phase 2 W8, fehlt = aus
-    if (Object.hasOwn(body, 'aufteilung') && !anteiligAn) return fehlerAntwort(400, 'SCHLUESSEL_UNBEKANNT', cors); // ohne Schalter wie bisher
+    if ((Object.hasOwn(body, 'aufteilung') || Object.hasOwn(body, 'aufteilung_aendern')) && !anteiligAn) return fehlerAntwort(400, 'SCHLUESSEL_UNBEKANNT', cors); // ohne Schalter wie bisher
     if (!(await agbZustimmungAb(uid, AGB_FASSUNG_RELEASE_B, { fs, streng: true }))) return featureAusAntwort(cors);
     // Stufe 2b-II (W4): Kern-Optionen des Kontos (plattform_erstattung: Restbetragsregel und Kleinunternehmer, fremdwaehrung: Erstattung in Fremdwährung), dieselben wie beim Webhook
     const optionen = await kernOptionenFuerKontoLaden(uid, config, { fs, streng: true });
@@ -125,7 +127,11 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     // wird angenommen (auch zu demselben Verkauf: der Steuerteil wird neu gebaut), unter der updateTime-Vorbedingung, mit Audit; festgeschriebene Zeiträume der bisherigen Wirkung sperren wie sonst.
     let drift = false;
     try { drift = istObjekt(e.steuer) && e.schema_version === 2 && Steuerkern.driftStatus(e) === 'veraltet'; } catch { drift = false; }
-    if ((e.erstattung_status === 'zugeordnet' || echterKorrektur) && !drift) {
+    // Integration A6 („Aufteilung ändern“, Kern-Hinweis HN_KORREKTUR_REST_ANTEILIG): eine schon zugeordnete, auf die Sätze verteilte Erstattung bekommt zum SELBEN Verkauf eine neue
+    // Aufteilung. Der Steuerteil wird wie bei der Zuordnung neu gebaut (Rest je Satz aus den anderen Erstattungen, Kern-Prüfung, festgeschriebene Zeiträume sperren, Audit mit altem Steuerteil).
+    const aendern = body.aufteilung_aendern === true && anteiligAn && echterKorrektur && !drift && e.steuer.bezug.korrigiert_beleg_id === body.ursprung_id;
+    if (body.aufteilung_aendern === true && !aendern) return fehlerAntwort(409, 'AUFTEILUNG_AENDERN_NICHT_MOEGLICH', cors);
+    if ((e.erstattung_status === 'zugeordnet' || echterKorrektur) && !drift && !aendern) {
       const bisher = echterKorrektur ? e.steuer.bezug.korrigiert_beleg_id : e.ursprung_id;
       if (bisher === body.ursprung_id) return antwort({ ok: true, code: 'bereits_zugeordnet', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id }, 200, cors);
       return fehlerAntwort(409, 'BEREITS_ZUGEORDNET', cors);

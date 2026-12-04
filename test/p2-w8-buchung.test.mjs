@@ -153,3 +153,22 @@ test('Integration CS H-2: Original 19/7 mit Rabattzeile (negative Position): eig
   assert.deepEqual([r.status, r.json.grund], [409, 'original_rabattzeile']);
   assert.equal(fs.lies(P('e1')).steuer, undefined);
 });
+
+test('Integration A6 „Aufteilung ändern“: zugeordnete Erstattung mit neuer Aufteilung zum selben Verkauf (aufteilung_aendern); ohne Schalter, ohne Aufteilung oder anderer Verkauf abgelehnt', async () => {
+  const u = umgebung({ o1: ORIG(), o2: ORIG(), e1: ERST(53.5) });
+  assert.equal((await u.rufe('e1', 'o1', { aufteilung: { verteilung: 'brutto_anteil' } })).status, 200);
+  const vorher = pos(u.fs.lies(P('e1')).steuer);
+  assert.ok(vorher.length === 2, JSON.stringify(vorher));
+  // ohne aufteilung_aendern: wie bisher bereits_zugeordnet, nichts geändert
+  assert.equal((await u.rufe('e1', 'o1', { aufteilung: { verteilung: 'positionen', positionen: [{ satz_bp: 700, brutto_cent: 5350 }] } })).json.code, 'bereits_zugeordnet');
+  assert.deepEqual(pos(u.fs.lies(P('e1')).steuer), vorher);
+  // ohne neue Aufteilung oder zu einem anderen Verkauf: abgelehnt
+  assert.equal((await u.rufe('e1', 'o1', { aufteilung_aendern: true })).status, 400);
+  assert.deepEqual((await u.rufe('e1', 'o2', { aufteilung_aendern: true, aufteilung: { verteilung: 'brutto_anteil' } })).json.fehler[0].code, 'AUFTEILUNG_AENDERN_NICHT_MOEGLICH');
+  const r = await u.rufe('e1', 'o1', { aufteilung_aendern: true, aufteilung: { verteilung: 'positionen', positionen: [{ satz_bp: 700, brutto_cent: 5350 }] } });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(pos(u.fs.lies(P('e1')).steuer), [[700, -5000, -350]]);
+  assert.equal(K.driftStatus({ ...u.fs.lies(P('e1')), id: 'e1' }), 'ok');
+  const ohne = umgebung({ o1: ORIG(), e1: ERST(53.5) }, { anteilig: false });
+  assert.equal((await ohne.rufe('e1', 'o1', { aufteilung_aendern: true })).status, 400, 'ohne Schalter unbekannter Schlüssel');
+});
