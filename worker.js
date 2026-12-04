@@ -6800,7 +6800,7 @@ export async function fristErinnerungenSenden(env, optionen = {}) {
 // Aufbewahrungsende ist Ende des Jahres der Sperre plus 10 Jahre. Das ist konservativ: alle
 // Belege sind höchstens im Sperrjahr entstanden, also reicht ein Datum für das ganze Konto.
 const ARCHIV_VORWARN_TAGE = 30;
-const UMZUG_OHNE_URLS = ['tagesbuchungen', 'klaerliste_kurs', 'plattformbericht_status', 'plattformimporte', 'plattformpakete', 'plattformtage', 'plattformauszahlungen', 'plattformbank']; // Sammlungen ohne Speicher-URLs: der Speicher-Umzug liest sie nicht
+const UMZUG_OHNE_URLS = ['tagesbuchungen', 'klaerliste_kurs', 'tageskurs_gestattung', 'plattformbericht_status', 'plattformimporte', 'plattformpakete', 'plattformtage', 'plattformauszahlungen', 'plattformbank']; // Sammlungen ohne Speicher-URLs: der Speicher-Umzug liest sie nicht
 const ARCHIV_SAMMLUNGEN = [
   'chats', 'dokumente', 'monatsabschluesse', 'abschreibungen', 'privatvorgaenge', 'tagesdaten',
   'audit_log', 'angebote', 'kunden', 'zeiteintraege', 'reisekosten', 'sammelbelege',

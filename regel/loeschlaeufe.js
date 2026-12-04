@@ -94,6 +94,7 @@ export const AUFBEWAHRUNG_SAMMLUNGEN = Object.freeze([
   'oss_meldung', // WORKER-C: OSS-Aufzeichnung, zehn Jahre nach § 22 Abs. 1 S. 4 UStG (regel/oss-meldung.js)
   'kassen', 'kassentage', 'kassenbewegungen', 'betriebsstaetten', 'kassenmeldungen', // KASSE-P1a: Kassenbuch, zehn Jahre (§ 147 AO)
   'plattformimporte', 'plattformpakete', 'plattformtage', 'plattformauszahlungen', 'plattformbank', // Stufe 3 (B9, Vertrag 10.7): Bericht-Import, Pakete und Index tragen aufbewahrung_bis (zehn Jahre); plattformbericht_status ist keine Buchungsunterlage
+  'tageskurs_gestattung', // Integration Phase 2: Antrag/Gestattung zum Tageskurs (§ 16 Abs. 6 UStG), Nachweis zu Buchungen
   'klaerliste_kurs', 'tagesbuchungen', // Gegenlesung AR M5: Hilfslisten zu Buchungsdaten, kein Teil-Löschlauf fasst sie an; die Kontolöschung räumt sie ab
 ]);
 // Profil-Dokumente, die zu den Buchungsdaten gehören (Firmendaten, Steuernummer, Nummernkreise, DATEV) oder die Archiv-Markierung sind

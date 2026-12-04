@@ -37,6 +37,7 @@ function befuelle(fs, uid) {
   fs.setze(`${u}/kassenmeldungen/m1`, { stand: 'gemeldet' });
   fs.setze(`${u}/klaerliste_kurs/d9`, { beleg_id: 'd9', grund: 'zeitraum_festgeschrieben' }); // Gegenlesung AR M5: Klärliste des Kursnachtrags
   fs.setze(`${u}/tagesbuchungen/t1`, { richtung: 'einnahme', betrag: 5 }); // schon bisher vom Worker geschrieben (tagesbuchungDokument)
+  fs.setze(`${u}/tageskurs_gestattung/USD`, { stand: 'beantragt', waehrung: 'USD' }); // Integration Phase 2 (W10): Antrag je Währung
   fs.setze(`${u}/chats/c1`, { titel: 'x' });
   fs.setze(`${u}/chats/c1/messages/m1`, { text: 'x' });
   fs.setze(`${u}/monatsabschluesse/August-2026`, { festgeschrieben: true });
@@ -44,7 +45,7 @@ function befuelle(fs, uid) {
 }
 
 test('ARCHIV_SAMMLUNGEN in worker.js enthält die neuen Sammlungen; Speicher-Umzug und Export nutzen die Unterkollektionen', () => {
-  assert.deepEqual([...REGEL_SAMMLUNGEN].sort(), ['audit_v2', 'betriebsstaetten', 'festschreibung', 'kassen', 'kassenbewegungen', 'kassenmeldungen', 'kassentage', 'klaerliste_kurs', 'migration', 'oss_meldung', 'plattformauszahlungen', 'plattformbank', 'plattformbericht_status', 'plattformimporte', 'plattformpakete', 'plattformtage', 'rechnungsnummern', 'steuerprofil', 'tagesbuchungen', 'zaehler'] /* Stufe 3 B9: sechs Sammlungen des Berichtsimports */);
+  assert.deepEqual([...REGEL_SAMMLUNGEN].sort(), ['audit_v2', 'betriebsstaetten', 'festschreibung', 'kassen', 'kassenbewegungen', 'kassenmeldungen', 'kassentage', 'klaerliste_kurs', 'migration', 'oss_meldung', 'plattformauszahlungen', 'plattformbank', 'plattformbericht_status', 'plattformimporte', 'plattformpakete', 'plattformtage', 'rechnungsnummern', 'steuerprofil', 'tagesbuchungen', 'tageskurs_gestattung', 'zaehler'] /* Stufe 3 B9: sechs Sammlungen des Berichtsimports; Integration Phase 2: tageskurs_gestattung */);
   assert.deepEqual([...REGEL_UNTERSAMMLUNGEN].sort(), ['fassungen', 'verlauf', 'versionen'], 'KASSE-P1a: fassungen kommt dazu');
   assert.deepEqual({ ...UNTERSAMMLUNGEN }, { chats: ['messages'], steuerprofil: ['verlauf'], dokumente: ['versionen'], oss_meldung: ['verlauf'], kassentage: ['fassungen'], kassen: ['verlauf'] });
   const quelle = readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
