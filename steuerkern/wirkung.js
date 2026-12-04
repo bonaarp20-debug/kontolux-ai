@@ -1078,6 +1078,8 @@ export function belegWirkungen(beleg, profil, optionen) {
   // des Workers geschrieben hat) noch zu Kurs, Monat und Fremdbetrag passen; sonst zählt der Beleg nicht mit (nie geraten).
   const fz = regelAn(opt, 'fremdwaehrung') && istObjekt(beleg.fremd) && !KORREKTUR_ARTEN.includes(s.beleg_art) ? fremdPruefung(beleg.fremd, s, profil) : null; // Erstattungen (Korrekturbelege) rechnet korrekturWirkungen (K8)
   if (fz && fz.hinweis && !hinweise.includes(fz.hinweis)) hinweise.push(fz.hinweis);
+  // CS S-7: Einlösung eines Mehrzweck-Gutscheins an einer Rechnung nimmt den Betrag aus der EÜR (Zufluss beim Verkauf). Nie still: Hinweis mit Weg.
+  if (Array.isArray(s.zahlungen) && aktiveZahlungen(s).some((z) => istEinloesungOhneZufluss(s, z)) && !hinweise.includes('HN_GUTSCHEIN_EINLOESUNG')) hinweise.push('HN_GUTSCHEIN_EINLOESUNG');
   try {
     if (fz && fz.aus) {
       schliesseAus(s, profil, ctx, out, fz.aus, fz.code ? [fz.code] : []);
@@ -1152,7 +1154,7 @@ export function belegWirkungen(beleg, profil, optionen) {
       const fehlt = KORREKTUR_ARTEN.includes(s.beleg_art) ? 'ausland_ware_korrektur' : auslandWareFehlt(beleg, s, profil);
       if (fehlt) {
         ctx.beleg_status = 'ausgeschlossen';
-        const hk = sf === 'A_IG_LIEFERUNG' ? 'HN_IG_LIEFERUNG_NACHWEIS' : 'HN_AUSFUHR_NACHWEIS';
+        const hk = fehlt === 'ausland_ware_korrektur' ? 'HN_AUSLAND_WARE_KORREKTUR' : sf === 'A_IG_LIEFERUNG' ? 'HN_IG_LIEFERUNG_NACHWEIS' : 'HN_AUSFUHR_NACHWEIS'; // CS S-2
         if (!hinweise.includes(hk)) hinweise.push(hk);
         const datum = KORREKTUR_ARTEN.includes(s.beleg_art) ? (istDatum(s.wirkdatum) ? s.wirkdatum : null) : (istObjekt(s.leistung) && istDatum(s.leistung.bis) ? s.leistung.bis : null);
         const perA = datum ? ustPeriode(profil, datum, hinweise) : null;
@@ -1160,7 +1162,9 @@ export function belegWirkungen(beleg, profil, optionen) {
         if (perA && !KORREKTUR_ARTEN.includes(s.beleg_art)) weitereHinweisWirkungen(s, profil, ctx, out, perA, { status: 'ausgeschlossen', regel_id: 'R-ZP-01', hinweis_detail: fehlt });
       } else {
         if (sf === 'A_IG_LIEFERUNG' && !hinweise.includes('HN_ZM_ZAHLENLISTE')) hinweise.push('HN_ZM_ZAHLENLISTE');
+        const vor = out.length;
         ausgangWirkungen(s, profil, ctx, out, opt);
+        if (sf === 'A_IG_LIEFERUNG') igLieferungZeitraumSetzen(s, profil, out, vor);
       }
     } else if (sf === 'FA_ZAHLUNG') {
       faWirkungen(s, profil, ctx, out);
@@ -1168,7 +1172,7 @@ export function belegWirkungen(beleg, profil, optionen) {
       korrekturWirkungen(s, profil, ctx, opt, out, beleg);
     } else if (sf === 'A_GUTSCHEIN_MEHRZWECK') {
       // PHASE2-K2.1 (K3-K): außerhalb des Kassenbelegs nur mit Bestätigung am Dokument (beleg.js mehrzweckBestaetigt); sonst nicht gerechnet (fail-closed)
-      if (s.beleg_art !== 'tagesabschluss' && !mehrzweckAmDokument(beleg)) schliesseAus(s, profil, ctx, out, 'mehrzweck_ohne_bestaetigung');
+      if (s.beleg_art !== 'tagesabschluss' && !mehrzweckAmDokument(beleg)) schliesseAus(s, profil, ctx, out, 'mehrzweck_ohne_bestaetigung', ['HN_MEHRZWECK_OHNE_BESTAETIGUNG']); // CS S-6: mit Weg
       else mehrzweckVerkaufWirkungen(s, profil, ctx, out);
     } else if (sf === 'A_KU') {
       kuWirkungen(s, profil, ctx, out);
@@ -1231,19 +1235,25 @@ const FREMD_SATZ = Object.freeze({ A_INLAND_19: SATZ_REGEL_BP, A_INLAND_7: SATZ_
 // KERN-30 (K1.5, CK L1): Tageskurs nur mit Gestattung des Finanzamts (§ 16 Abs. 6 S. 3 UStG, docs/quellen/ustg-16.md Z. 28; Nachweis durch Bankmitteilung oder
 // Kurszettel, UStAE 16.4 Abs. 2 S. 1, docs/quellen/ustae-stand-2026-11-13-16-4.md). fremd.kurs_quelle 'tageskurs_gestattet' mit fremd.gestattung { datum, nachweis_beleg_id }
 // prüft der Kern wie den Monatskurs (Betrag, Monat, Satz); ohne gültige Gestattung schließt er den Beleg aus (tageskurs_ohne_gestattung, Hinweis HN_KURS_GESTATTUNG mit Weg).
-const gestattungOk = (g) => istObjekt(g) && istDatum(g.datum) && typeof g.nachweis_beleg_id === 'string' && g.nachweis_beleg_id.trim() !== '';
+// CS S-3: optional gilt_ab 'JJJJ-MM' (Monat, ab dem das Finanzamt den Tageskurs gestattet, CK 3.4): fehlt es, prüft der Schreibweg (Worker W10 ab_monat);
+// ist es da, muss es gültig sein und darf nicht nach dem Kursmonat liegen (sonst tageskurs_vor_gestattung).
+const gestattungOk = (g) => istObjekt(g) && istDatum(g.datum) && typeof g.nachweis_beleg_id === 'string' && g.nachweis_beleg_id.trim() !== ''
+  && (g.gilt_ab === undefined || (typeof g.gilt_ab === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(g.gilt_ab)));
 function fremdPruefung(f, s, profil) {
   const tageskurs = fremdGueltig(f) && f.kurs_quelle === 'tageskurs_gestattet';
   if (!fremdGueltig(f) || (f.kurs_quelle !== 'bmf_monat' && !tageskurs)) return null; // ohne gültiges Feld, OSS-Kurs oder unbekannte Quelle: nichts anfassen
   const sf = s.steuerfall;
   if (tageskurs && !gestattungOk(f.gestattung) && Object.hasOwn(FREMD_SATZ, sf)) return { aus: 'tageskurs_ohne_gestattung', code: 'HN_KURS_GESTATTUNG' };
+  if (tageskurs && Object.hasOwn(FREMD_SATZ, sf) && typeof f.gestattung.gilt_ab === 'string' && typeof f.kurs_monat === 'string' && f.kurs_monat < f.gestattung.gilt_ab) return { aus: 'tageskurs_vor_gestattung', code: 'HN_KURS_GESTATTUNG' }; // CS S-3
   if (f.status !== 'endgueltig') {
     // Beleg ohne endgültigen Kurs ist über die Altfelder (Sofortsperre ust_unklar) ohnehin UNBEKANNT: nur der Hinweis. Rechnet er trotzdem, passt etwas nicht: ausschließen.
     // Der Hinweis "Kurs liegt noch nicht vor" gilt nur bei vorlaeufig_kurs_fehlt (AL M3); bei mischsatz, klaerung_managed_markets, nicht_unterstuetzt kommt nie ein Kurs
     const vorlaeufig = f.status === 'vorlaeufig_kurs_fehlt';
-    if (sf === 'UNBEKANNT') return vorlaeufig ? { hinweis: 'W_KURS_VORLAEUFIG' } : null;
+    // CS S-4: Währung ohne BMF-Monatskurs (nicht_unterstuetzt): Weg über die Gestattung des Tageskurses (HN_KURS_GESTATTUNG); vorlaeufig_kurs_fehlt nicht (der Kurs kommt noch)
+    const ohneMonatskurs = f.status === 'nicht_unterstuetzt';
+    if (sf === 'UNBEKANNT') return vorlaeufig ? { hinweis: 'W_KURS_VORLAEUFIG' } : ohneMonatskurs ? { hinweis: 'HN_KURS_GESTATTUNG' } : null;
     if (!Object.hasOwn(FREMD_SATZ, sf)) return null;
-    return vorlaeufig ? { aus: 'kurs_vorlaeufig', code: 'W_KURS_VORLAEUFIG' } : { aus: 'fremd_status_nicht_endgueltig', code: null };
+    return vorlaeufig ? { aus: 'kurs_vorlaeufig', code: 'W_KURS_VORLAEUFIG' } : { aus: 'fremd_status_nicht_endgueltig', code: ohneMonatskurs ? 'HN_KURS_GESTATTUNG' : null };
   }
   if (!Object.hasOwn(FREMD_SATZ, sf)) return null;
   const km = fremdKursMonat(s, profil);
@@ -1265,7 +1275,7 @@ function plattformBrutto(pl) {
 }
 function fremdEinnahmeAbschluss(s, profil, ctx, out, f, fz) {
   const werte = { waehrung: f.waehrung, monat: f.kurs_monat, kurs: f.kurs, euro_cent: fz.u.euro_cent };
-  for (const h of fz.tageskurs ? ['HN_KURS_TAGESKURS_GESTATTET'] : ['W_WAEHRUNG_KURS_EINNAHME', 'HN_KURS_GESTATTUNG']) if (!ctx.hinweise.includes(h)) ctx.hinweise.push(h); // K1.5
+  for (const h of fz.tageskurs ? ['HN_KURS_TAGESKURS_GESTATTET'] : ['W_WAEHRUNG_KURS_EINNAHME']) if (!ctx.hinweise.includes(h)) ctx.hinweise.push(h); // K1.5; CS S-4: HN_KURS_GESTATTUNG nur ohne Monatskurs
   const zs = aktiveZahlungen(s);
   // Soll: die Umsatzsteuer gehört in den Monat des Kurses (Leistung), die Einnahme in der EÜR in den Monat der Zahlung (V3)
   if (fz.km.bezug === 'leistung' && zs.length && zs[0].datum.slice(0, 7) !== fz.km.monat && !ctx.hinweise.includes('HN_FREMD_SOLL_EUER')) ctx.hinweise.push('HN_FREMD_SOLL_EUER');
@@ -1710,7 +1720,27 @@ function kuWirkungen(s, profil, ctx, out) {
 // Bestätigung des Ausfuhrnachweises (§ 6 Abs. 4 UStG; §§ 8 bis 10 UStDV). Beide: Regelbesteuerung am Tag der Leistung (§ 19 Abs. 1 S. 2 UStG), keine Steuer
 // ausgewiesen. Ergebnis: null (vollständig) oder der Grund 'ausland_ware_...'.
 const K7_FAELLE = Object.freeze(['A_IG_LIEFERUNG', 'A_AUSFUHR']);
+// CS M-2: Kz 41 gehört in den Voranmeldungszeitraum der Rechnung, spätestens in den, in dem der auf die Lieferung folgende Monat endet (§ 18b S. 2 UStG,
+// docs/quellen/ustg-18b.md), bei Soll und Ist, Anzahlungen eingeschlossen; derselbe Tag wie der Meldezeitraum der ZM (§ 18a Abs. 8, zm.js). EÜR unverändert (Zufluss).
+export function igLieferungTag(s) {
+  const spaetestens = monatsende(addiereMonate(s.leistung.bis, 1));
+  return istDatum(s.rechnungsdatum) && s.rechnungsdatum < spaetestens ? s.rechnungsdatum : spaetestens;
+}
+function igLieferungZeitraumSetzen(s, profil, out, vor) {
+  const tag = igLieferungTag(s);
+  const hin = [];
+  const per = ustPeriode(profil, tag, hin);
+  for (let i = vor; i < out.length; i++) {
+    const w = out[i];
+    if (w.welt !== 'ust' || w.kz !== 41) continue;
+    w.datum_wirk = tag; w.periode = per; w.zeile = ustZeile(41, jahrVon(tag));
+    for (const h of hin) if (!w.hinweise.includes(h)) w.hinweise.push(h);
+  }
+}
 const textOk = (x) => typeof x === 'string' && x.trim() !== '';
+// CS S-1: USt-IdNr. eines anderen Mitgliedstaats (§ 6a Abs. 1 S. 1 Nr. 4 UStG; nicht zwingend das Land der Lieferung): Präfix der EU-Mitgliedstaaten
+// (Griechenland EL, Nordirland XI für Waren), danach 2 bis 12 Ziffern/Buchstaben (Formatgerüst, keine Prüfziffer; Gültigkeit prüft der Nutzer, Bestätigungsverfahren § 18e).
+const UST_ID_EU = /^(AT|BE|BG|CY|CZ|DK|EE|EL|ES|FI|FR|HR|HU|IE|IT|LT|LU|LV|MT|NL|PL|PT|RO|SE|SI|SK|XI)[0-9A-Z+*]{2,12}$/;
 export function auslandWareFehlt(beleg, s, profil, ohneStatus) { // ohneStatus: nur für zm.js ohne Profil
   if (s.richtung !== 'ausgang') return 'ausland_ware_richtung';
   const bis = istObjekt(s.leistung) && istDatum(s.leistung.bis) ? s.leistung.bis : null;
@@ -1728,7 +1758,9 @@ export function auslandWareFehlt(beleg, s, profil, ohneStatus) { // ohneStatus: 
     const uid = textOk(gp.ust_id) ? gp.ust_id.replace(/[\s.\-]/g, '').toUpperCase() : null;
     if (uid === null) return 'ausland_ware_ust_id_fehlt';
     if (uid.startsWith('DE')) return 'ausland_ware_ust_id_deutsch';
+    if (!UST_ID_EU.test(uid) || !/\d/.test(uid)) return 'ausland_ware_ust_id_ungueltig'; // CS S-1
     if (!textOk(beleg.eigene_ust_id)) return 'ausland_ware_eigene_ust_id_fehlt';
+    if (!/^DE\d{9}$/.test(beleg.eigene_ust_id.replace(/[\s.\-]/g, '').toUpperCase())) return 'ausland_ware_eigene_ust_id_ungueltig'; // CS H-9 (§ 27a UStG: DE + 9 Ziffern)
     if (b.gelangensnachweis !== true) return 'ausland_ware_gelangensnachweis_fehlt';
     return null;
   }
@@ -1754,7 +1786,8 @@ function ku14cWirkungen(beleg, s, profil, ctx, out) {
   const ber = istObjekt(beleg.berichtigung_14c) ? beleg.berichtigung_14c : null;
   let minderTag = null;
   if (ber && istDatum(ber.datum) && ber.datum >= tag) {
-    if (aktiveZahlungen(s).length === 0) minderTag = ber.datum;
+    // CS S-8: „bezahlt“ heißt bezahlt bis zum Tag der berichtigten Rechnung (UStAE 14c.1 Abs. 5 S. 4); eine spätere Zahlung braucht keine Rückzahlung
+    if (!aktiveZahlungen(s).some((z) => z.datum <= ber.datum)) minderTag = ber.datum;
     else if (istDatum(ber.rueckzahlung_datum)) minderTag = ber.rueckzahlung_datum > ber.datum ? ber.rueckzahlung_datum : ber.datum;
     else hin.push('W_KU_14C_RUECKZAHLUNG_FEHLT');
   }
@@ -3289,7 +3322,10 @@ function altStornoAufBerichtbeleg(belege) {
   if (ziele.size === 0) return out; // Rückfall: ohne Berichtbeleg nichts zu tun
   for (const b of belege) {
     const s = istObjekt(b) ? b.steuer : null;
-    if (!istObjekt(s) || typeof b.id !== 'string' || b.id === '' || s.beleg_art !== 'storno' || !istObjekt(s.herkunft) || s.herkunft.weg !== 'migration') continue;
+    // CS M-3: ein gelöschter Altstorno ist erledigt (normalisiereAlt: Hinweis ORIGINAL_STORNIERT; Worker-Rohdaten: deleted), sonst führte der Weg aus
+    // HN_ALT_STORNO_BERICHTBELEG (Löschen) ins Leere. wirkungslos allein taugt nicht: jeder v1-Storno ohne Festschreibung ist wirkungslos.
+    const geloescht = b.deleted === true || (istObjekt(s) && istObjekt(s.migration) && Array.isArray(s.migration.hinweise) && s.migration.hinweise.includes('ORIGINAL_STORNIERT'));
+    if (!istObjekt(s) || typeof b.id !== 'string' || b.id === '' || s.beleg_art !== 'storno' || geloescht || !istObjekt(s.herkunft) || s.herkunft.weg !== 'migration') continue;
     const key = istObjekt(s.bezug) ? s.bezug.storniert_beleg_id : null;
     if (typeof key === 'string' && ziele.has(key)) out.add(b.id);
   }

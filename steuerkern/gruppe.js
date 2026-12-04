@@ -10,7 +10,7 @@
 //   - vorhanden = Beleg mit Steuerteil, nicht wirkungslos (storniert), nicht PRIVAT, nicht gelöscht (deleted).
 //   - teile = Vereinigung der teile-Listen aller Mitglieder (mindestens ein Mitglied muss sie tragen). Jede ID aus teile muss genau einmal vorhanden sein, und
 //     jedes Mitglied muss in teile stehen; sonst gruppe_unvollstaendig.
-//   - gesamt_cent muss bei allen Mitgliedern, die es tragen, gleich und > 0 sein, und die Summe der Brutto der vorhandenen Teile (steuer.summe.brutto_cent,
+//   - gesamt_cent muss bei allen Mitgliedern gleich und > 0 sein (fehlt es bei einem, gilt das als Abweichung, CS H-1), und die Summe der Brutto der vorhandenen Teile (steuer.summe.brutto_cent,
 //     sonst Summe der Positionen) muss es auf den Cent treffen; sonst gruppe_summe_abweichend.
 
 const istObjekt = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);

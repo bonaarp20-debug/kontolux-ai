@@ -327,10 +327,15 @@ export function fremdKursMonat(steuer, profil) {
 }
 // K4: ein gültiges fremd wird als eingefrorene Kopie an den Kern-Beleg gehängt (nur Daten, keine Zahlenänderung); ohne gültiges Feld bleibt der Beleg wie er ist
 // KERN-30 (K1.3, K1.4): Daten am Dokument (oberste Ebene, nie in steuer; docs/phase2/kern30-schnittstelle.md Abschnitt 0). Nur übernommen, wenn vorhanden (Rückfall byte-gleich).
-const DOK_FELDER_30 = Object.freeze(['bestaetigung', 'ausgewiesene_steuer_cent', 'berichtigung_14c', 'eigene_ust_id']);
+// CS M-1 (W-4): auch die K2-Felder bestaetigung_mehrzweck und klaerung_gruppe (sonst rechnen App über belegFuerKern und Worker mit rohen Daten verschieden)
+const DOK_FELDER_30 = Object.freeze(['bestaetigung', 'ausgewiesene_steuer_cent', 'berichtigung_14c', 'eigene_ust_id', 'bestaetigung_mehrzweck', 'klaerung_gruppe']);
+export function mitDokFeldern(beleg, dok) {
+  if (istObjekt(beleg) && istObjekt(dok)) for (const f of DOK_FELDER_30) if (Object.hasOwn(dok, f) && dok[f] !== undefined) beleg[f] = frierTief(JSON.parse(JSON.stringify(dok[f])));
+  return beleg;
+}
 function frierTief(x) { if (istObjekt(x) || Array.isArray(x)) { for (const v of Object.values(x)) frierTief(v); Object.freeze(x); } return x; }
 export function mitFremd(beleg, dok) {
-  if (istObjekt(beleg) && istObjekt(dok)) for (const f of DOK_FELDER_30) if (Object.hasOwn(dok, f) && dok[f] !== undefined) beleg[f] = frierTief(JSON.parse(JSON.stringify(dok[f])));
+  mitDokFeldern(beleg, dok);
   if (!istObjekt(beleg) || !istObjekt(dok) || !fremdGueltig(dok.fremd)) return beleg;
   const kopie = JSON.parse(JSON.stringify(dok.fremd));
   if (istObjekt(kopie.plattform)) Object.freeze(kopie.plattform);

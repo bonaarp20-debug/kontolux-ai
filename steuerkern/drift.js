@@ -17,7 +17,7 @@
 // K-F (TR5-kern-004, 15.11.2026): zusatzfelderPassen prüft symmetrisch (gesetzt, geändert, gelöscht) und im Zweifel 'veraltet'. Seit D2 schreiben
 // Worker und App-Kopien v2 (Kern-Exporte); v1-Hashes stehen nur noch an Dokumenten, die vor D2 geschrieben wurden.
 
-import { normalisiereAlt, tagVonZeit, mitFremd } from './beleg.js';
+import { normalisiereAlt, tagVonZeit, mitFremd, mitDokFeldern } from './beleg.js';
 import { istDatum } from './daten.js';
 import { istCent } from './geld.js';
 
@@ -271,7 +271,8 @@ const nichtLeerText = (x) => typeof x === 'string' && x.trim() !== '';
 function ohneAltwegMarken(dok) {
   const s = dok.steuer;
   const h = istObjekt(s) ? s.herkunft : null;
-  const bericht = typeof dok.id === 'string' && dok.id.startsWith('beleg_pb_') && istObjekt(h) && typeof h.weg === 'string' && (h.weg === 'plattformbericht' || h.weg.startsWith('plattformbericht_'));
+  const bericht = typeof dok.id === 'string' && /^beleg_pbs?_/.test(dok.id) && // CS M-4: auch der Gegenbeleg des Rückzugs
+    istObjekt(h) && typeof h.weg === 'string' && (h.weg === 'plattformbericht' || h.weg.startsWith('plattformbericht_'));
   if (!bericht || (dok.storniert !== true && dok.deleted !== true)) return dok;
   const { storniert, deleted, ...rest } = dok; // eslint-disable-line no-unused-vars
   return rest;
@@ -292,7 +293,7 @@ export function belegFuerKern(dok0, profil, optionen) {
         const b = statusUebernehmen(dok);
         if (b) return { beleg: mitFremd(b, dok), quelle: 'v2_zahlung', veraltet: false };
       }
-      const b = normalisiereAlt(dok, profil, optionen);
+      const b = mitDokFeldern(normalisiereAlt(dok, profil, optionen), dok); // CS M-1: Dokumentfelder (Gruppe, Bestätigungen) auch beim veralteten Steuerteil
       b.steuer.migration.hinweise.push('STEUER_VERALTET');
       const r = { beleg: b, quelle: 'v2_veraltet', veraltet: true };
       if (np) r.neu_pruefen = true;
