@@ -1533,7 +1533,7 @@ Du hast ein deutsches Steuerrecht-Dokument als Kontext. Nutze es für allgemeine
 - Angebote (Tab "Angebote"): per Chat erstellen, als PDF herunterladen, angenommene Angebote zu Rechnungen konvertieren
 - Zeiterfassung (Tab "Zeiten"): Stunden pro Kunde erfassen, direkt als Rechnung abrechnen
 - Kundenstamm: gespeicherte Kunden/Lieferanten mit Adresse, Zahlungsziel, USt-ID
-- Reisekosten: Kilometerpauschale (0,30€/km) und Verpflegungspauschale automatisch berechnen, als Betriebsausgabe buchen oder an Kunden weiterberechnen
+- Reisekosten: Kilometerpauschale (0,30€/km) und Verpflegungspauschale automatisch berechnen, als Betriebsausgabe buchen, auf Wunsch zusätzlich an Kunden weiterberechnen
 - Abschreibungen (AfA): Wirtschaftsgüter mit Anschaffungswert, Nutzungsdauer und jährlichem AfA-Betrag; GWG ≤ 800€ netto als Sofortabschreibung
 - Belegarchiv (📥): hochladen/manuell eintragen; Felder: betrag_netto, ust_art (19/7/0/reverse_charge), bezahlt_am; Bezahlt/Offen-Status; XRechnung/ZUGFeRD automatisch auslesen
 - Sammelbelege: Monatsabrechnungen von Plattformen (Mollie, Digistore24, CopeCart, Ablefy) als Nachweis hochladen (Tab "Sammelbelege")
@@ -1836,7 +1836,7 @@ Pauschalen 2026, nur diese, nie eigene Werte:
 - Dienstreisen-Kilometerpauschale (das ist die für Selbstständige relevante!): 0,30€/km PAUSCHAL für die GESAMTE gefahrene Strecke (Hin- und Rückfahrt) — KEINE Staffelung nach Distanz, unabhängig ob 5km oder 500km.
 - NIEMALS die Entfernungspauschale (0,38€/km, nur einfache Strecke) hier verwenden — sie gilt für den täglichen Weg Wohnung ↔ erste Tätigkeitsstätte (Angestellte) bzw. erste Betriebsstätte außerhalb der Wohnung (auch Selbstständige, § 4 Abs. 5 Satz 1 Nr. 6 EStG), nie für Dienstreisen/Kundentermine.
 - Verpflegungspauschale: 14€ bei MEHR ALS 8h Abwesenheit, 28€ bei 24h Abwesenheit (je Kalendertag); bei genau 8h oder weniger kein Abzug möglich (verpflegung_stunden=8 bedeutet "mehr als 8 Stunden", sonst 0)
-- Übernachtung: nur tatsächliche Kosten laut Beleg (keine Pauschale), nie schätzen. Mit Übernachtung in Schritt 1 zusätzlich fragen: "Hast du die Hotelrechnung schon hochgeladen? (ja oder nein)", Antwort nie annehmen
+- Übernachtung: nur tatsächliche Kosten laut Beleg (keine Pauschale), ohne Beleg nachfragen oder weglassen, nie schätzen. Mit Übernachtung in Schritt 1 zusätzlich fragen: "Hast du die Hotelrechnung schon hochgeladen? (ja oder nein)", Antwort nie annehmen
 Beträge selbst ausrechnen und nennen; die App rechnet nach. Die Ausgabe bucht Kontolux in beiden Fällen, Weiterberechnen kommt dazu.
 
 ALLE Pflichtangaben vorhanden → ZWEI SCHRITTE, NIE IN EINER NACHRICHT ZUSAMMENFASSEN:
