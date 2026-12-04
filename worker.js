@@ -5555,6 +5555,15 @@ async function handleDatevExport(body, env, cors = {}) {
     // bleiben, wenn zu ihm schon ein v2-Korrekturbeleg (die Gutschrift) existiert.
     const belegIdZuNr = datevBelegIdZuNr(vorabDocs || dokDocs, firestoreValue, { ohneBericht: true }); // W3 DATEV: Zeitraum-Modus aus dem Vorab-Lesen aller Belege; Phase 2 W5: ohne Berichtbelege
     const berichtStornoAus = [];
+    // Phase 2 W5 (Kern K1.1/K1.2): Berichtbeleg mit Marke des v1-Altwegs (wirkt im Kern weiter, Stapel ebenso) und Korrekturen auf einen zurückgezogenen Bericht (Kern UNBEKANNT)
+    const berichtAltMarke = [];
+    const korrekturBerichtZurueck = [];
+    const istBerichtbelegKern = (id, f) => {
+      if (!/^beleg_pb_/.test(id) || !f.steuer) return false;
+      const st = datevDekodiereFelder({ steuer: f.steuer }).steuer;
+      const w = st && st.herkunft && typeof st.herkunft.weg === 'string' ? st.herkunft.weg : '';
+      return w === 'plattformbericht' || w.startsWith('plattformbericht_');
+    };
     const hatV2Korrektur = new Set([...korrekturSteuer.values()].map((st) => String(st.bezug.storniert_beleg_id || st.bezug.korrigiert_beleg_id)));
     for (const d of dokDocs) {
       const f = d.fields || {};
@@ -5780,7 +5789,10 @@ async function handleDatevExport(body, env, cors = {}) {
         ossStorniert.push(`${datevBelegNr(fields, docId, null)} (oss_storniert)`);
       }
       if (wirksamGeloescht) wirksamGeloeschtAnzahl++;
-      if (firestoreValue(fields.deleted) === true && !wirksamGeloescht) continue;
+      // Phase 2 W5 (K1.2, drift.js ohneAltwegMarken): am Berichtbeleg zählen storniert/deleted nicht (nur der Rückzug nimmt ihn zurück); im Stapel wie im Kern, Warnung mit Weg
+      const berichtAlt = (firestoreValue(fields.deleted) === true || firestoreValue(fields.storniert) === true) && istBerichtbelegKern(docId, fields);
+      if (berichtAlt) berichtAltMarke.push(datevBelegNr(fields, docId, null));
+      if (firestoreValue(fields.deleted) === true && !wirksamGeloescht && !berichtAlt) continue;
       // Phase 2 W5 (P0-Messung M1, Befund 4): v1-Storno (Altweg, ohne Steuerteil v2) auf die Rechnungsnummer eines Berichtbelegs: nie als eigene Zeile (der Kern rechnet ihn nicht), Warnung mit Weg
       if (firestoreValue(fields.typ) === 'storno' && !korrekturSteuer.has(docId) && berichtNummern.has(String(firestoreValue(fields.storniert_rechnungsnr) || ''))) {
         berichtStornoAus.push(datevBelegNr(fields, docId, null));
@@ -5850,6 +5862,11 @@ async function handleDatevExport(body, env, cors = {}) {
         const st = korrekturSteuer.get(docId);
         const kg = datevKorrekturGruppen(st);
         const bezug = String(st.bezug.storniert_beleg_id || st.bezug.korrigiert_beleg_id);
+        // Phase 2 W5 (K1.1, Szenario B): Korrektur auf einen zurückgezogenen Berichtbeleg: Kern UNBEKANNT (bezug_auf_zurueckgezogenen_bericht), nicht im Stapel, Warnung mit Weg
+        if (berichtPaarIdSet.has(bezug) && !/^beleg_pbs_/.test(docId)) {
+          if (String((kg && kg.datum) || st.wirkdatum || '').slice(0, 4) === String(jahr)) korrekturBerichtZurueck.push(firestoreValue(fields.rechnungsnr) || firestoreValue(fields.rechnungsnummer) || docId);
+          continue;
+        }
         const orig = dokById.get(bezug) || null;
         const of = orig ? (orig.fields || {}) : null;
         const origGeloescht = !!of && firestoreValue(of.deleted) === true;
@@ -6277,6 +6294,12 @@ async function handleDatevExport(body, env, cors = {}) {
     }
     if (mischsatzAutomatik > 0) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${mischsatzAutomatik} Ausgabe(n) mit mehreren Steuersätzen stehen ohne sichere Aufteilung auf einem Automatikkonto (DATEV rechnet dort selbst Vorsteuer, Buchungstext mit [Konto/Steuersatz prüfen]). Buche sie in DATEV auf ein Konto ohne Automatik um und trag die Vorsteuer je Steuersatz selbst nach.`;
+    }
+    if (berichtAltMarke.length > 0) {
+      datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${berichtAltMarke.length} Beleg(e) aus einem Plattform-Bericht sind als gelöscht oder storniert markiert und stehen trotzdem im Stapel, weil Kontolux sie weiter rechnet: ${nummern(berichtAltMarke)}. Ein Bericht-Import wird nur über den Rückzug zurückgenommen: War der Import falsch, zieh den Tag im Bericht-Import unter „Frühere Importe“ zurück und exportiere danach neu.`;
+    }
+    if (korrekturBerichtZurueck.length > 0) {
+      datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${korrekturBerichtZurueck.length} Korrektur(en) beziehen sich auf einen zurückgezogenen Plattform-Bericht und stehen nicht im Stapel (Kontolux rechnet sie nicht): ${nummern(korrekturBerichtZurueck)}. So löst du es: Lösche die Korrektur im Belegarchiv; gehört sie zu einem echten Verkauf oder Einkauf, erfasse sie dort neu. Danach erneut exportieren.`;
     }
     if (berichtStornoAus.length > 0) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${berichtStornoAus.length} Storno-Beleg(e) zu einem Plattform-Bericht stehen nicht im Stapel: ${nummern(berichtStornoAus)}. Ein Bericht-Import wird nicht storniert: Zieh den Tag im Bericht-Import über „Zurückziehen“ zurück und lösche danach den Storno-Beleg.`;
