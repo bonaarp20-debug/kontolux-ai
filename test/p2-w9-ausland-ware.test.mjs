@@ -114,6 +114,6 @@ test('W9 Global-e: Beleg mit Marke verdacht als Ausfuhr an Global-e klärbar (Be
 test('W9 Festschreibung: Zeitraum festgeschrieben → nichts geschrieben', async () => {
   const w = welt({ fest: ['ust-2026-Q4'] });
   const r = await w.klaeren(IG(), BEST_IG);
-  assert.equal(r.status, 409);
+  assert.deepEqual([r.status, r.json.fehler[0].code], [409, 'GESPERRT'], JSON.stringify(r.json));
   assert.deepEqual(w.fs.lies(P('b1')), BELEG());
 });
