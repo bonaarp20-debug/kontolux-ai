@@ -478,7 +478,7 @@ const VERLAUF_SUFFIXE = Object.freeze({
 });
 
 export const HINWEIS_CODES = Object.freeze(Object.keys(KATALOG).sort());
-// PHASE2-P0: Codes, deren Text noch der Platzhalter ist (wird beim Freeze -30 leer, Gerüst scripts/geruest-kern30.mjs).
+// PHASE2-P0: Codes, deren Text noch der Platzhalter ist (beim Freeze -30 leer, scripts/test-k16-freeze.mjs).
 export const HINWEIS_PLATZHALTER_KERN30 = Object.freeze(Object.keys(KATALOG).filter((c) => KATALOG[c].text === PLATZHALTER_30).sort());
 
 function dynamisch(code) {
