@@ -30,6 +30,8 @@ const erstattungen = (quelle = 'stripe_webhook') => alleDok(quelle).filter((x) =
 const einnahmen = (quelle = 'stripe_webhook') => alleDok(quelle).filter((x) => x.d.typ === 'rechnung_ausgehend');
 
 const ALTE_FELDER = ['name', 'typ', 'betrag', 'absender', 'rechnungsnr', 'manuell', 'bezahlt', 'mwst_satz', 'createdAt', 'quelle', 'bezahlt_am', 'buchungstext', 'betrag_netto', 'gebuchter_tag'].sort();
+// Phase-1-Nachtrag H-b (04.12.2026): Stripe-Erstattungen tragen seitdem auch ohne Schalter die Kennung re_… im Feld stripe_erstattung_ref (ohne Steuerwirkung; Anker der App für gescheiterte Paare)
+const ALTE_FELDER_STRIPE = [...ALTE_FELDER, 'stripe_erstattung_ref'].sort();
 
 // Digistore24 und CopeCart (Signaturen wie in den Stufe-1-Tests)
 const PASS = 'digistore_passphrase_test';
@@ -49,7 +51,7 @@ test('Schalter fehlt: Stripe-Erstattung wird geschrieben wie heute (genau die al
   await stripeZahlung('pi_1');
   await stripeErstattung();
   const r = erstattungen()[0];
-  assert.deepEqual(Object.keys(r.d).sort(), ALTE_FELDER);
+  assert.deepEqual(Object.keys(r.d).sort(), ALTE_FELDER_STRIPE);
   assert.equal(r.d.steuer, undefined);
   assert.equal(r.d.schema_version, undefined);
 });
@@ -57,13 +59,13 @@ test('Schalter fehlt: Stripe-Erstattung wird geschrieben wie heute (genau die al
 test('Schalter an, aber ohne Zustimmung zur AGB-Fassung (agb_zustimmung leer): wie aus', async () => {
   zuruecksetzen(); stripeKonto(); bereit({ agb: false });
   await stripeZahlung('pi_1'); await stripeErstattung();
-  assert.deepEqual(Object.keys(erstattungen()[0].d).sort(), ALTE_FELDER);
+  assert.deepEqual(Object.keys(erstattungen()[0].d).sort(), ALTE_FELDER_STRIPE);
 });
 
 test('Schalter an, aber kern_max aus (Notaus des Kerns): wie aus', async () => {
   zuruecksetzen(); stripeKonto(); bereit({ kern: 'aus' });
   await stripeZahlung('pi_1'); await stripeErstattung();
-  assert.deepEqual(Object.keys(erstattungen()[0].d).sort(), ALTE_FELDER);
+  assert.deepEqual(Object.keys(erstattungen()[0].d).sort(), ALTE_FELDER_STRIPE);
 });
 
 test('Schalter an, config/features nicht lesbar (Fehler): wie aus, Webhook antwortet 200', async () => {
@@ -73,7 +75,7 @@ test('Schalter an, config/features nicht lesbar (Fehler): wie aus, Webhook antwo
   const r = await stripeErstattung();
   api.fsFehler = null;
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(erstattungen()[0].d).sort(), ALTE_FELDER);
+  assert.deepEqual(Object.keys(erstattungen()[0].d).sort(), ALTE_FELDER_STRIPE);
 });
 
 // ── S3 Korrekturbeleg ────────────────────────────────────────────────────────────────────────────────────

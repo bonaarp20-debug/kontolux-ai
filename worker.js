@@ -8213,6 +8213,7 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
       ...(fremdFeld ? { fremd: kodiereFirestoreWert(fremdFeld) } : {}), // Stufe 2b-II W2
       ...(doppeltMarke ? { moeglicherweise_doppelt: kodiereFirestoreWert({ sammelbeleg_id: doppeltMarke.sammelbeleg_id, art: doppeltMarke.art === 'netz' ? 'netz' : 'ref' }) } : {}), // P5a Teil 2
       ...(doppeltFehler ? { pruefung_doppelt_unmoeglich: { booleanValue: true } } : {}), // P5a Teil 3
+      ...(typeof belegData.stripeErstattungRef === 'string' && /^re_[A-Za-z0-9]{1,80}$/.test(belegData.stripeErstattungRef) ? { stripe_erstattung_ref: { stringValue: belegData.stripeErstattungRef } } : {}), // Phase-1-Nachtrag H-b: Kennung der Stripe-Erstattung (Erstattung und Gegenbuchung)
       ...(plattformRefGueltig(belegData.plattformRefAlt) ? { plattform_ref_alt: { stringValue: belegData.plattformRefAlt } } : {}), // P5a Teil 3: zweite Referenz (nur Kennung), zum Beispiel Shopify-Bestellnummer
       betrag_netto: { doubleValue: belegData.betrag_netto != null ? belegData.betrag_netto : nettoAusBrutto(belegData.betrag, belegData.mwst_satz) }
     }
@@ -9275,7 +9276,8 @@ function stripeEventToBeleg(event) {
       mwst_satz: 'keine',
       quelle,
       name: 'Stripe-Rückerstattung',
-      buchungstext: [obj.id, obj.payment_intent || obj.charge].filter(Boolean).join(' / ')
+      buchungstext: [obj.id, obj.payment_intent || obj.charge].filter(Boolean).join(' / '),
+      stripeErstattungRef: obj.id // Phase-1-Nachtrag H-b: Anker der App für ein gescheitertes Paar, unabhängig vom Buchungstext
     };
   }
 
@@ -9295,7 +9297,8 @@ function stripeEventToBeleg(event) {
       mwst_satz: 'keine',
       quelle,
       name: 'Stripe: Erstattung gescheitert (Gegenbuchung)',
-      buchungstext: `Gegenbuchung: Die Erstattung ${refundId}${obj.payment_intent || obj.charge ? ` zu ${obj.payment_intent || obj.charge}` : ''} ist bei Stripe gescheitert${grund}, das Geld wurde nicht zurückgezahlt. Sie hebt die frühere Erstattungsbuchung auf. Bitte Steuersatz prüfen.`
+      buchungstext: `Gegenbuchung: Die Erstattung ${refundId}${obj.payment_intent || obj.charge ? ` zu ${obj.payment_intent || obj.charge}` : ''} ist bei Stripe gescheitert${grund}, das Geld wurde nicht zurückgezahlt. Sie hebt die frühere Erstattungsbuchung auf. Bitte Steuersatz prüfen.`,
+      stripeErstattungRef: refundId // Phase-1-Nachtrag H-b
     };
   }
 
@@ -9307,6 +9310,7 @@ function stripeEventToBeleg(event) {
 // Nachlesung CJ S-2: ohne Korrekturbeleg heben sich Erstattung und Gegenbuchung in der Umsatzsteuer auf. Der Text lenkt nicht zum Abzug in ELSTER, sondern nennt dessen Rücknahme
 // (wer die Erstattung nach dem Hinweis des Sofortpakets selbst abgezogen hat, meldete sonst zu wenig Umsatzsteuer). „Bitte Steuersatz prüfen“ entfällt hier: ein Satz an der
 // Gegenbuchung zählte die Umsatzsteuer des Verkaufs doppelt.
+export const STRIPE_GEGENBUCHUNG_UNKLAR = 'Kontolux konnte beim Buchen nicht lesen, ob die Erstattung die Umsatzsteuer schon gemindert hat. Darum steht hier noch kein Steuersatz. Was du tun musst, zeigt dir Kontolux bei diesem Beleg in der Sammelklärung und in der Voranmeldung.';
 export const STRIPE_GEGENBUCHUNG_OHNE_UST = 'Die Erstattung war ohne Umsatzsteuer gebucht; Erstattung und Gegenbuchung heben sich auf, die Umsatzsteuer deines Verkaufs bleibt unverändert. Trag hier keinen Steuersatz ein (sonst zählte die Umsatzsteuer des Verkaufs doppelt). Hast du die Erstattung schon selbst in ELSTER von der Umsatzsteuer abgezogen, nimm diesen Abzug zurück.';
 async function stripeErstattungMinderteUst(userId, refundId, adminToken) {
   try {
@@ -9317,13 +9321,14 @@ async function stripeErstattungMinderteUst(userId, refundId, adminToken) {
       headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ structuredQuery: { from: [{ collectionId: 'dokumente' }], where: firestoreFeldFilter('plattform_ref', 'EQUAL', ref), limit: 3 } })
     });
-    if (!res.ok) return false;
+    if (!res.ok) return null; // Phase-1-Nachtrag S-B: Lesefehler (null) von „nein“ (false) unterscheiden
     const rows = await res.json();
-    return (Array.isArray(rows) ? rows : []).some((r) => {
+    if (!Array.isArray(rows)) return null;
+    return rows.some((r) => {
       const f = r && r.document && r.document.fields;
       return !!f && f.deleted?.booleanValue !== true && f.erstattung?.booleanValue === true && f.erstattung_status?.stringValue === 'zugeordnet' && !!f.steuer?.mapValue;
     });
-  } catch { return false; }
+  } catch { return null; }
 }
 
 // ── Stripe: Rechnung ↔ Zahlung verknüpfen (Doppelbuchungs-Fix 2026-09) ─────────────────────
@@ -9663,11 +9668,14 @@ async function handleStripeWebhook(request, url, env, cors) {
     // Schlussfixrunde (CE H1): die Gegenbuchung spiegelt die Steuerwirkung der gescheiterten Erstattung. Nur wenn die Erstattung als Korrekturbeleg die Umsatzsteuer gemindert hat
     // (Schalter erstattung_korrektur: erstattung, steuer, erstattung_status 'zugeordnet'), trägt sie den Satz der Integration. Sonst war die Erstattung ohne Steuerwirkung gebucht
     // (mwst_satz 'keine'); eine Gegenbuchung mit 19 % hätte die Umsatzsteuer des Verkaufs ein zweites Mal ausgewiesen. Lesefehler: wie ohne Minderung (lieber offen als doppelt).
-    if (gescheitertId && belegData.typ === 'rechnung_ausgehend' && !(await stripeErstattungMinderteUst(userId, gescheitertId, adminToken))) {
+    // Phase-1-Nachtrag S-B: Bei einem Lesefehler (null) ist unbekannt, ob die Erstattung die Umsatzsteuer gemindert hat. Satz bleibt offen (wie bisher), aber der Text sagt nicht „heben sich auf“:
+    // Den Weg zeigt die App (regel/plattform-erstattung.js stripeGegenbuchungFall: zugeordnete Erstattung -> Satz des Verkaufs eintragen; sonst heben sich beide auf).
+    const minderte = gescheitertId && belegData.typ === 'rechnung_ausgehend' ? await stripeErstattungMinderteUst(userId, gescheitertId, adminToken) : true;
+    if (minderte !== true) {
       belegData.mwst_satz = 'keine';
       delete belegData.kategorie;
       belegData.sachkonto = '';
-      belegData.buchungstext = `${String(belegData.buchungstext).replace(/ Bitte Steuersatz prüfen\.$/, '')} ${STRIPE_GEGENBUCHUNG_OHNE_UST}`;
+      belegData.buchungstext = `${String(belegData.buchungstext).replace(/ Bitte Steuersatz prüfen\.$/, '')} ${minderte === null ? STRIPE_GEGENBUCHUNG_UNKLAR : STRIPE_GEGENBUCHUNG_OHNE_UST}`;
     }
     belegData.dedupKey = gescheitertId ? `stripe_refund_failed_${gescheitertId}` : event.id; // Gegenbuchung: ein Beleg je Erstattung, egal welches Ereignis zuerst kommt
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);

@@ -10,11 +10,27 @@ import { mitFesterUhr } from './integr-2b2-feste-uhr.mjs';
 
 const golden = JSON.parse(readFileSync(new URL('./integr-2b2-rueckfall-golden.json', import.meta.url), 'utf8'));
 
+// Phase-1-Nachtrag H-b (04.12.2026): Stripe-Erstattungen tragen seitdem ohne Schalter das Feld stripe_erstattung_ref (Kennung re_…, ohne Steuerwirkung; Anker der App für gescheiterte
+// Paare). Das Golden bleibt der Stand bee6c57; verglichen wird ohne dieses eine Feld, und das Feld darf nur an Stripe-Belegen mit einer Kennung re_… stehen.
+function ohneStripeRef(szenario) {
+  const k = JSON.parse(JSON.stringify(szenario));
+  for (const doc of Object.values((k && k.dokumente) || {})) {
+    if (doc && Object.hasOwn(doc, 'stripe_erstattung_ref')) {
+      assert.equal(doc.quelle, 'stripe_webhook');
+      assert.match(doc.stripe_erstattung_ref, /^re_[A-Za-z0-9]+$/);
+      delete doc.stripe_erstattung_ref;
+    }
+  }
+  return k;
+}
 test('Rückfall: alle Szenarien mit den neuen Schaltern aus sind byte-gleich zum Golden (Stand bee6c57)', async () => {
   const ist = await mitFesterUhr(alleSzenarien); // feste Uhr: legacy_hash im Golden enthält den Berliner Tag von createdAt
+  let mitFeld = 0;
   for (const s of SZENARIEN) {
-    assert.equal(JSON.stringify(ist[s.name]), JSON.stringify(golden[s.name]), `Szenario ${s.name}`);
+    mitFeld += Object.values(ist[s.name].dokumente || {}).filter((d) => d && d.stripe_erstattung_ref).length;
+    assert.equal(JSON.stringify(ohneStripeRef(ist[s.name])), JSON.stringify(golden[s.name]), `Szenario ${s.name}`);
   }
+  assert.ok(mitFeld > 0, 'die Szenarien enthalten Stripe-Erstattungen mit dem neuen Feld');
 });
 
 test('Rückfall: das Golden enthält die erwarteten 20 Dokumente je Szenario und keine neuen Felder (fremd, klaerliste)', () => {
