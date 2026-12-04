@@ -24,6 +24,7 @@ import { voranmeldungsperiodeFuer, voranmeldungAm, versteuerungAm, statusAm, sta
 import { regelNachId, afaKennzahl, KATEGORIEN, GRENZEN, USTVA_ZEILEN, EUER_ZEILEN, STEUERSAETZE, BELEG_ARTEN, KORREKTUR_GRUENDE, basisKzFuerSatz, anbieterLage, SATZ_REGEL_BP, SATZ_ERMAESSIGT_BP, KASSEN_BELEG_PRAEFIX, KASSEN_KATEGORIEN_LISTE } from './tabellen.js';
 import { KORREKTUR_ARTEN, tagVonZeit, normalisiereAlt, fremdGueltig, fremdUmrechnen, fremdKursMonat } from './beleg.js';
 import { ossBelegeVorbereiten, ossSatzPruefung, ossNettoEuro, ossSchwellenSpanne, OSS_FAELLE } from './oss.js';
+import { gruppePruefen } from './gruppe.js'; // PHASE2-K2.1
 
 const istObjekt = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 
@@ -1151,7 +1152,9 @@ export function belegWirkungen(beleg, profil, optionen) {
     } else if (KORREKTUR_ARTEN.includes(s.beleg_art)) {
       korrekturWirkungen(s, profil, ctx, opt, out, beleg);
     } else if (sf === 'A_GUTSCHEIN_MEHRZWECK') {
-      mehrzweckVerkaufWirkungen(s, profil, ctx, out);
+      // PHASE2-K2.1 (K3-K): außerhalb des Kassenbelegs nur mit Bestätigung am Dokument (beleg.js mehrzweckBestaetigt); sonst nicht gerechnet (fail-closed)
+      if (s.beleg_art !== 'tagesabschluss' && !mehrzweckAmDokument(beleg)) schliesseAus(s, profil, ctx, out, 'mehrzweck_ohne_bestaetigung');
+      else mehrzweckVerkaufWirkungen(s, profil, ctx, out);
     } else if (sf === 'A_KU') {
       kuWirkungen(s, profil, ctx, out);
     } else if (sf === 'A_INLAND_19' || sf === 'A_INLAND_7' || sf === 'A_INLAND_0_PV') {
@@ -1534,6 +1537,7 @@ function ausgangWirkungen(s, profil, ctx, out, opt) {
       nettoS = a.netto_cent;
       ustS = a.ust_cent;
     } else {
+      if (istEinloesungOhneZufluss(s, z)) return; // PHASE2-K2.1 (K3-E): Einlösung eines schon gebuchten Mehrzweck-Gutscheins an einer Rechnung: Umsatzsteuer ja, kein Zufluss
       if (z.kanal === KANAL_MEHRZWECK && s.beleg_art === 'tagesabschluss') return; // KERN-26 (SB-3), O2 N2 nur am Kassenbeleg: Einlösung eines Mehrzweck-Gutscheins: Umsatzsteuer ja, aber kein Zufluss (stand beim Verkauf in Kz 103)
       for (let gi = 0; gi < gruppen.length; gi++) { nettoS += anteile[zi][gi].netto_cent; ustS += anteile[zi][gi].ust_cent; }
     }
@@ -1669,7 +1673,7 @@ function kuWirkungen(s, profil, ctx, out) {
     // KERN-26 (SB-5): Kassen-Tagesabschluss als Kleinunternehmer, Geschäftstag nach dem Wechsel zur Regelbesteuerung: der ganze Tag ist regelbesteuert
     // (08 2.11 B.7). Nicht still in Kz 103: Warnung „Tagesabschluss stornieren und mit Steuersätzen neu erfassen“ (O2 N4: auch bei reiner Gutschein-Einlösung).
     if (nachWechsel && s.beleg_art === 'tagesabschluss' && !ctx.hinweise.includes('W_KASSE_KU_NACH_WECHSEL')) ctx.hinweise.push('W_KASSE_KU_NACH_WECHSEL');
-    if (z.kanal === KANAL_MEHRZWECK && s.beleg_art === 'tagesabschluss') {
+    if ((z.kanal === KANAL_MEHRZWECK && s.beleg_art === 'tagesabschluss') || istEinloesungOhneZufluss(s, z)) { // PHASE2-K2.1 (K3-E): Einlösung an einer Rechnung wie an der Kasse
       out.push(mk(ctx, { welt: 'euer', periode: String(jahrVon(z.datum)), datum_wirk: z.datum, kz: null, netto_cent: b, betrag_cent: b, rolle: 'ku_umsatz_mehrzweck', status: 'information', regel_id: 'R-KU-02', ereignis_id: z.id }));
       return;
     }
@@ -1708,6 +1712,43 @@ function ku14cWirkungen(beleg, s, profil, ctx, out) {
 // KERN-26 (Kassenbuch, 12-steuer-vertiefung SB-3): Verkauf eines Mehrzweck-Gutscheins: keine Voranmeldung (nicht steuerbar, § 3 Abs. 15 UStG); EÜR beim
 // Zufluss: Regelbesteuerung Kz 103, Kleinunternehmer (Status am Zahlungstag) Kz 111 und Davon-Vermerk Kz 119. Zählt nicht zum Gesamtumsatz (§ 19 Abs. 2).
 const KANAL_MEHRZWECK = 'gutschein_mehrzweck';
+// PHASE2-K2.1 (K3-K, K3-E; Schnittstelle -30): Bestätigung des Mehrzweck-Verkaufs am Dokument (gleiche Prüfung wie beleg.js mehrzweckBestaetigt) und
+// Einlösungs-Kanal an Rechnung/Quittung (beleg.js baueZahlungen; § 3 Abs. 15 UStG, Q:ustg-3-abs-13-15.md: Steuer bei der Einlösung; § 11 Abs. 1 EStG: der Zufluss
+// stand schon beim Verkauf in Kz 103/111).
+const KANAL_EINLOESUNG = 'gutschein_einloesung';
+function mehrzweckAmDokument(beleg) {
+  const b = istObjekt(beleg) ? beleg.bestaetigung_mehrzweck : null;
+  return istObjekt(b) && istDatum(b.datum) && typeof b.text_version === 'string' && b.text_version.trim() !== '';
+}
+// PHASE2-K2.1 (E-K3-4 c): Teile einer unvollständigen oder nicht aufgehenden Klärungsgruppe werden UNBEKANNT mit Grund (gruppe.js; Grundtext GRUND_TEXTE).
+// Ohne klaerung_gruppe bleibt die Liste unverändert (dasselbe Array). Rückgabe { belege, hinweis: Map Beleg-ID -> Hinweiscode }.
+// GRUPPE_HINWEIS bleibt leer, bis K1 die Texte der Codes HN_GRUPPE_UNVOLLSTAENDIG / HN_GRUPPE_SUMME_ABWEICHEND in hinweise.js schreibt (docs/phase2/kern-wuensche.md K2-1).
+const GRUPPE_HINWEIS = Object.freeze({});
+function gruppenAnwenden(belege) {
+  const hinweis = new Map();
+  if (!belege.some((b) => istObjekt(b) && istObjekt(b.klaerung_gruppe))) return { belege, hinweis };
+  const p = gruppePruefen(belege);
+  const grundVon = new Map();
+  for (const g of Object.keys(p)) if (!p[g].ok) grundVon.set(g, p[g].grund);
+  if (!grundVon.size) return { belege, hinweis };
+  const neu = belege.map((b) => {
+    if (!istObjekt(b) || !istObjekt(b.klaerung_gruppe) || !grundVon.has(b.klaerung_gruppe.id) || !istObjekt(b.steuer) || b.steuer.wirkungslos === true || b.steuer.steuerfall === 'PRIVAT') return b;
+    const grund = grundVon.get(b.klaerung_gruppe.id);
+    if (typeof b.id === 'string' && GRUPPE_HINWEIS[grund]) hinweis.set(b.id, GRUPPE_HINWEIS[grund]);
+    const st = { ...b.steuer, steuerfall: 'UNBEKANNT', unbekannt_grund: grund };
+    delete st.unbekannt_detail;
+    return { ...b, steuer: st };
+  });
+  return { belege: neu, hinweis };
+}
+function gruppenHinweise(wirk, hinweis) {
+  if (!hinweis.size) return wirk;
+  for (const w of wirk) { const h = hinweis.get(w.beleg_id); if (h && Array.isArray(w.hinweise) && !w.hinweise.includes(h)) w.hinweise.push(h); }
+  return wirk;
+}
+function istEinloesungOhneZufluss(s, z) {
+  return z.kanal === KANAL_EINLOESUNG && s.richtung === 'ausgang' && (s.beleg_art === 'rechnung' || s.beleg_art === 'quittung');
+}
 function mehrzweckVerkaufWirkungen(s, profil, ctx, out) {
   for (const z of aktiveZahlungen(s)) {
     if (z.betrag_cent === 0) continue;
@@ -2543,6 +2584,41 @@ function kuPlattformErstattungWirkungen(s, profil, ctx, opt, out, orig) {
   if (Object.keys(werte).length) for (const w of out) if (w.beleg_id === ctx.id) w.hinweis_werte = { ...werte };
 }
 
+// PHASE2-K2.3 (K20-B, CK-rechtsklaerung-phase2.md 2, Standard B): nur mit Kern-Option plattform_erstattung, nur an der Plattform-Erstattung (migration.flags
+// plattform_erstattung) eines regelbesteuerten Verkaufs (A_INLAND_19/_7) ohne Fremdwährungs-Abfluss, und nur wenn die Rückzahlung genau den gebuchten bezahlten
+// Teil trifft (sonst Weg A, Kz 183, wie bisher). Ergebnis { netto, ust } (Cent >= 0) oder null.
+function k20bAufteilung(s, opt, plan, rz) {
+  if (!regelAn(opt, 'plattform_erstattung') || !istPlattformErstattung(s) || (s.steuerfall !== 'A_INLAND_19' && s.steuerfall !== 'A_INLAND_7')) return null;
+  if (!(plan.gebucht_bezahlt_brutto > 0) || rz.betrag_cent !== plan.gebucht_bezahlt_brutto) return null;
+  let ust = 0;
+  for (const j of plan.je) ust += 0 - j.bezahlt.ust;
+  const netto = rz.betrag_cent - ust;
+  return istCent(ust) && ust >= 0 && netto >= 0 ? { netto, ust } : null;
+}
+
+// PHASE2-K2.3 (K20-B-Schutz, CK 2 „Schutzregel“): Wird die Jahressumme von Kz 112 oder Kz 140 durch K20-B-Minderungen negativ, bleibt die Zeile 0 und der Überhang
+// geht als Betriebsausgabe in Zeile 61/Kz 183 (Weg A, Hinweis HN_EUER_RUECKZAHLUNG_K20). Gewinn unverändert. Ohne K20-B-Wirkung: dasselbe Array.
+function k2Nachbearbeitung(wirk) {
+  if (!wirk.some((w) => w.k20b === true)) return wirk;
+  const summe = new Map();
+  for (const w of wirk) if (w.welt === 'euer' && w.status === 'berechnet' && (w.kz === 112 || w.kz === 140) && istCent(w.betrag_cent)) summe.set(`${w.periode}|${w.kz}`, (summe.get(`${w.periode}|${w.kz}`) || 0) + w.betrag_cent);
+  const neu = [];
+  // späteste Minderung zuerst zurücknehmen (Reihenfolge fest: Datum, Beleg-ID)
+  const k20 = wirk.filter((w) => w.k20b === true).sort((a, b) => (a.datum_wirk === b.datum_wirk ? (a.beleg_id < b.beleg_id ? 1 : -1) : (a.datum_wirk < b.datum_wirk ? 1 : -1)));
+  for (const w of k20) {
+    const k = `${w.periode}|${w.kz}`;
+    const s = summe.get(k);
+    if (!(s < 0)) continue;
+    const zurueck = Math.min(0 - s, 0 - w.betrag_cent);
+    w.betrag_cent += zurueck;
+    w.netto_cent += zurueck;
+    summe.set(k, s + zurueck);
+    const ctx = { id: w.beleg_id, steuerfall: w.steuerfall, beleg_status: w.beleg_status, hinweise: w.hinweise.slice() };
+    neu.push(mk(ctx, { welt: 'euer', periode: w.periode, datum_wirk: w.datum_wirk, kz: 183, netto_cent: zurueck, betrag_cent: zurueck, rolle: 'ausgabe', spalte: 'ausgabe', regel_id: 'R-ZP-25', hinweise: ['HN_EUER_RUECKZAHLUNG_K20'], ereignis_id: w.ereignis_id }));
+  }
+  return wirk.filter((w) => !(w.k20b === true && w.betrag_cent === 0)).concat(neu);
+}
+
 function korrekturWirkungen(s, profil, ctx, opt, out, beleg) {
   // Stufe 2b-II (K11, V1, nur mit Kern-Option plattform_erstattung): Rückbuchung (Chargeback) mindert wie eine Rückzahlung, ohne Zeile 51 (Kz 50): nur der Hinweis nennt die offene Rechtslage
   if (regelAn(opt, 'plattform_erstattung') && Array.isArray(s.kennzeichen) && s.kennzeichen.includes('rueckbuchung') && !ctx.hinweise.includes('W_RUECKBUCHUNG')) ctx.hinweise.push('W_RUECKBUCHUNG');
@@ -2624,7 +2700,20 @@ function korrekturWirkungen(s, profil, ctx, opt, out, beleg) {
     // aber den tatsächlich abgeflossenen Euro-Betrag (Kz 183). Kein HN_KORREKTUR_TEILRUECKZAHLUNG, nur weil der Abfluss kleiner ist (bleibt an betrag_cent gebunden).
     const abfluss = regelAn(opt, 'fremdwaehrung') ? abflussVon(rz) : null;
     if (abfluss !== null) ctx.hinweise.push('HN_ERSTATTUNG_FREMDWAEHRUNG');
-    out.push(mk(ctx, { welt: 'euer', periode: String(jahrVon(rz.datum)), datum_wirk: rz.datum, kz: 183, netto_cent: abfluss === null ? rz.betrag_cent : abfluss, betrag_cent: abfluss === null ? rz.betrag_cent : abfluss, rolle: 'ausgabe', spalte: 'ausgabe', regel_id: 'R-ZP-25', hinweise: ['HN_EUER_RUECKZAHLUNG_K20'] }));
+    const k20b = abfluss === null ? k20bAufteilung(s, opt, plan, rz) : null;
+    if (k20b) {
+      // PHASE2-K2.3 (K20-B, L4 Weg B, CK 2): Minderung der Einnahmen im Jahr der Rückzahlung (§ 11 Abs. 2 EStG, Q:estg-11.md): Kz 112 um das Netto, Kz 140 um die
+      // Umsatzsteuer der Minderung. Gewinn wie Weg A. Wird die Jahressumme einer Zeile negativ, geht der Überhang nach Zeile 61/Kz 183 (k2Nachbearbeitung).
+      const jahr = String(jahrVon(rz.datum));
+      const w1 = mk(ctx, { welt: 'euer', periode: jahr, datum_wirk: rz.datum, kz: 112, netto_cent: 0 - k20b.netto, betrag_cent: 0 - k20b.netto, rolle: 'einnahme', spalte: 'einnahme', regel_id: 'R-ZP-25' });
+      w1.k20b = true;
+      out.push(w1);
+      if (k20b.ust > 0) {
+        const w2 = mk(ctx, { welt: 'euer', periode: jahr, datum_wirk: rz.datum, kz: 140, netto_cent: 0 - k20b.ust, betrag_cent: 0 - k20b.ust, rolle: 'einnahme', spalte: 'einnahme', regel_id: 'R-ZP-25' });
+        w2.k20b = true;
+        out.push(w2);
+      }
+    } else out.push(mk(ctx, { welt: 'euer', periode: String(jahrVon(rz.datum)), datum_wirk: rz.datum, kz: 183, netto_cent: abfluss === null ? rz.betrag_cent : abfluss, betrag_cent: abfluss === null ? rz.betrag_cent : abfluss, rolle: 'ausgabe', spalte: 'ausgabe', regel_id: 'R-ZP-25', hinweise: ['HN_EUER_RUECKZAHLUNG_K20'] }));
     if (abfluss !== null) for (const w of out) if (w.beleg_id === ctx.id) w.hinweis_werte = fremdErstattungWerte(orig, rz, abfluss);
   } else if (rz && eingang) {
     // F4: Die Erstattung des Lieferanten fehlt in der EÜR (Kz 183 bliebe voll stehen): EÜR-Wirkung ausgeschlossen, damit EÜR und Dashboard
@@ -3166,7 +3255,9 @@ function berichtSonderWirkung(b, profil, haengt) {
 
 export function alleWirkungen(belege, profil, optionen) {
   if (!Array.isArray(belege)) return [];
-  const { liste: sortiert, haengend } = berichtStornoNeutralisieren(belege.slice().sort(vergleicheBelege));
+  const { liste: neutral, haengend } = berichtStornoNeutralisieren(belege.slice().sort(vergleicheBelege));
+  const gruppen = gruppenAnwenden(neutral); // PHASE2-K2.1 (gruppe.js)
+  const sortiert = gruppen.belege;
   const altStorno = altStornoAufBerichtbeleg(sortiert); // K1.2
   const sonderfall = (b) => istObjekt(b) && istObjekt(b.steuer) && typeof b.id === 'string'
     && ((haengend.size > 0 && haengend.has(b.id) && KORREKTUR_ARTEN.includes(b.steuer.beleg_art)) || (altStorno.size > 0 && altStorno.has(b.id) && b.steuer.beleg_art === 'storno'));
@@ -3227,7 +3318,7 @@ export function alleWirkungen(belege, profil, optionen) {
     }
     for (const w of belegWirkungen(b, profil, { ...(optionen || {}), originale, originalPerioden, korrekturOriginal: origVon, vorherKorrekturen: kontext.vorher, vorLeistungKorrekturen: kontext.vorLeistungKorrekturen })) wirk.push(w);
   }
-  return wirk.sort(vergleicheWirkungen);
+  return k2Nachbearbeitung(gruppenHinweise(wirk, gruppen.hinweis), optionen).sort(vergleicheWirkungen); // PHASE2-K2.1, K2.3 (K20-B-Schutz)
 }
 
 // ---------------------------------------------------------------------------------------------
