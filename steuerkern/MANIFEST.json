@@ -9,7 +9,7 @@
     "euer.js": "d64b935c1a066c4bb7546c2c9e71589b7696a7f4823f6396adecefadf1e0c43b",
     "geld.js": "5088847eac9557f12b327656bf7625c450027045fd057eb9f00f5f95c9970f8c",
     "gruppe.js": "7b97466bab54ac35bcc792c1edeb44b5f57a6646da399527b4e84f94fa986df1",
-    "hinweise.js": "fab561bcf1d142168444508926b510bc78f5c465d828acd27bea2605d034cf89",
+    "hinweise.js": "2b5ca62415e51a5f350d70711250bd8e5faba884904a1df6924febe1c1b40756",
     "index.js": "1264def1614588c6d8c744c2d7a9edf2f17c154d758617c5a44f54bb0eaa962c",
     "kasse.js": "d4c07375ed9406b4a8eec201243c67eceb879274b0b3053c0c336138c9551e0b",
     "korrektur-anteilig.js": "51c4831674163a6949bf4db7ca53d0818c729b63a66c02208df96bac99be18c9",
@@ -26,7 +26,7 @@
     "golden/pruefberichte.json": "1497983abf492a92fafb4d0f30e1fd483f2f5c617b14f9cd5e368bb95dbf07d2",
     "golden/referenzfaelle.json": "3578f4595c88ec04407c48372dda016fdd26a824e7b86fce7c80e3d66331d036"
   },
-  "erzeugt": "2026-12-04T14:51:33.290Z",
+  "erzeugt": "2026-12-04T14:53:58.392Z",
   "nur_app": [
     "schatten.js"
   ]
