@@ -13,6 +13,7 @@ import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
 import { aktuellPfad } from './steuerprofil.js';
 import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
 import { FEATURE_TAGESKURS, TAGESKURS_GESTATTUNG_PFAD, KLAERUNG_ART_FREMD, TAGESKURS_TEXT_ANFANG, tageskursText } from './fremd-klaeren.js';
+import { altFestMonate, inAltFestMonat } from './klaerung-altmonat.js'; // CU M-2: alte Monatsabschlüsse
 import * as Steuerkern from '../steuerkern/index.js';
 
 export const TAGESKURS_AKTION = 'tageskurs_gestattung';
@@ -123,7 +124,9 @@ export async function regelTageskursGestattung(body, env, cors = {}, deps = {}) 
     if (body.schritt === 'gestattet') {
       const optionen = await kernOptionenFuerKontoLaden(uid, config, { fs });
       const fest = (await listeAlle(fs, `users/${uid}/festschreibung`)).dokumente.filter((x) => ['festgeschrieben', 'sperre_laeuft'].includes(x.daten && x.daten.status)).map((x) => String(x.pfad).split('/').pop());
+      const altFest = await altFestMonate(fs, uid); // CU M-2: wie jeder andere Schreibweg auch alte festgeschriebene Monatsabschlüsse (Weg: entsperren, dann erneut „gestattet“)
       for (const w of wartende) {
+        if (inAltFestMonat(w.dok, altFest)) { gesperrt.push(w.id); continue; }
         const r = nachtragBauen(uid, w.id, w.dok, st.daten, profil, optionen, fest);
         if (r && r.gesperrt) gesperrt.push(w.id);
         else if (r && r.write) { writes.push(r.write); nachgetragen.push(w.id); }
