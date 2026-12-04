@@ -37,7 +37,7 @@ function befuelle(fs, uid) {
   fs.setze(`${u}/kassenmeldungen/m1`, { stand: 'gemeldet' });
   fs.setze(`${u}/klaerliste_kurs/d9`, { beleg_id: 'd9', grund: 'zeitraum_festgeschrieben' }); // Gegenlesung AR M5: Klärliste des Kursnachtrags
   fs.setze(`${u}/tagesbuchungen/t1`, { richtung: 'einnahme', betrag: 5 }); // schon bisher vom Worker geschrieben (tagesbuchungDokument)
-  fs.setze(`${u}/tageskurs_gestattung/USD`, { stand: 'beantragt', waehrung: 'USD' }); // Integration Phase 2 (W10): Antrag je Währung
+  fs.setze(`${u}/tageskurs_gestattung/USD`, { status: 'wartet_auf_zustimmung', waehrung: 'USD', ab_monat: '2026-10', beantragt_am: '2026-11-01' }); // Integration Phase 2 (W10): Antrag je Währung
   fs.setze(`${u}/chats/c1`, { titel: 'x' });
   fs.setze(`${u}/chats/c1/messages/m1`, { text: 'x' });
   fs.setze(`${u}/monatsabschluesse/August-2026`, { festgeschrieben: true });
