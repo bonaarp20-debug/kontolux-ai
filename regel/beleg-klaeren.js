@@ -272,6 +272,13 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
       if (!awUid) return nein('ausland_ware_ust_id_fehlt');
       if (awUid.startsWith('DE')) return nein('ausland_ware_ust_id_deutsch');
       if (aw.eigene_ust_id === undefined) return nein('ausland_ware_eigene_ust_id_fehlt');
+      // CU H-5: eigene USt-IdNr. deutsch. Die Kunden-USt-IdNr. muss aus einem ANDEREN EU-Mitgliedstaat sein (§ 6a Abs. 1 S. 1 Nr. 4 UStG), nicht zwingend aus dem Bestimmungsland
+      // (Global-e etwa nutzt eine eigene). Präfix also ein EU-Land außer DE; Griechenland schreibt EL (GR ist kein gültiges Präfix).
+      if (!ustIdNorm(aw.eigene_ust_id).startsWith('DE')) return nein('ausland_ware_eigene_ust_id_nicht_deutsch');
+      const pfx = awUid.slice(0, 2);
+      let pfxLage = null;
+      try { pfxLage = pfx === 'GR' ? null : Steuerkern.anbieterLage(pfx === 'EL' ? 'GR' : pfx); } catch { pfxLage = null; }
+      if (pfxLage !== 'eu') return nein('ausland_ware_ust_id_land');
     }
   }
 
