@@ -8,7 +8,7 @@
 //   schritt 'abgelehnt' | 'zurueckgezogen' { waehrung }: Status entsprechend; die wartenden Belege nennt die Antwort (Ausweg: beleg_fremd_klaerung_zuruecknehmen).
 // Kontolux schreibt keinen Antrag und füllt kein Schreiben vor (Entscheidung Jona 04.12.); der Weg (ELSTER „Sonstige Nachricht an das Finanzamt“, Stichpunkte) steht in der App (A8).
 import { antwort, fehlerAntwort, grundpruefung, istObjekt, nurSchluessel, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, featureAusAntwort, jetztIso, schichtFuer, regelFehler, listeAlle, kernOptionenFuerKontoLaden, ANFRAGE_ID_MUSTER } from './gemeinsam.js';
-import { schreibe, FirestoreFehler, BudgetFehler } from './firestore.js';
+import { schreibe, vollerName, FirestoreFehler, BudgetFehler } from './firestore.js';
 import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
 import { aktuellPfad } from './steuerprofil.js';
 import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
@@ -22,7 +22,8 @@ const FELDER = Object.freeze({ lesen: [], beantragt: ['waehrung', 'ab_monat', 'b
 const TAG = /^\d{4}-\d{2}-\d{2}$/;
 const MONAT = /^\d{4}-(0[1-9]|1[0-2])$/;
 const WAEHRUNG = /^[A-Z]{3}$/;
-const NACHTRAG_MAX = 200; // Belege je Aufruf (ein Commit, höchstens 500 Schreibvorgänge mit Audit)
+// Belege je Aufruf (ein Commit, höchstens 500 Schreibvorgänge mit Audit); Seiten der Abfrage (CU S-2: seitenweise statt der ersten 200 Treffer). Veränderbar nur für Tests.
+export const TAGESKURS_GRENZEN = { nachtrag: 200, seite: 200, seiten: 20 };
 const berlinTag = (iso) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Berlin' }).format(new Date(iso));
 const dokPfad = (uid, id) => `users/${uid}/dokumente/${id}`;
 const nein = (grund, extra = {}) => ({ code: 'abgelehnt', grund, ...extra });
@@ -86,10 +87,25 @@ export function nachtragBauen(uid, id, dok, gst, profil, optionen, festPerioden)
   return { write: schreibe.aendern(dokPfad(uid, id), { fremd: fNeu, buchungstext: neu.buchungstext }, ['fremd', 'buchungstext'], { updateTime: dok.updateTime }) };
 }
 
-async function wartendeLaden(fs, uid, waehrung) {
-  const q = { from: [{ collectionId: 'dokumente' }], where: { fieldFilter: { field: { fieldPath: 'fremd.kurs_quelle' }, op: 'EQUAL', value: { stringValue: 'tageskurs_gestattet' } } }, limit: NACHTRAG_MAX };
-  const treffer = await fs.runQuery(`users/${uid}`, q);
-  return treffer.filter((t) => String(t.pfad).startsWith(`users/${uid}/dokumente/`) && wartetAufGestattung(t.daten, waehrung)).map((t) => ({ id: String(t.pfad).split('/').pop(), dok: t }));
+// CU S-2: Abfrage auf Währung und Quelle eingeengt, seitenweise nach Dokumentname; höchstens TAGESKURS_GRENZEN.nachtrag wartende Belege je Aufruf. Bleiben mehr (oder sind die Seiten
+// erschöpft), meldet die Antwort unvollstaendig mit Weg (erneut „gestattet“: schon nachgetragene Belege warten nicht mehr und zählen nicht mit).
+async function wartendeLaden(fs, uid, waehrung, max = Infinity) {
+  const filter = (f, v) => ({ fieldFilter: { field: { fieldPath: f }, op: 'EQUAL', value: { stringValue: v } } });
+  const out = []; let cursor = null; let unvollstaendig = false;
+  for (let seite = 0; ; seite++) {
+    if (seite >= TAGESKURS_GRENZEN.seiten) { unvollstaendig = true; break; }
+    const q = { from: [{ collectionId: 'dokumente' }], where: { compositeFilter: { op: 'AND', filters: [filter('fremd.kurs_quelle', 'tageskurs_gestattet'), filter('fremd.waehrung', waehrung)] } },
+      orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }], limit: TAGESKURS_GRENZEN.seite, ...(cursor ? { startAt: { values: [{ referenceValue: cursor }], before: false } } : {}) };
+    const treffer = await fs.runQuery(`users/${uid}`, q);
+    for (const t of treffer) {
+      if (!String(t.pfad).startsWith(`users/${uid}/dokumente/`) || !wartetAufGestattung(t.daten, waehrung)) continue;
+      if (out.length >= max) { unvollstaendig = true; break; }
+      out.push({ id: String(t.pfad).split('/').pop(), dok: t });
+    }
+    if (unvollstaendig || treffer.length < TAGESKURS_GRENZEN.seite) break;
+    cursor = vollerName(String(treffer[treffer.length - 1].pfad));
+  }
+  return { liste: out, unvollstaendig };
 }
 
 export async function regelTageskursGestattung(body, env, cors = {}, deps = {}) {
@@ -119,8 +135,8 @@ export async function regelTageskursGestattung(body, env, cors = {}, deps = {}) 
     if (st.code === 'abgelehnt') return fehlerAntwort(409, 'TAGESKURS_ABGELEHNT', cors, { grund: st.grund });
     const gWrite = schreibe.setzen(pfadG, st.daten, alt ? { updateTime: alt.updateTime } : { exists: false });
     let nachgetragen = []; const gesperrt = []; const writes = [];
-    let wartende = [];
-    if (body.schritt !== 'beantragt') wartende = await wartendeLaden(fs, uid, body.waehrung);
+    let wartende = []; let unvollstaendig = false;
+    if (body.schritt !== 'beantragt') { const wl = await wartendeLaden(fs, uid, body.waehrung, body.schritt === 'gestattet' ? TAGESKURS_GRENZEN.nachtrag : Infinity); wartende = wl.liste; unvollstaendig = wl.unvollstaendig; }
     if (body.schritt === 'gestattet') {
       const optionen = await kernOptionenFuerKontoLaden(uid, config, { fs });
       const fest = (await listeAlle(fs, `users/${uid}/festschreibung`)).dokumente.filter((x) => ['festgeschrieben', 'sperre_laeuft'].includes(x.daten && x.daten.status)).map((x) => String(x.pfad).split('/').pop());
@@ -139,7 +155,8 @@ export async function regelTageskursGestattung(body, env, cors = {}, deps = {}) 
     await fs.commit([gWrite, ...writes, ...audit.writes]);
     nachgetragen = nachgetragen.sort();
     return antwort({ ok: true, code: 'gespeichert', waehrung: body.waehrung, status: st.daten.status, ...(body.schritt === 'gestattet' ? { nachgetragen, gesperrt: gesperrt.sort() } : {}),
-      ...(body.schritt === 'abgelehnt' || body.schritt === 'zurueckgezogen' ? { wartende_belege: wartende.map((w) => w.id).sort() } : {}) }, 200, cors);
+      ...(body.schritt === 'abgelehnt' || body.schritt === 'zurueckgezogen' ? { wartende_belege: wartende.map((w) => w.id).sort() } : {}),
+      ...(unvollstaendig ? { unvollstaendig: true, weg: body.schritt === 'gestattet' ? 'Es warten noch weitere Belege. Bitte „gestattet“ erneut speichern, bis keine mehr offen sind.' : 'Die Liste ist nicht vollständig. Nimm die genannten Klärungen zurück und speichere den Schritt erneut.' } : {}) }, 200, cors);
   } catch (err) {
     if (err instanceof FirestoreFehler && (err.klasse === 'PARALLEL' || err.art === 'konflikt')) return fehlerAntwort(409, 'PARALLELER_AUFRUF', cors);
     if (err instanceof BudgetFehler) return fehlerAntwort(503, 'BUDGET_ERSCHOEPFT', cors);
