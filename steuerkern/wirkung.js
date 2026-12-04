@@ -1254,12 +1254,17 @@ const FREMD_SATZ = Object.freeze({ A_INLAND_19: SATZ_REGEL_BP, A_INLAND_7: SATZ_
 // ist es da, muss es gültig sein und darf nicht nach dem Kursmonat liegen (sonst tageskurs_vor_gestattung).
 const gestattungOk = (g) => istObjekt(g) && istDatum(g.datum) && typeof g.nachweis_beleg_id === 'string' && g.nachweis_beleg_id.trim() !== ''
   && (g.gilt_ab === undefined || (typeof g.gilt_ab === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(g.gilt_ab)));
+// PHASE2-L2 Punkt 7 (W-9, Entscheidung 04.12., vorsichtig): Währung ohne BMF-Monatskurs, Tageskurs abgelehnt: der Umsatz darf nicht aus der Meldung fallen. Mit der Marke
+// fremd.ohne_gestattung { datum, nachweis_beleg_id } (setzt nur der Worker, Schalter tageskurs_abgelehnt) rechnet der Kern mit dem belegten Tageskurs und markiert (HN_KURS_OHNE_GESTATTUNG).
+// Ein gesetzlicher Kurs für diesen Fall fehlt (§ 16 Abs. 6 S. 1 bis 3 UStG; CK 3.1: Auslegung, [unbelegt]). Ohne Marke: byte-gleich.
+const ohneGestattungOk = (x) => istObjekt(x) && istDatum(x.datum) && typeof x.nachweis_beleg_id === 'string' && x.nachweis_beleg_id.trim() !== '';
 function fremdPruefung(f, s, profil) {
   const tageskurs = fremdGueltig(f) && f.kurs_quelle === 'tageskurs_gestattet';
   if (!fremdGueltig(f) || (f.kurs_quelle !== 'bmf_monat' && !tageskurs)) return null; // ohne gültiges Feld, OSS-Kurs oder unbekannte Quelle: nichts anfassen
   const sf = s.steuerfall;
-  if (tageskurs && !gestattungOk(f.gestattung) && Object.hasOwn(FREMD_SATZ, sf)) return { aus: 'tageskurs_ohne_gestattung', code: 'HN_KURS_GESTATTUNG' };
-  if (tageskurs && Object.hasOwn(FREMD_SATZ, sf) && typeof f.gestattung.gilt_ab === 'string' && typeof f.kurs_monat === 'string' && f.kurs_monat < f.gestattung.gilt_ab) return { aus: 'tageskurs_vor_gestattung', code: 'HN_KURS_GESTATTUNG' }; // CS S-3
+  const ohneG = tageskurs && !gestattungOk(f.gestattung) && ohneGestattungOk(f.ohne_gestattung); // PHASE2-L2 Punkt 7
+  if (tageskurs && !gestattungOk(f.gestattung) && !ohneG && Object.hasOwn(FREMD_SATZ, sf)) return { aus: 'tageskurs_ohne_gestattung', code: 'HN_KURS_GESTATTUNG' };
+  if (tageskurs && !ohneG && Object.hasOwn(FREMD_SATZ, sf) && typeof f.gestattung.gilt_ab === 'string' && typeof f.kurs_monat === 'string' && f.kurs_monat < f.gestattung.gilt_ab) return { aus: 'tageskurs_vor_gestattung', code: 'HN_KURS_GESTATTUNG' }; // CS S-3
   if (f.status !== 'endgueltig') {
     // Beleg ohne endgültigen Kurs ist über die Altfelder (Sofortsperre ust_unklar) ohnehin UNBEKANNT: nur der Hinweis. Rechnet er trotzdem, passt etwas nicht: ausschließen.
     // Der Hinweis "Kurs liegt noch nicht vor" gilt nur bei vorlaeufig_kurs_fehlt (AL M3); bei mischsatz, klaerung_managed_markets, nicht_unterstuetzt kommt nie ein Kurs
@@ -1278,7 +1283,7 @@ function fremdPruefung(f, s, profil) {
   // Satz am Beleg (Altfeld mwst_satz) muss der Satz der Einnahme in fremd sein (Kleinunternehmer: kein Satz); Betrag, Netto und Steuer müssen zur Umrechnung passen
   const satzAbweichend = sf !== 'A_KU' && Number.isSafeInteger(f.satz_bp) && f.satz_bp !== FREMD_SATZ[sf];
   if (u === null || su === null || satzAbweichend || u.euro_cent !== su.brutto_cent || (sf !== 'A_KU' && (u.netto_cent !== su.netto_cent || u.ust_cent !== su.ust_cent))) return { aus: 'fremd_betrag_abweichend', code: 'W_FREMD_BETRAG_ABWEICHEND' };
-  return { ok: true, km, u, ...(tageskurs ? { tageskurs: true } : {}) };
+  return { ok: true, km, u, ...(tageskurs ? { tageskurs: true } : {}), ...(ohneG ? { ohneGestattung: true } : {}) };
 }
 // Euro-Brutto der Plattform-Gutschrift VOR einer gesondert ausgewiesenen Gebühr (Y 2.1): euro_brutto_cent, oder euro_netto_cent plus gebuehr_euro_cent. Nur Netto ohne
 // Gebührenangabe reicht nicht: sonst stünde eine Gebühr als Kursdifferenz (X1 Nr. 3).
@@ -1290,7 +1295,7 @@ function plattformBrutto(pl) {
 }
 function fremdEinnahmeAbschluss(s, profil, ctx, out, f, fz) {
   const werte = { waehrung: f.waehrung, monat: f.kurs_monat, kurs: f.kurs, euro_cent: fz.u.euro_cent };
-  for (const h of fz.tageskurs ? ['HN_KURS_TAGESKURS_GESTATTET'] : ['W_WAEHRUNG_KURS_EINNAHME']) if (!ctx.hinweise.includes(h)) ctx.hinweise.push(h); // K1.5; CS S-4: HN_KURS_GESTATTUNG nur ohne Monatskurs
+  for (const h of fz.ohneGestattung ? ['HN_KURS_OHNE_GESTATTUNG'] : fz.tageskurs ? ['HN_KURS_TAGESKURS_GESTATTET'] : ['W_WAEHRUNG_KURS_EINNAHME']) if (!ctx.hinweise.includes(h)) ctx.hinweise.push(h); // K1.5; CS S-4: HN_KURS_GESTATTUNG nur ohne Monatskurs
   const zs = aktiveZahlungen(s);
   // Soll: die Umsatzsteuer gehört in den Monat des Kurses (Leistung), die Einnahme in der EÜR in den Monat der Zahlung (V3)
   if (fz.km.bezug === 'leistung' && zs.length && zs[0].datum.slice(0, 7) !== fz.km.monat && !ctx.hinweise.includes('HN_FREMD_SOLL_EUER')) ctx.hinweise.push('HN_FREMD_SOLL_EUER');
