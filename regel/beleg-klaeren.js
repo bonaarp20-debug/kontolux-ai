@@ -182,19 +182,30 @@ function vermerk(heute, positionen) {
   return `Von dir bestätigt am ${datumText(heute)}: ${teile.length > 1 ? `${teile.slice(0, -1).join(', ')} und ${teile[teile.length - 1]}` : teile[0]}`;
 }
 const nein = (grund, extra = {}) => ({ code: 'abgelehnt', grund, ...extra });
-// Integration (Kern-Wunsch CS S-7): Saldo der Mehrzweck-Gutscheine des Kontos. verkauft = Belege mit Steuerfall A_GUTSCHEIN_MEHRZWECK (Betrag), eingelöst = Zahlungen mit Kanal
-// gutschein_einloesung an Belegen mit der Markierung gutschein_einloesung (ohne den Beleg selbst, er wird neu geklärt). Gelöschte zählen nicht. Mehr als GUTSCHEIN_ABFRAGE_MAX
-// Treffer oder ein Lesefehler: null (keine Prüfung, nie eine Sperre aus Unwissen).
+// Integration (Kern-Wunsch CS S-7): Saldo der Mehrzweck-Gutscheine des Kontos, wie der Kern ihn rechnet (CX H-2):
+//  - verkauft: Belege mit Steuerfall A_GUTSCHEIN_MEHRZWECK, die der Kern als Verkauf nimmt (Tagesabschluss der Kasse …_gm, oder Rechnung/Quittung mit bestaetigung_mehrzweck
+//    am Dokument, beleg.js/wirkung.js mehrzweckBestaetigt); Storno-/Korrekturbelege und die von einem Kassen-Storno aufgehobenen Originale zählen nicht.
+//  - eingelöst: Zahlungen mit Kanal gutschein_einloesung an Belegen mit der Markierung gutschein_einloesung (ohne den Beleg selbst, er wird neu geklärt) und Einlösungen in der
+//    Kasse (Kanal gutschein_mehrzweck am Tagesabschluss, steuerkern/kasse.js), ohne stornierte Kassentage.
+// Gelöschte zählen nicht. Die Abfragen lesen nur die nötigen Felder (select). Mehr als GUTSCHEIN_ABFRAGE_MAX Treffer oder ein Lesefehler: null (keine Prüfung, nie eine Sperre aus Unwissen).
 const GUTSCHEIN_ABFRAGE_MAX = 2000;
+const GUTSCHEIN_FELDER = Object.freeze(['deleted', 'storniert', 'betrag', 'bestaetigung_mehrzweck', 'quelle', 'steuer']);
 async function gutscheinSaldo(fs, uid, id) {
-  const q = (feld, wert) => ({ from: [{ collectionId: 'dokumente' }], where: { fieldFilter: { field: { fieldPath: feld }, op: 'EQUAL', value: wert } }, limit: GUTSCHEIN_ABFRAGE_MAX + 1 });
+  const q = (feld, wert) => ({ from: [{ collectionId: 'dokumente' }], select: { fields: GUTSCHEIN_FELDER.map((f) => ({ fieldPath: f })) }, where: { fieldFilter: { field: { fieldPath: feld }, op: 'EQUAL', value: wert } }, limit: GUTSCHEIN_ABFRAGE_MAX + 1 });
   try {
-    const [vk, el] = await Promise.all([fs.runQuery(`users/${uid}`, q('steuer.steuerfall', { stringValue: 'A_GUTSCHEIN_MEHRZWECK' })), fs.runQuery(`users/${uid}`, q('gutschein_einloesung', { booleanValue: true }))]);
-    if (vk.length > GUTSCHEIN_ABFRAGE_MAX || el.length > GUTSCHEIN_ABFRAGE_MAX) return null;
-    const lebt = (t) => istObjekt(t.daten) && t.daten.deleted !== true;
-    const verkauft_cent = vk.filter(lebt).reduce((a, t) => a + Math.max(0, Steuerkern.euroZuCent(Number(t.daten.betrag)) || 0), 0);
-    const eingeloest_cent = el.filter((t) => lebt(t) && String(t.pfad) !== dokPfad(uid, id) && istObjekt(t.daten.steuer) && Array.isArray(t.daten.steuer.zahlungen))
-      .reduce((a, t) => a + t.daten.steuer.zahlungen.filter((z) => z && z.kanal === KANAL_EINLOESUNG && z.status !== 'rueckgaengig' && Number.isSafeInteger(z.betrag_cent) && z.betrag_cent > 0).reduce((b, z) => b + z.betrag_cent, 0), 0);
+    const [vk, el, ka] = await Promise.all([fs.runQuery(`users/${uid}`, q('steuer.steuerfall', { stringValue: 'A_GUTSCHEIN_MEHRZWECK' })), fs.runQuery(`users/${uid}`, q('gutschein_einloesung', { booleanValue: true })), fs.runQuery(`users/${uid}`, q('quelle', { stringValue: 'kasse' }))]);
+    if (vk.length > GUTSCHEIN_ABFRAGE_MAX || el.length > GUTSCHEIN_ABFRAGE_MAX || ka.length > GUTSCHEIN_ABFRAGE_MAX) return null;
+    const lebt = (t) => istObjekt(t.daten) && t.daten.deleted !== true && istObjekt(t.daten.steuer);
+    const idVon = (t) => String(t.pfad).split('/').pop();
+    const gegen = (t) => ['storno', 'korrektur'].includes(t.daten.steuer.beleg_art);
+    // Kassen-Stornos (eigener Beleg, das Original bleibt unverändert bezahlt; Kern: spiegelnd zu 0)
+    const aufgehoben = new Set([...vk, ...ka].filter((t) => lebt(t) && gegen(t) && istObjekt(t.daten.steuer.bezug) && typeof t.daten.steuer.bezug.storniert_beleg_id === 'string').map((t) => t.daten.steuer.bezug.storniert_beleg_id));
+    const zaehlt = (t) => lebt(t) && !gegen(t) && !aufgehoben.has(idVon(t)) && !(t.daten.quelle === 'kasse' && t.daten.storniert === true);
+    const verkauft_cent = vk.filter((t) => zaehlt(t) && (t.daten.steuer.beleg_art === 'tagesabschluss' || Steuerkern.mehrzweckBestaetigt(t.daten.bestaetigung_mehrzweck)))
+      .reduce((a, t) => a + Math.max(0, Steuerkern.euroZuCent(Number(t.daten.betrag)) || 0), 0);
+    const summeKanal = (t, kanal) => (Array.isArray(t.daten.steuer.zahlungen) ? t.daten.steuer.zahlungen : []).filter((z) => z && z.kanal === kanal && z.status !== 'rueckgaengig' && Number.isSafeInteger(z.betrag_cent) && z.betrag_cent > 0).reduce((b, z) => b + z.betrag_cent, 0);
+    const eingeloest_cent = el.filter((t) => lebt(t) && String(t.pfad) !== dokPfad(uid, id)).reduce((a, t) => a + summeKanal(t, KANAL_EINLOESUNG), 0)
+      + ka.filter((t) => zaehlt(t) && t.daten.steuer.beleg_art === 'tagesabschluss').reduce((a, t) => a + summeKanal(t, 'gutschein_mehrzweck'), 0);
     return { verkauft_cent, eingeloest_cent };
   } catch { return null; }
 }
