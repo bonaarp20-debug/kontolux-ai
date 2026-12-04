@@ -1225,9 +1225,15 @@ export function belegWirkungen(beleg, profil, optionen) {
 // Ausgabe (Kz 183) bzw. Einnahme ohne Umsatzsteuer (Regel: Kz 103, Kleinunternehmer: Kz 111 mit Vermerk Kz 119), nie im Gesamtumsatz (auswertung.js).
 // ---------------------------------------------------------------------------------------------
 const FREMD_SATZ = Object.freeze({ A_INLAND_19: SATZ_REGEL_BP, A_INLAND_7: SATZ_ERMAESSIGT_BP, A_INLAND_0_PV: 0, A_KU: 0 });
+// KERN-30 (K1.5, CK L1): Tageskurs nur mit Gestattung des Finanzamts (§ 16 Abs. 6 S. 3 UStG, docs/quellen/ustg-16.md Z. 28; Nachweis durch Bankmitteilung oder
+// Kurszettel, UStAE 16.4 Abs. 2 S. 1, docs/quellen/ustae-stand-2026-11-13-16-4.md). fremd.kurs_quelle 'tageskurs_gestattet' mit fremd.gestattung { datum, nachweis_beleg_id }
+// prüft der Kern wie den Monatskurs (Betrag, Monat, Satz); ohne gültige Gestattung schließt er den Beleg aus (tageskurs_ohne_gestattung, Hinweis HN_KURS_GESTATTUNG mit Weg).
+const gestattungOk = (g) => istObjekt(g) && istDatum(g.datum) && typeof g.nachweis_beleg_id === 'string' && g.nachweis_beleg_id.trim() !== '';
 function fremdPruefung(f, s, profil) {
-  if (!fremdGueltig(f) || f.kurs_quelle !== 'bmf_monat') return null; // ohne gültiges Feld, OSS-Kurs oder unbekannte Quelle: nichts anfassen
+  const tageskurs = fremdGueltig(f) && f.kurs_quelle === 'tageskurs_gestattet';
+  if (!fremdGueltig(f) || (f.kurs_quelle !== 'bmf_monat' && !tageskurs)) return null; // ohne gültiges Feld, OSS-Kurs oder unbekannte Quelle: nichts anfassen
   const sf = s.steuerfall;
+  if (tageskurs && !gestattungOk(f.gestattung) && Object.hasOwn(FREMD_SATZ, sf)) return { aus: 'tageskurs_ohne_gestattung', code: 'HN_KURS_GESTATTUNG' };
   if (f.status !== 'endgueltig') {
     // Beleg ohne endgültigen Kurs ist über die Altfelder (Sofortsperre ust_unklar) ohnehin UNBEKANNT: nur der Hinweis. Rechnet er trotzdem, passt etwas nicht: ausschließen.
     // Der Hinweis "Kurs liegt noch nicht vor" gilt nur bei vorlaeufig_kurs_fehlt (AL M3); bei mischsatz, klaerung_managed_markets, nicht_unterstuetzt kommt nie ein Kurs
@@ -1244,7 +1250,7 @@ function fremdPruefung(f, s, profil) {
   // Satz am Beleg (Altfeld mwst_satz) muss der Satz der Einnahme in fremd sein (Kleinunternehmer: kein Satz); Betrag, Netto und Steuer müssen zur Umrechnung passen
   const satzAbweichend = sf !== 'A_KU' && Number.isSafeInteger(f.satz_bp) && f.satz_bp !== FREMD_SATZ[sf];
   if (u === null || su === null || satzAbweichend || u.euro_cent !== su.brutto_cent || (sf !== 'A_KU' && (u.netto_cent !== su.netto_cent || u.ust_cent !== su.ust_cent))) return { aus: 'fremd_betrag_abweichend', code: 'W_FREMD_BETRAG_ABWEICHEND' };
-  return { ok: true, km, u };
+  return { ok: true, km, u, ...(tageskurs ? { tageskurs: true } : {}) };
 }
 // Euro-Brutto der Plattform-Gutschrift VOR einer gesondert ausgewiesenen Gebühr (Y 2.1): euro_brutto_cent, oder euro_netto_cent plus gebuehr_euro_cent. Nur Netto ohne
 // Gebührenangabe reicht nicht: sonst stünde eine Gebühr als Kursdifferenz (X1 Nr. 3).
@@ -1256,7 +1262,7 @@ function plattformBrutto(pl) {
 }
 function fremdEinnahmeAbschluss(s, profil, ctx, out, f, fz) {
   const werte = { waehrung: f.waehrung, monat: f.kurs_monat, kurs: f.kurs, euro_cent: fz.u.euro_cent };
-  for (const h of ['W_WAEHRUNG_KURS_EINNAHME', 'HN_KURS_GESTATTUNG']) if (!ctx.hinweise.includes(h)) ctx.hinweise.push(h);
+  for (const h of fz.tageskurs ? ['HN_KURS_TAGESKURS_GESTATTET'] : ['W_WAEHRUNG_KURS_EINNAHME', 'HN_KURS_GESTATTUNG']) if (!ctx.hinweise.includes(h)) ctx.hinweise.push(h); // K1.5
   const zs = aktiveZahlungen(s);
   // Soll: die Umsatzsteuer gehört in den Monat des Kurses (Leistung), die Einnahme in der EÜR in den Monat der Zahlung (V3)
   if (fz.km.bezug === 'leistung' && zs.length && zs[0].datum.slice(0, 7) !== fz.km.monat && !ctx.hinweise.includes('HN_FREMD_SOLL_EUER')) ctx.hinweise.push('HN_FREMD_SOLL_EUER');
