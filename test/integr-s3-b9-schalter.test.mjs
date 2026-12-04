@@ -49,7 +49,7 @@ test('Pilotkonten: features_konten wirkt für die drei Namen wie beim Kassenbuch
   }
   for (const kaputt of ['alle', { 0: UID }, 5, null]) assert.equal(f({ bericht_import: kaputt }, UID, 'bericht_import'), false, `Liste kaputt: ${JSON.stringify(kaputt)}`); // nur die genannte Funktion
   assert.equal(f({ kasse: [kontoHash(UID)] }, UID, 'bericht_import'), true, 'Kassenliste berührt den Bericht-Import nicht');
-  assert.deepEqual([...FEATURES_KONTEN_NAMEN], [...FEATURES_KASSE, ...FEATURES_BERICHT, 'klaerungsdialog', 'klaerung_fremd', ...FEATURES_PHASE2]); // PHASE2-P0: Schalter der Phase 2
+  assert.deepEqual([...FEATURES_KONTEN_NAMEN], [...FEATURES_KASSE, ...FEATURES_BERICHT, 'klaerungsdialog', 'klaerung_fremd', ...FEATURES_PHASE2, 'ausland']); // PHASE2-P0: Schalter der Phase 2; W-1: ausland (Kern-Option je Konto)
 });
 
 test('Kasse unverändert: dieselben Antworten wie vorher für Kassenlisten (kein Name der Kasse wandert)', () => {

@@ -126,6 +126,7 @@ export async function agbZustimmungAb(uid, mindest, { token, fetchFn, fs: schich
 // FIX-EB (G-EB F1/F4): Kern-Optionen eines Kontos an EINER Stelle (Festschreibung und Sperrprüfung beim Schreiben): config/features plus Zustimmung
 // je Konto aus agb_zustimmung (dieselbe Quelle wie der Lader der App). Eine Unteranfrage nur, wenn eine Release-B-Regel global an ist.
 export async function kernOptionenFuerKontoLaden(uid, config, { fs, streng = false, fassungC = AGB_FASSUNG_RELEASE_C } = {}) {
+  config = configFuerKonto(config, uid); // W-1: Kontenlisten (auch ausland) gelten für die Kern-Optionen je Konto; idempotent, ohne Liste dasselbe Objekt
   if (!(fassungC && regelAn(config, FEATURES_AGB_RELEASE_C))) {
     const zustimmung = kernOptionenBrauchenZustimmung(config, { fassungC: null }) ? await agbZustimmungAb(uid, AGB_FASSUNG_RELEASE_B, { fs, streng }) : false;
     return kernOptionenFuerKonto(config, zustimmung, { fassungC });
@@ -219,7 +220,10 @@ export const FEATURES_KLAERUNG = Object.freeze(['klaerungsdialog', 'klaerung_fre
 // PHASE2-P0 (CI-phase2-ausfuehrungsplan.md 3.3 Nr. 6): Schalter der Phase 2. Fehlender Name = aus (featureAktiv, nicht in FEATURE_STANDARD), Kontenliste für Pilotkonten.
 // Heute fragt kein Code sie ab (ohne Wirkung); das jeweilige Paket bindet seinen Schalter. Gleiche Namen in der App: regel/loader.js FEATURES und STANDARD_AUS.
 export const FEATURES_PHASE2 = Object.freeze(['reise_nachbuchen', 'korrektur_gefuehrt', 'ku_firmenkunde', 'erstattung_altfaelle', 'erstattung_anteilig', 'k3_null_teil', 'ausland_ware', 'tageskurs_antrag']);
-export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG, ...FEATURES_PHASE2]);
+// Kern-Wunsch W-1 (Worker-Teil, Fixrunde CU): Kontenliste für Funktionen hinter einer Kern-Option (ausland = rc_eingang). Wirkt auf die Kern-Optionen je Konto (kernOptionenFuerKontoLaden).
+// ACHTUNG Drehbuch: eine Liste für ausland erst setzen, wenn die App sie auch je Konto anwendet (A, normiereKonten/kernOptionen), sonst weichen die Kern-Optionen ab (KERN_OPTIONEN_ABWEICHUNG).
+export const FEATURES_KONTEN_OPTIONEN = Object.freeze(['ausland']);
+export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG, ...FEATURES_PHASE2, ...FEATURES_KONTEN_OPTIONEN]);
 // Mindestfassung der Nutzungsbedingungen für den Berichtsimport (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS und Kassenbuch). Datenvertrag 7.1 Schritt 4: FAIL-CLOSED:
 // null (leer) schaltet nichts frei, der Endpunkt antwortet 403 AGB_FASSUNG. Die Paid-Start-Fassung bestimmen Jona und B2 (Frage O5); sie wird hier an EINER Stelle gesetzt.
 export const AGB_MINDESTFASSUNG_BERICHT = null;
