@@ -14,7 +14,8 @@ import { regelSteuerprofil } from './regel/steuerprofil.js';
 import { regelFestschreibung } from './regel/festschreibung.js';
 import { regelMigration } from './regel/migration.js';
 import { regelKlaerungBeleg } from './regel/klaerung-beleg.js'; // KX-VD
-import { regelBelegKlaeren, regelBelegKlaerungZuruecknehmen, regelGlobalEEntscheiden, KLAER_QUELLEN } from './regel/beleg-klaeren.js'; // Klärungsweg P2 (Schalter klaerungsdialog)
+import { regelBelegKlaeren, regelBelegKlaerungZuruecknehmen, regelGlobalEEntscheiden, KLAER_QUELLEN } from './regel/beleg-klaeren.js';
+import { regelTageskursGestattung } from './regel/tageskurs.js'; // Phase 2 W10 // Klärungsweg P2 (Schalter klaerungsdialog)
 import { regelBelegFremdKlaeren, regelBelegFremdKlaerungZuruecknehmen } from './regel/fremd-klaeren.js'; // Klärungsweg P6 (Schalter klaerung_fremd)
 import { sammelbelegDoppelt, klaerungsdialogAn, DOPPELT_HINWEIS, DOPPELT_NETZ_HINWEIS, DOPPELT_FEHLER_HINWEIS } from './regel/klaerung-bericht.js'; // Klärungsweg P5a Teil 2
 import { regelErstattungZuordnen } from './regel/erstattung-zuordnen.js'; // Stufe 2b-I S5 (Worker-Teil)
@@ -843,6 +844,7 @@ export default {
       // Klärungsweg P6: Fremdwährung klären (regel/fremd-klaeren.js, Schalter klaerung_fremd, Standard aus = 503); Rücknahme ohne Schalterprüfung
       if (url.pathname === '/migration' && body?.aktion === 'beleg_fremd_klaeren') return regelBelegFremdKlaeren(body, env, cors, regelAbhaengigkeiten(env));
       if (url.pathname === '/migration' && body?.aktion === 'beleg_fremd_klaerung_zuruecknehmen') return regelBelegFremdKlaerungZuruecknehmen(body, env, cors, regelAbhaengigkeiten(env));
+      if (url.pathname === '/migration' && body?.aktion === 'tageskurs_gestattung') return regelTageskursGestattung(body, env, cors, regelAbhaengigkeiten(env)); // Phase 2 W10 (Schalter tageskurs_antrag)
       // Stufe 2b-I S5 (Worker-Teil): Nutzer ordnet eine Plattform-Erstattung ohne Bezug einem Verkauf zu (regel/erstattung-zuordnen.js, Schalter erstattung_korrektur)
       if (url.pathname === '/migration' && body?.aktion === 'erstattung_zuordnen') return regelErstattungZuordnen(body, env, cors, regelAbhaengigkeiten(env));
       if (url.pathname === '/migration') return handleMigrationAusfuehren(body, env, cors);
@@ -1848,6 +1850,22 @@ WICHTIG: Der Befehl MUSS in der bestätigenden Antwort stehen, sonst wird nichts
 Hochgeladene Rechnung → jeden Punkt ✅/❌: vollständiger Name+Anschrift beider Parteien, Steuernummer/USt-ID, Ausstellungsdatum, fortlaufende Rechnungsnummer, Menge/Art der Leistung, Leistungsdatum/-zeitraum, Nettobetrag, Steuersatz+-betrag in €, Bruttobetrag, KU-Hinweis (§19) statt Steuerausweis. Am Ende: fehlende Pflichtangaben + Korrekturvorschläge (kein Gesamturteil wie "konform"). Warnung wenn KU trotzdem USt ausweist (schuldet sie dann dem Finanzamt).`;
 
 // ── Modul TOOLS — Dokument-Upload, Zeiterfassung, Reisekosten (~2.200 T) ──
+// Phase 2 W9 (Prompt-Feature ausland_ware, regel/prompts.js; fehlt = aus): statt des Waren-Abbruchs erstellt der Chat die Warenrechnung ins Ausland (nur Abschnitt für
+// Nicht-Kleinunternehmer), der Nutzer entscheidet über den Nachweis selbst (CK L2: § 6a Abs. 3, § 6 Abs. 4 UStG; ZM § 18a UStG). Ohne Feature byte-gleich. Die App braucht dafür A7
+// (art=ware_eu/ware_ausfuhr, PDF und XRechnung mit beiden USt-IdNr. und Befreiungshinweis); bis dahin bleibt der Schalter aus.
+const KI_WAREN_ANFANG = '2 oder 3 → keinen RECHNUNG_ERSTELLEN-Befehl, sondern sagen: "';
+const KI_WAREN_ENDE = 'antworte mit 1."';
+const KI_WAREN_NEU = '2 oder 3 → fragen: "Steuerfrei ist die Ware nur mit Nachweis: in ein anderes EU-Land Gelangensbestätigung oder zwei Versandbelege, dazu gibst du die Zusammenfassende Meldung ab; außerhalb der EU der Ausgangsvermerk des Zolls. Liegt der Nachweis vor oder bekommst du ihn? (j/n)" j, Kunde im EU-Ausland mit USt-IdNr. (nicht DE) und eigene USt-IdNr. bekannt → Befehl nur über die Ware mit art=ware_eu, land und empfaenger_ust_id; j und Kunde außerhalb der EU → art=ware_ausfuhr und land (das System setzt 0 % und druckt den Hinweis auf die Steuerbefreiung). Fehlt eine Angabe → nachfragen, kein Befehl. n → "Ohne Nachweis ist die Lieferung nicht steuerfrei; ich erstelle sie mit 19 % oder 7 %." Bei 3 die Dienstleistung als eigene Rechnung wie 1.';
+const KI_ART_ALT = 'art=[nur nach Auswahl 1: dienstleistung]';
+const KI_ART_NEU = 'art=[nach Auswahl 1: dienstleistung; Ware nach j: ware_eu oder ware_ausfuhr],land=[nur bei Ware: Ländercode]';
+function kiRechnungenText(stand) {
+  if (!stand || stand.ausland_ware !== true) return _KI_RECHNUNGEN;
+  const i = _KI_RECHNUNGEN.indexOf(KI_WAREN_ANFANG);
+  const j = i < 0 ? -1 : _KI_RECHNUNGEN.indexOf(KI_WAREN_ENDE, i);
+  if (j < 0 || !_KI_RECHNUNGEN.includes(KI_ART_ALT)) return _KI_RECHNUNGEN; // Anker fehlt: Text wie bisher (Abbruch), nie halb ersetzt
+  return (_KI_RECHNUNGEN.slice(0, i) + KI_WAREN_NEU + _KI_RECHNUNGEN.slice(j + KI_WAREN_ENDE.length)).replace(KI_ART_ALT, KI_ART_NEU);
+}
+
 const _KI_TOOLS_BAUEN = (kasseText) => `## DOKUMENT-UPLOAD ERKENNUNG
 ${kasseText}
 
@@ -1919,7 +1937,7 @@ function buildStaticForModules(modules, stand = KI_FEATURES_AUS) {
   const mit = (name, text) => { const f = kiFeatureAbschnitt(name, stand); parts.push(f ? `${text}\n${f}` : text); };
   if (modules.includes('steuer'))        mit('steuer', _KI_STEUER);
   if (modules.includes('euer'))          mit('euer', _KI_EUER);
-  if (modules.includes('rechnungen'))    mit('rechnungen', _KI_RECHNUNGEN);
+  if (modules.includes('rechnungen'))    mit('rechnungen', kiRechnungenText(stand)); // W9: Warenweg nur mit Feature ausland_ware
   if (modules.includes('integrationen')) mit('integrationen', _KI_INTEGRATIONEN);
   if (modules.includes('tools'))         mit('tools', stand && stand.kasse === true ? _KI_TOOLS_BAUEN(kiKasseText(stand)) : _KI_TOOLS);
   return parts.join('\n\n');
@@ -5495,6 +5513,7 @@ async function handleDatevExport(body, env, cors = {}) {
     let skippedUnpaid = 0;
     // DATEV-Gesamtcheck: Zähler und Listen der Hinweise
     const rcGebucht = []; const rcOffen = []; const rcAusgangOffen = []; const rcOhneUstId = [];
+    const auslandWare = []; // Phase 2 W9: ig. Lieferung (Kz 41) und Ausfuhr (Kz 43), Konto nicht geraten (CK L2 4.4)
     const afaBelege = []; let gwgGebucht = 0; let faOhneNr = 0; const faEstPrivat = []; const faOffen = []; let pauschalenPrivat = 0;
     let ohneSatzAusgelassen = 0;
     let ohneSatzMarkiert = 0;
@@ -6154,6 +6173,15 @@ async function handleDatevExport(body, env, cors = {}) {
             gegenkonto = RC_AUSGANG_KONTEN[skrK][lage];
             if (lage === 'eu') { ustIdSpalte = datevUstId(stDec); if (!ustIdSpalte) rcOhneUstId.push(rechnungsnr); }
           } else { rcAusgangOffen.push(rechnungsnr); satzHinweis += ' [Land prüfen]'; }
+        } else if (istEinnahme && !kleinunternehmer && (mwstSatz === '0' || mwstSatz === 'keine') && fields.steuer) {
+          // Phase 2 W9: steuerfreie Warenlieferung (Kern K1.4). Die DATEV-Konten für Kz 41/43 sind nicht mit dem Kontenrahmen abgeglichen: Erlöskonto ohne USt, Marke und Warnung mit Weg
+          const stAw = datevDekodiereFelder({ steuer: fields.steuer }).steuer;
+          const sfAw = stAw && typeof stAw.steuerfall === 'string' ? stAw.steuerfall : '';
+          if (sfAw === 'A_IG_LIEFERUNG' || sfAw === 'A_AUSFUHR') {
+            const kzAw = sfAw === 'A_IG_LIEFERUNG' ? 41 : 43;
+            auslandWare.push(rechnungsnr); satzHinweis += ` [Kz ${kzAw} Konto prüfen]`;
+            if (kzAw === 41) ustIdSpalte = datevUstId(stAw);
+          }
         }
       }
       const ohneSchluessel = alleErloeskonten.has(String(gegenkonto)) && (!istEinnahme || kleinunternehmer);
@@ -6535,6 +6563,7 @@ async function handleDatevExport(body, env, cors = {}) {
       if (rcOffen.length) warnen(`${rcOffen.length} Eingangsrechnung(en) mit Reverse Charge (§ 13b UStG) stehen OHNE § 13b-Steuer im Stapel, weil das Land des Anbieters fehlt oder unklar ist (EU oder Drittland, Buchungstext mit [§ 13b prüfen]): ${nr(rcOffen)}. Bitte Land in der App am Beleg klären und neu exportieren; sonst die Umsatzsteuer nach § 13b in DATEV selbst erfassen.`);
       if (rcAusgangOffen.length) warnen(`${rcAusgangOffen.length} Rechnung(en) mit Reverse Charge an Kunden stehen ohne Länderzuordnung auf ${RC_AUSGANG_KONTEN[skrK0].inland} (Buchungstext mit [Land prüfen]): ${nr(rcAusgangOffen)}. Ist der Kunde im EU-Ausland oder im Drittland, gehört der Umsatz auf ${RC_AUSGANG_KONTEN[skrK0].eu} bzw. ${RC_AUSGANG_KONTEN[skrK0].drittland}.`);
       if (rcOhneUstId.length) warnen(`${rcOhneUstId.length} Rechnung(en) an Kunden in der EU ohne gültige USt-IdNr. im Beleg (Spalte „EU-Land u. UStID“ bleibt leer): ${nr(rcOhneUstId)}. Für die Zusammenfassende Meldung wird die Nummer gebraucht: trag die USt-IdNr. des Kunden in Kontolux nach und exportiere neu.`);
+      if (auslandWare.length) warnen(`${auslandWare.length} Rechnung(en) über steuerfreie Warenlieferungen (Buchungstext mit [Kz 41 Konto prüfen] bzw. [Kz 43 Konto prüfen]) stehen auf ${erloeskontoExport('0', false, skrK0)} (Erlöse ohne Umsatzsteuer): ${nr(auslandWare)}. Kontolux setzt dafür kein eigenes Konto, weil die Kontonummern noch nicht mit dem DATEV-Kontenrahmen abgeglichen sind. Buche sie in DATEV auf das Erlöskonto für steuerfreie innergemeinschaftliche Lieferungen (Kz 41) bzw. Ausfuhrlieferungen (Kz 43) um; die Bezeichnung steht im Kontenrahmen.`);
       if (faOhneNr) warnen(`${faOhneNr} Finanzamt-Buchung(en) ohne Nummer: Belegfeld 1 enthält dort das Belegdatum.`);
       if (faEstPrivat.length) warnen(`${faEstPrivat.length} Zahlung(en) ans Finanzamt (Einkommensteuer) sind als Privatentnahme gebucht, nicht als Betriebsausgabe: ${nr(faEstPrivat)}.`);
       if (faOffen.length) warnen(`${faOffen.length} Zahlung(en) der Kategorie „Finanzamt“ ohne Art stehen auf ${ausgabenGegenkonto} (Buchungstext mit [Finanzamt prüfen]): ${nr(faOffen)}. Einkommensteuer ist keine Betriebsausgabe; bitte Art in der App wählen und neu exportieren.`);

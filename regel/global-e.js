@@ -7,6 +7,8 @@ import { istObjekt } from './gemeinsam.js';
 export const FEATURE_GLOBAL_E = 'global_e';
 export const GLOBAL_E_HINWEIS = 'Diese Bestellung lief vermutlich über Global-e. Dann ist Global-e dein Käufer, nicht der Endkunde. Bitte bestätige „Kein Global-e“ oder „Ja, Global-e“.';
 export const GLOBAL_E_JA_TEXT = 'Von dir bestätigt: Verkauf an Global-e, in Deutschland versteuert. Steuerfrei geht nur mit Nachweis (Ausfuhr oder Lieferung in die EU); dann änderst du den Beleg.';
+// Phase 2 W9 (Schalter ausland_ware an): der Handweg „dann änderst du den Beleg“ wird zum Weg in Kontolux (beleg_klaeren mit ausland_ware an einem Beleg mit Marke verdacht)
+export const GLOBAL_E_JA_TEXT_W9 = 'Von dir bestätigt: Verkauf an Global-e, in Deutschland versteuert. Steuerfrei geht nur mit Nachweis (Ausfuhr oder Lieferung in die EU); dann die Entscheidung zurücknehmen und den Beleg als „Ware ins Ausland“ klären.';
 
 const cent = (x) => { const n = Math.round(Number(x) * 100); return Number.isSafeInteger(n) ? n : null; };
 export function globalEAnwenden(belegData) {

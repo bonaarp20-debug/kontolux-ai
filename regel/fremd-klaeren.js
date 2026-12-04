@@ -42,6 +42,12 @@ const SCHLUESSEL = ['userId', 'aktion', 'anfrage_id', 'beleg_id', 'update_time',
   'abweichung_bestaetigt', 'datum_abweichung_bestaetigt', 'ku_warnung_bestaetigt', 'token'];
 const BESTAETIGUNGEN = ['nur_nutzerwerte', 'kurs_bestaetigt', 'kurs_eigener_bestaetigt', 'kurs_abweichung_bestaetigt', 'abweichung_bestaetigt', 'datum_abweichung_bestaetigt', 'ku_warnung_bestaetigt'];
 const ANGABEN_SCHLUESSEL = ['rechnungsdatum', 'leistungsdatum', 'positionen', 'kurs'];
+// Phase 2 W10 (CK L1 3.1–3.4, Kern -30 K1.5, Schalter tageskurs_antrag, fehlt = aus): Umrechnung nach dem Tageskurs, den das Finanzamt gestatten kann (§ 16 Abs. 6 S. 3 UStG).
+// angaben.tageskurs { nachweis_beleg_id } (Beleg mit Bankmitteilung oder Kurszettel, UStAE 16.4 Abs. 2 S. 1) mit angaben.kurs; Pflichtbestätigung tageskurs_nachweis_bestaetigt.
+// Antrag je Währung in users/{uid}/tageskurs_gestattung/{WÄHRUNG} (regel/tageskurs.js). Wartet er, wird gebucht, aber der Kern rechnet nicht (fremd ohne gestattung: tageskurs_ohne_gestattung).
+export const FEATURE_TAGESKURS = 'tageskurs_antrag';
+export const TAGESKURS_GESTATTUNG_PFAD = (uid, w) => `users/${uid}/tageskurs_gestattung/${w}`;
+const TK_SCHLUESSEL = ['tageskurs_nachweis_bestaetigt'];
 const POSITION_SCHLUESSEL = ['satz_bp', 'betrag_cent'];
 const NIE_DETAILS = Object.freeze(['mahnung', 'fa_kategorie_mit_satz']);
 // Hinweise anderer Klärungswege, die nach der Umrechnung nicht mehr stimmen (wie regel/beleg-klaeren.js HINWEIS_PRAEFIXE)
@@ -194,18 +200,26 @@ export function nachtragWuerdeSchreiben(dok, id, profil, optionen, eintrag) {
 // ---------------------------------------------------------------------------------------------
 // Eingabe (rein): Form der Anfrage. Ergebnis null oder Fehlercode (400).
 // ---------------------------------------------------------------------------------------------
-export function eingabeFehler(body) {
+// W10: Teil des Buchungstexts nach der Umrechnung mit Tageskurs (wartet oder gestattet); regel/tageskurs.js ersetzt ihn beim Nachtrag der Gestattung
+const tagText = (t) => `${t.slice(8, 10)}.${t.slice(5, 7)}.${t.slice(0, 4)}`;
+export const TAGESKURS_TEXT_ANFANG = 'Umgerechnet aus ';
+export function tageskursText(waehrung, betragCent, kurs, gst) {
+  const basis = `${TAGESKURS_TEXT_ANFANG}${(betragCent / 100).toFixed(2).replace('.', ',')} ${waehrung} zum Tageskurs laut Bankmitteilung oder Kurszettel (1 EUR = ${String(kurs).replace('.', ',')} ${waehrung})`;
+  return gst.status === 'gestattet' ? `${basis}, Gestattung des Finanzamts vom ${tagText(gst.gestattet_am)}` : `${basis}, wartet auf Zustimmung des Finanzamts (beantragt am ${tagText(gst.beantragt_am)}); bis dahin nicht in der Voranmeldung`;
+}
+export function eingabeFehler(body, { tk = false } = {}) {
   if (body.aktion !== FREMD_KLAEREN_AKTION) return 'AKTION_UNBEKANNT';
-  if (!nurSchluessel(body, SCHLUESSEL)) return 'SCHLUESSEL_UNBEKANNT';
+  if (!nurSchluessel(body, tk ? [...SCHLUESSEL, ...TK_SCHLUESSEL] : SCHLUESSEL)) return 'SCHLUESSEL_UNBEKANNT';
   if (!ANFRAGE_ID_MUSTER.test(String(body.anfrage_id || ''))) return 'ANFRAGE_ID_UNGUELTIG';
   if (typeof body.beleg_id !== 'string' || !DOK_ID_MUSTER.test(body.beleg_id)) return 'BELEG_ID_UNGUELTIG';
   if (body.update_time !== undefined && (typeof body.update_time !== 'string' || body.update_time.length > 40)) return 'UPDATE_TIME_UNGUELTIG';
   const vorschau = body.modus === 'vorschau';
   if (body.modus !== undefined && !vorschau) return 'MODUS_UNGUELTIG';
   if (!vorschau && body.bestaetigt !== true) return 'BESTAETIGUNG_FEHLT';
-  for (const k of BESTAETIGUNGEN) if (body[k] !== undefined && typeof body[k] !== 'boolean') return 'ANGABEN_UNGUELTIG';
+  for (const k of tk ? [...BESTAETIGUNGEN, ...TK_SCHLUESSEL] : BESTAETIGUNGEN) if (body[k] !== undefined && typeof body[k] !== 'boolean') return 'ANGABEN_UNGUELTIG';
   const a = body.angaben;
-  if (!istObjekt(a) || !nurSchluessel(a, ANGABEN_SCHLUESSEL)) return 'ANGABEN_UNGUELTIG';
+  if (!istObjekt(a) || !nurSchluessel(a, tk ? [...ANGABEN_SCHLUESSEL, 'tageskurs'] : ANGABEN_SCHLUESSEL)) return 'ANGABEN_UNGUELTIG';
+  if (a.tageskurs !== undefined && (!istObjekt(a.tageskurs) || !nurSchluessel(a.tageskurs, ['nachweis_beleg_id']) || typeof a.tageskurs.nachweis_beleg_id !== 'string' || !DOK_ID_MUSTER.test(a.tageskurs.nachweis_beleg_id))) return 'ANGABEN_UNGUELTIG';
   if (typeof a.rechnungsdatum !== 'string' || !TAG.test(a.rechnungsdatum)) return 'ANGABEN_UNGUELTIG';
   if (a.leistungsdatum !== undefined && (typeof a.leistungsdatum !== 'string' || !TAG.test(a.leistungsdatum))) return 'ANGABEN_UNGUELTIG';
   if (a.kurs !== undefined && (typeof a.kurs !== 'string' || a.kurs.length > 20)) return 'ANGABEN_UNGUELTIG';
@@ -224,6 +238,9 @@ export function eingabeFehler(body) {
 // ---------------------------------------------------------------------------------------------
 export function fremdKlaerungBauen(uid, id, dok, angaben, kontext) {
   const { profil, zeit, anfrage_id: anfrageId, optionen, festPerioden = [], pd = null, pdGrund = null, updateTimeErwartet = null, vorschau = false, kurse = null, best = {} } = kontext;
+  const { tkAn = false, gestattung = null, nachweisDa = false } = kontext; // W10
+  const tk = angaben.tageskurs !== undefined ? angaben.tageskurs : null;
+  if (tk && !tkAn) return nein('tageskurs_nicht_unterstuetzt');
   if (!dok || !istObjekt(dok.daten)) return { code: 'fehlt' };
   const d = dok.daten;
   const gespeichert = istObjekt(d.steuer) ? d.steuer : null;
@@ -248,9 +265,9 @@ export function fremdKlaerungBauen(uid, id, dok, angaben, kontext) {
     if (f.status === 'klaerung_managed_markets') return nein('managed_markets');
     if (f.status === 'oss_ezb' || f.kurs_quelle !== 'bmf_monat') return nein('oss_weg');
     if (f.status === 'endgueltig') return nein('nicht_offen');
-    if (typeof f.waehrung === 'string' && AUSGESETZT.includes(f.waehrung)) return nein('waehrung_ausgesetzt');
-    if (f.status === 'nicht_unterstuetzt' || typeof f.waehrung !== 'string' || !BMF_WAEHRUNGEN.includes(f.waehrung)) return nein('waehrung_nicht_unterstuetzt');
-    if (!['mischsatz', 'vorlaeufig_kurs_fehlt'].includes(f.status) || !Steuerkern.fremdGueltig(f) || !ganz(f.betrag_cent, 1, CENT_MAX)) return nein('fremd_ungueltig');
+    if (typeof f.waehrung === 'string' && AUSGESETZT.includes(f.waehrung)) return nein('waehrung_ausgesetzt'); // auch mit Tageskurs (W10): vorsichtig, ausgesetzt bleibt ausgesetzt
+    if (!tk && (f.status === 'nicht_unterstuetzt' || typeof f.waehrung !== 'string' || !BMF_WAEHRUNGEN.includes(f.waehrung))) return nein('waehrung_nicht_unterstuetzt');
+    if (!['mischsatz', 'vorlaeufig_kurs_fehlt', ...(tk ? ['nicht_unterstuetzt'] : [])].includes(f.status) || !Steuerkern.fremdGueltig(f) || !ganz(f.betrag_cent, 1, CENT_MAX)) return nein('fremd_ungueltig');
   }
   if (pd) {
     const gp = istObjekt(pd.gegenpartei) ? pd.gegenpartei : {};
@@ -290,7 +307,7 @@ export function fremdKlaerungBauen(uid, id, dok, angaben, kontext) {
     if (pos.some((p) => p.satz_bp !== 1900 && p.satz_bp !== 700)) return nein('satz_unzulaessig');
     if (pos.reduce((a, p) => a + p.betrag_cent, 0) !== f.betrag_cent) return nein('summe_passt_nicht');
     fremdPos = [...pos].sort((a, b) => b.satz_bp - a.satz_bp).map((p) => ({ satz_bp: p.satz_bp, betrag_cent: p.betrag_cent }));
-  } else if (!nachgebildet && f.status === 'vorlaeufig_kurs_fehlt' && (f.satz_bp === 1900 || f.satz_bp === 700)) {
+  } else if (!nachgebildet && (f.status === 'vorlaeufig_kurs_fehlt' || (tk && f.status === 'nicht_unterstuetzt')) && (f.satz_bp === 1900 || f.satz_bp === 700)) {
     const liste = saetzeAm(le);
     if (!liste || liste[0] !== 1900 || liste[1] !== 700) return nein('satzliste_datum');
     fremdPos = [{ satz_bp: f.satz_bp, betrag_cent: f.betrag_cent }];
@@ -300,13 +317,22 @@ export function fremdKlaerungBauen(uid, id, dok, angaben, kontext) {
   let km = null;
   try { km = Steuerkern.fremdKursMonat({ leistung: { von: le, bis: le }, zahlungen: [{ datum: zs[0].datum, betrag_cent: 1, status: 'aktiv' }] }, profil); } catch { km = null; }
   if (!km) return nein('kern_fehler');
-  if (!istObjekt(kurse) || kurse.monat !== km.monat) return { code: 'kurs_lesen', monat: km.monat, waehrung: f.waehrung };
-  const eintrag = istObjekt(kurse.eintrag) ? kurse.eintrag : null;
+  // W10: Tageskurs nur mit Antrag (wartet oder gestattet) für diese Währung ab dem Kursmonat; keine Tabelle, kein Vergleich (der Kurs steht im Nachweis)
+  const gst = tk && istObjekt(gestattung) && ['wartet_auf_zustimmung', 'gestattet'].includes(gestattung.status) ? gestattung : null;
+  if (tk && !gst) return nein('tageskurs_nicht_beantragt');
+  if (tk && !(typeof gst.ab_monat === 'string' && gst.ab_monat <= km.monat)) return nein('tageskurs_monat_vor_beginn', { kurs_monat: km.monat });
+  if (tk && nachweisDa !== true) return nein('nachweis_beleg_fehlt');
+  if (!tk && (!istObjekt(kurse) || kurse.monat !== km.monat)) return { code: 'kurs_lesen', monat: km.monat, waehrung: f.waehrung };
+  const eintrag = !tk && istObjekt(kurse.eintrag) ? kurse.eintrag : null;
   if (eintrag && eintrag.ausgesetzt === true) return nein('waehrung_ausgesetzt');
   const nutzerKurs = angaben.kurs !== undefined ? kursTextLesen(angaben.kurs) : null;
   if (angaben.kurs !== undefined && nutzerKurs === null) return nein('kurs_ungueltig');
   let kurs; let kursQuelle; let kursBeleg; let vergleich = null;
-  if (eintrag && typeof eintrag.kurs === 'string') {
+  if (tk) {
+    if (nutzerKurs === null) return nein('kurs_eingabe_noetig', { kurs_monat: km.monat });
+    kurs = nutzerKurs; kursQuelle = 'tageskurs';
+    kursBeleg = { quelle: 'tageskurs', nachweis_beleg_id: tk.nachweis_beleg_id, eingegeben_am: zeit };
+  } else if (eintrag && typeof eintrag.kurs === 'string') {
     // Gegenlesung BT (M3): „Kurs kommt automatisch“ nur, wenn der Nutzer keine eigenen Beträge je Satz angibt UND der Tageslauf diesen Beleg wirklich umrechnen würde; sonst klärt dieser Weg mit dem Tabellenkurs
     if (!nachgebildet && f.status === 'vorlaeufig_kurs_fehlt' && !Array.isArray(angaben.positionen) && nachtragWuerdeSchreiben(d, id, profil, optionen, eintrag)) return nein('kurs_automatisch', { kurs_monat: km.monat });
     if (nutzerKurs !== null && millionstel(nutzerKurs) !== millionstel(eintrag.kurs)) return nein('kurs_tabelle_abweichend', { kurs_monat: km.monat });
@@ -324,7 +350,9 @@ export function fremdKlaerungBauen(uid, id, dok, angaben, kontext) {
   // Umrechnung (Kern) und neues Feld fremd
   const mehrere = fremdPos.length > 1;
   const { status: _st, satz_bp: _sb, positionen: _po, ...fRest } = f; // eslint-disable-line no-unused-vars
-  const fNeu = { ...fRest, kurs, kurs_monat: km.monat, kurs_bezug: km.bezug, kurs_beleg: kursBeleg, status: 'endgueltig', ...(mehrere ? { positionen: fremdPos } : { satz_bp: fremdPos[0].satz_bp }), ...(nachgebildet ? { nachgebildet: true } : {}) };
+  const tkGestattet = !!tk && gst.status === 'gestattet';
+  if (tk) { fRest.kurs_quelle = 'tageskurs_gestattet'; delete fRest.gestattung; }
+  const fNeu = { ...fRest, ...(tkGestattet ? { gestattung: { datum: gst.gestattet_am, nachweis_beleg_id: tk.nachweis_beleg_id } } : {}), kurs, kurs_monat: km.monat, kurs_bezug: km.bezug, kurs_beleg: kursBeleg, status: 'endgueltig', ...(mehrere ? { positionen: fremdPos } : { satz_bp: fremdPos[0].satz_bp }), ...(nachgebildet ? { nachgebildet: true } : {}) };
   const u = Steuerkern.fremdUmrechnen(fNeu, ku ? 0 : fremdPos[0].satz_bp);
   if (!u) return nein('kern_fehler');
   fNeu.euro_cent = u.euro_cent;
@@ -380,10 +408,11 @@ export function fremdKlaerungBauen(uid, id, dok, angaben, kontext) {
       steuerfall: neu.steuer.steuerfall, waehrung: f.waehrung, fremd_betrag_cent: f.betrag_cent, kurs, kurs_monat: km.monat, kurs_bezug: km.bezug, kurs_quelle: kursQuelle,
       positionen: ergebnisPos, summe: neu.steuer.summe, rechnungsdatum: re, leistungsdatum: le, plattform_euro_cent: pb, kursdifferenz_cent: pb === null ? null : pb - u.euro_cent,
       vorbelegung: vb, nur_nutzerwerte: !!pdGrund, ...(vergleich ? { kurs_vergleich: vergleich.werte } : {}), ...(nachgebildet ? { nachgebildet: true } : {}),
-      kurs_eigener_bestaetigung_noetig: kursQuelle === 'nutzer', kurs_abweichung_bestaetigung_noetig: !!vergleich && vergleich.noetig, abweichung_bestaetigung_noetig: abweichung,
+      kurs_eigener_bestaetigung_noetig: kursQuelle === 'nutzer', ...(tk ? { tageskurs: { nachweis_bestaetigung_noetig: true, wartet_auf_zustimmung: !tkGestattet, ...(tkGestattet ? { gestattet_am: gst.gestattet_am } : { beantragt_am: gst.beantragt_am }) } } : {}), kurs_abweichung_bestaetigung_noetig: !!vergleich && vergleich.noetig, abweichung_bestaetigung_noetig: abweichung,
       datum_abweichung_bestaetigung_noetig: datumAbweichung, ...(datumAbweichung ? { referenz_datum: referenz } : {}), ...(ku ? { ku_einnahme: true } : {}), ...(kuWarnung ? { ku_warnung_noetig: true, warnung_14c: kuWarnText } : {}),
     } };
   }
+  if (tk && best.tageskursNachweis !== true) return nein('tageskurs_nachweis_bestaetigung_fehlt', { kurs_monat: km.monat }); // W10: Bankmitteilung oder Kurszettel liegt vor
   if (best.kurs !== true) return nein('kurs_bestaetigung_fehlt', { kurs_monat: km.monat });
   if (kursQuelle === 'nutzer' && best.eigener !== true) return nein('kurs_eigener_bestaetigung_fehlt', { kurs_monat: km.monat });
   if (vergleich && vergleich.noetig && best.kursAbweichung !== true) return nein('kurs_abweichung_bestaetigung_fehlt', { kurs_monat: km.monat, kurs_vergleich: vergleich.werte });
@@ -404,13 +433,14 @@ export function fremdKlaerungBauen(uid, id, dok, angaben, kontext) {
     : `Von dir bestätigt am ${datumText(heute)}: ${teileText.length > 1 ? `${teileText.slice(0, -1).join(', ')} und ${teileText[teileText.length - 1]}` : teileText[0]}`;
   const umgerechnet = buchungstextNachUmrechnung(d.buchungstext, { waehrung: f.waehrung, betragCent: f.betrag_cent, kurs, monat: km.monat }).split(' · ');
   if (kursQuelle === 'nutzer') umgerechnet[umgerechnet.length - 1] += ', von dir eingetragen';
+  if (tk) umgerechnet[umgerechnet.length - 1] = tageskursText(f.waehrung, f.betrag_cent, kurs, gst);
   const buchungstext = [...umgerechnet.filter((t) => t !== '' && !HINWEIS_PRAEFIXE.some((p) => t.startsWith(p))), vermerk, ...(abweichung ? ['abweichend von den Angaben der Plattform'] : []), ...(pdGrund ? ['Beträge von dir eingegeben'] : [])].join(' · ');
   const neuLegacy = { betrag: u.euro_cent / 100, betrag_netto: alt.betrag_netto, mwst_satz: alt.mwst_satz, datum: re, ...(kat ? { kategorie: kat } : {}) };
   const dNeu = { ...d, ...neuLegacy, fremd: fNeu, buchungstext };
   delete dNeu.ust_unklar;
   const klaerung = {
     art: KLAERUNG_ART_FREMD, steuerwahl: steuerOhne.steuerfall, am: zeit, vorher: s.unbekannt_grund || null, anfrage_id: anfrageId || null, quelle: g.quelle, bestaetigt_von_nutzer: true,
-    kurs, kurs_monat: km.monat, kurs_quelle: kursQuelle, ...(nachgebildet ? { nachgebildet: true } : {}), ...(ku ? { ku_einnahme: true } : {}), ...(pdGrund ? { nur_nutzerwerte: true, pd_grund: pdGrund } : {}),
+    kurs, kurs_monat: km.monat, kurs_quelle: kursQuelle, ...(tk ? { tageskurs_wartet: !tkGestattet } : {}), ...(nachgebildet ? { nachgebildet: true } : {}), ...(ku ? { ku_einnahme: true } : {}), ...(pdGrund ? { nur_nutzerwerte: true, pd_grund: pdGrund } : {}),
     ...(vergleich && vergleich.noetig ? { kurs_abweichung_bestaetigt: true } : {}), ...(abweichung ? { abweichung_bestaetigt: true } : {}), ...(datumAbweichung ? { datum_abweichung_bestaetigt: true, referenz_datum: referenz } : {}),
     legacy_vorher: { betrag: vorherWert('betrag'), betrag_netto: vorherWert('betrag_netto'), mwst_satz: vorherWert('mwst_satz'), datum: vorherWert('datum'), ust_unklar: vorherWert('ust_unklar'), buchungstext: vorherWert('buchungstext'), kategorie: vorherWert('kategorie'), fremd: vorherWert('fremd') },
     vorher_schema_version: d.schema_version === 2 ? 2 : 1,
@@ -424,7 +454,10 @@ export function fremdKlaerungBauen(uid, id, dok, angaben, kontext) {
     const gelesen = Steuerkern.belegFuerKern(probe, profil, optionen);
     if (!gelesen || gelesen.quelle !== 'v2' || !gelesen.beleg || gelesen.beleg.steuer.steuerfall !== steuer.steuerfall || !istObjekt(gelesen.beleg.fremd)) return nein('drift_gegenprobe');
     const ws = Steuerkern.alleWirkungen([gelesen.beleg], profil, optionen);
-    if (!ws.length || ws.some((w) => w.status === 'ausgeschlossen') || !ws.some((w) => w.status === 'berechnet' && (w.welt === 'ust' || w.welt === 'euer'))) return nein('kern_schliesst_aus');
+    if (tk && !tkGestattet) { // W10: wartet der Antrag, schließt der Kern genau aus diesem Grund aus (gerechnet würde sonst ohne Gestattung); mit Gestattung gerechnet wie sonst
+      const ohne = Steuerkern.alleWirkungen([{ ...gelesen.beleg, fremd: { ...gelesen.beleg.fremd, gestattung: { datum: heute, nachweis_beleg_id: tk.nachweis_beleg_id } } }], profil, optionen);
+      if (!ws.some((w) => w.status === 'ausgeschlossen') || ohne.some((w) => w.status === 'ausgeschlossen') || !ohne.some((w) => w.status === 'berechnet' && (w.welt === 'ust' || w.welt === 'euer'))) return nein('kern_schliesst_aus');
+    } else if (!ws.length || ws.some((w) => w.status === 'ausgeschlossen') || !ws.some((w) => w.status === 'berechnet' && (w.welt === 'ust' || w.welt === 'euer'))) return nein('kern_schliesst_aus');
   } catch { return nein('drift_gegenprobe'); }
   const felder = { steuer, schema_version: 2, ...neuLegacy, buchungstext, fremd: fNeu };
   const maske = ['steuer', 'schema_version', 'betrag', 'betrag_netto', 'mwst_satz', 'datum', 'buchungstext', 'fremd', ...(kat ? ['kategorie'] : []), ...('ust_unklar' in d ? ['ust_unklar'] : [])];
@@ -434,7 +467,7 @@ export function fremdKlaerungBauen(uid, id, dok, angaben, kontext) {
     write.update.fields.betrag = { doubleValue: neuLegacy.betrag }; // Beträge wie Webhooks und Kursnachtrag als doubleValue
     write.update.fields.betrag_netto = { doubleValue: neuLegacy.betrag_netto };
   } catch { return nein('kern_fehler'); }
-  return { code: 'geklaert', write, steuerfall: steuer.steuerfall, saetze: fremdPos.length, kursQuelle, nachgebildet };
+  return { code: 'geklaert', write, steuerfall: steuer.steuerfall, saetze: fremdPos.length, kursQuelle, nachgebildet, ...(tk ? { wartet: !tkGestattet } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -571,21 +604,33 @@ export async function regelBelegFremdKlaeren(body, env, cors = {}, deps = {}) {
   const gp = grundpruefung(body, { anfrageIdPflicht: true });
   if (gp) return fehlerAntwort(gp === 'NICHT_ANGEMELDET' ? 401 : 400, gp, cors);
   const fehler = eingabeFehler(body);
-  if (fehler) return fehlerAntwort(400, fehler, cors);
+  if (fehler && eingabeFehler(body, { tk: true }) !== null) return fehlerAntwort(400, fehler, cors); // W10: ohne Schalter dieselbe 400-Antwort wie bisher
   const uid = body.userId;
   const id = body.beleg_id;
   const zeit = jetztIso(deps);
   const vorschau = body.modus === 'vorschau';
   try {
+    if (fehler) {
+      const f0 = await schichtFuer(deps);
+      const c0 = (await f0.batchGet([CONFIG_PFAD])).get(CONFIG_PFAD);
+      if (featureAktiv(configFuerKonto(configBereinigen(c0?.daten), uid), FEATURE_TAGESKURS) !== true) return fehlerAntwort(400, fehler, cors);
+    }
     const l = await lesen(body, deps, cors, true);
     if (l.antwort) return l.antwort;
     const { fs, docs, profil, dok, optionen } = l;
+    // W10: Schalter, Antrag der Währung und Nachweis-Beleg (nur mit angaben.tageskurs)
+    const tkAn = featureAktiv(configFuerKonto(configBereinigen(docs.get(CONFIG_PFAD)?.daten), uid), FEATURE_TAGESKURS) === true;
+    const tkAng = tkAn && istObjekt(body.angaben.tageskurs) ? body.angaben.tageskurs : null;
+    const tkW = tkAng && istObjekt(dok.daten.fremd) && typeof dok.daten.fremd.waehrung === 'string' && WAEHRUNG.test(dok.daten.fremd.waehrung) ? dok.daten.fremd.waehrung : null;
+    const tkDocs = tkAng ? await fs.batchGet([...(tkW ? [TAGESKURS_GESTATTUNG_PFAD(uid, tkW)] : []), dokPfad(uid, tkAng.nachweis_beleg_id)]) : null;
+    const nb = tkDocs ? tkDocs.get(dokPfad(uid, tkAng.nachweis_beleg_id)) : null;
     const pdErg = await plattformDatenDesBelegs(env, uid, id, dok.daten);
     if (pdErg && !pdErg.ok && pdErg.grund === 'schluessel_fehlt') return fehlerAntwort(503, 'PLATTFORM_SCHLUESSEL_FEHLT', cors);
     const pdGrund = pdErg && !pdErg.ok ? pdErg.grund : null;
     const pd = pdErg && pdErg.ok && istObjekt(dok.daten.plattform_daten) ? dok.daten.plattform_daten : null;
     const kontext = { profil, zeit, anfrage_id: body.anfrage_id, optionen, festPerioden: [], pd, pdGrund, updateTimeErwartet: typeof body.update_time === 'string' ? body.update_time : null, vorschau, kurse: null,
-      best: { kurs: body.kurs_bestaetigt === true, eigener: body.kurs_eigener_bestaetigt === true, kursAbweichung: body.kurs_abweichung_bestaetigt === true, abweichung: body.abweichung_bestaetigt === true, datum: body.datum_abweichung_bestaetigt === true, nurNutzerwerte: body.nur_nutzerwerte === true, ku: body.ku_warnung_bestaetigt === true } };
+      tkAn, gestattung: tkDocs && tkW ? (tkDocs.get(TAGESKURS_GESTATTUNG_PFAD(uid, tkW))?.daten || null) : null, nachweisDa: !!nb && istObjekt(nb.daten) && nb.daten.deleted !== true && tkAng.nachweis_beleg_id !== id,
+      best: { tageskursNachweis: tkAn && body.tageskurs_nachweis_bestaetigt === true, kurs: body.kurs_bestaetigt === true, eigener: body.kurs_eigener_bestaetigt === true, kursAbweichung: body.kurs_abweichung_bestaetigt === true, abweichung: body.abweichung_bestaetigt === true, datum: body.datum_abweichung_bestaetigt === true, nurNutzerwerte: body.nur_nutzerwerte === true, ku: body.ku_warnung_bestaetigt === true } };
     let e = fremdKlaerungBauen(uid, id, dok, body.angaben, kontext);
     if (e.code === 'kurs_lesen') {
       kontext.kurse = await kurseLaden(fs, e.monat, e.waehrung);
@@ -609,6 +654,6 @@ export async function regelBelegFremdKlaeren(body, env, cors = {}, deps = {}) {
     // Nachlesung BW, N2 (b): ein selbst eingetragener Kurs wird im Tageslauf gegen den später veröffentlichten Monatskurs verglichen (S2). Dafür braucht das Konto den Merker, und die endgültigen Belege
     // müssen in diesem Monat (wieder) geprüft werden. Wirft nie (ein KV-Fehler steht nur im Protokoll).
     if (e.kursQuelle === 'nutzer') await kursOffenMerken(deps.kv || env.PROFIL_KV, uid, zeit, { neuPruefen: true });
-    return antwort({ ok: true, code: 'geklaert', beleg_id: id, steuerfall: e.steuerfall }, 200, cors);
+    return antwort({ ok: true, code: 'geklaert', beleg_id: id, steuerfall: e.steuerfall, ...(e.wartet === true ? { wartet_auf_zustimmung: true } : {}) }, 200, cors);
   } catch (err) { return fehlerBehandlung(err, FREMD_KLAEREN_AKTION, cors); }
 }

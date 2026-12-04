@@ -22,6 +22,8 @@ export const AUDIT_AKTIONEN = ['steuerprofil_anlegen', 'steuerprofil_eintrag', '
   'beleg_fremd_klaeren', 'beleg_fremd_klaerung_zuruecknehmen',
   // Phase 2 Global-e (Variante K): Nutzer entscheidet „Kein Global-e“ / „Ja, Global-e“ (details nur ID, Entscheidung, Steuerfall)
   'global_e_entscheiden',
+  // Phase 2 W10: Stand des Tageskurs-Antrags je Währung und Nachtrag der Gestattung (details nur Währung, Status, Zähler)
+  'tageskurs_gestattung',
   // WORKER-C (Release C, BP-29): Abgabe-Schnappschuss eines OSS-Quartals (regel/oss-meldung.js), details ohne Beträge
   'oss_abgabe',
   // KASSE-P1b (Baukonzept 2.12 M13): Kassenbuch, details nur mit Zählern und IDs, keine Beträge
