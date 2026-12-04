@@ -6,6 +6,10 @@
 export const FEATURE_ZEILEN = 'bericht_zeilen_entscheiden';
 export const AKTIONEN_ZEILEN = Object.freeze(['zeile_vorschau', 'zeile_entscheiden', 'zeilen_ausnehmen', 'zeile_zuruecknehmen']); // zeile_zuruecknehmen: PHASE2-L2 Punkt 3, nur mit Schalter p5b_einzelruecknahme (plattformbericht-form.js)
 export const FEATURE_EINZELRUECKNAHME = 'p5b_einzelruecknahme';
+// PHASE2-L2 Punkt 4 (CK L8, Schalter p5b_tip, fehlt = aus): Trinkgeld (PayPal-Spalte tip) gehört zum Entgelt (UStAE 10.1 Abs. 5 S. 1); Vorschlag „als Umsatz“ mit Bestätigung.
+// 'enthalten': der Betrag steht schon in der Spalte Brutto; 'zusaetzlich': Kontolux zählt ihn zur Einnahme der Zeile dazu. Andere Zusatzspalten: Weg von Hand (zusatz_geklaert).
+export const FEATURE_TIP = 'p5b_tip';
+export const TIP_ARTEN = Object.freeze(['enthalten', 'zusaetzlich']);
 // Einzeln rücknehmbar sind nur Entscheidungen, die selbst keinen Beleg angelegt haben (die Zeile wird wieder „Prüfen“); alle anderen: Tag zurückziehen und neu importieren
 export const EINZELN_RUECKNEHMBAR = Object.freeze(['nicht_buchen', 'schon_erfasst']);
 export const ENTSCHEIDUNGS_ARTEN = Object.freeze(['schon_erfasst', 'nicht_buchen', 'buchen_als', 'fehlt_buchen', 'objekt_ref_angeben', 'variante_waehlen', 'zusatz_geklaert']);
@@ -42,7 +46,7 @@ const ENTSCHEIDUNG_FELDER = Object.freeze({
   fehlt_buchen: ['art', 'bestaetigt'],
   objekt_ref_angeben: ['art', 'objekt_ref', 'deckung_bestaetigt', 'bestaetigt'], // deckung_bestaetigt: Nachlesung BS Soll E
   variante_waehlen: ['art', 'variante_sha', 'bestaetigt'],
-  zusatz_geklaert: ['art', 'spalten', 'bestaetigt'],
+  zusatz_geklaert: ['art', 'spalten', 'tip_als_umsatz', 'bestaetigt'], // tip_als_umsatz: PHASE2-L2 Punkt 4 (nur Schalter p5b_tip, nur Spalte tip)
 });
 export const ENTSCHEIDUNG_SCHLUESSEL = Object.freeze([...new Set(Object.values(ENTSCHEIDUNG_FELDER).flat())]);
 
@@ -91,6 +95,7 @@ export function entscheidungPruefen(e, { streng }) {
     case 'objekt_ref_angeben': if (typeof e.objekt_ref !== 'string' || !REF.test(e.objekt_ref)) return fe('FORM', 'objekt_ref'); if (e.deckung_bestaetigt !== undefined && typeof e.deckung_bestaetigt !== 'boolean') return fe('FORM', 'deckung_bestaetigt'); break;
     case 'variante_waehlen': if (typeof e.variante_sha !== 'string' || !HEX32.test(e.variante_sha)) return fe('FORM', 'variante_sha'); break;
     case 'zusatz_geklaert': {
+      if (e.tip_als_umsatz !== undefined && !TIP_ARTEN.includes(e.tip_als_umsatz)) return fe('FORM', 'tip_als_umsatz'); // PHASE2-L2 Punkt 4
       if (!Array.isArray(e.spalten) || e.spalten.length < 1 || e.spalten.length > 5 || e.spalten.some((x) => typeof x !== 'string' || x.length < 1 || x.length > 60) || new Set(e.spalten).size !== e.spalten.length) return fe('FORM', 'spalten');
       break;
     }
@@ -107,7 +112,7 @@ export function entscheidungNormal(e) {
   if (e.art === 'buchen_als') { o.ziel = e.ziel; if (e.deckung_bestaetigt === true) o.deckung_bestaetigt = true; }
   if (e.art === 'objekt_ref_angeben') { o.objekt_ref = e.objekt_ref; if (e.deckung_bestaetigt === true) o.deckung_bestaetigt = true; }
   if (e.art === 'variante_waehlen') o.variante_sha = e.variante_sha;
-  if (e.art === 'zusatz_geklaert') o.spalten = [...e.spalten].sort();
+  if (e.art === 'zusatz_geklaert') { o.spalten = [...e.spalten].sort(); if (typeof e.tip_als_umsatz === 'string') o.tip_als_umsatz = e.tip_als_umsatz; }
   return o;
 }
 

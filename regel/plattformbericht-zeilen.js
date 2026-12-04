@@ -11,7 +11,8 @@ import { auditKette } from './audit.js';
 import { PF } from './plattformbericht-daten.js';
 import { importId as importIdBilden, regelId, ZUSATZ_PRUEFEN_WENN_UNGLEICH_NULL, PARSER_CODES } from './plattformbericht-plan.js';
 import { paketPruefen, GRUENDE } from './plattformbericht-signatur.js';
-import { entscheidungNormal, EINZELN_RUECKNEHMBAR } from './plattformbericht-zeilen-form.js';
+import { entscheidungNormal, EINZELN_RUECKNEHMBAR, FEATURE_TIP } from './plattformbericht-zeilen-form.js';
+import { featureAktiv } from './gemeinsam.js';
 
 export const ENTSCHEIDUNGEN_MAX = 1000; // je Protokoll (Dokumentgröße); darüber ENTSCHEIDUNGEN_GRENZE
 export const AUSNAHMEN_MAX = 400;
@@ -31,6 +32,16 @@ const fehl = (c, status, code, extra = {}) => ({ antwort: fehlerAntwort(status, 
 const protokollRoh = (k) => (k.protokollDok && istObjekt(k.protokollDok.daten) ? k.protokollDok.daten : null);
 const vorzeichenRegel = (netto) => (netto > 0 ? '+' : netto < 0 ? '-' : '0');
 const sha32 = async (t) => (await sha256Hex(t)).slice(0, 32);
+
+// PHASE2-L2 Punkt 4: Trinkgeld der Zeile in Cent (Spalte tip als Dezimaltext mit Punkt) oder null
+export function tipCent(z) {
+  const t = istObjekt(z.zusatz) ? z.zusatz.tip : undefined;
+  if (typeof t !== 'string' || !BETRAG_TEXT.test(t)) return null;
+  const [g, n = ''] = t.replace('-', '').split('.');
+  if (n.length > 2 && /[1-9]/.test(n.slice(2))) return null;
+  const c = Number(g) * 100 + Number((n + '00').slice(0, 2));
+  return Number.isSafeInteger(c) ? (t.startsWith('-') ? -c : c) : null;
+}
 
 /** Zusatzspalten der Zeile mit Wert ungleich 0 oder unlesbar (wie der Plan: vorsichtig), sortiert. */
 export function zusatzSpaltenNichtNull(z, profilId) {
@@ -214,6 +225,12 @@ async function entscheidungAufbauen(c, p) {
       const erwartet = zusatzSpaltenNichtNull(alle[0], profilId);
       if (!gleich(erwartet, [...e.spalten].sort())) return fehl(c, 409, 'ENTSCHEIDUNG_NICHT_ERLAUBT', { erlaubt: p.erlaubt, pruefen_code: p.code, grund: 'spalten_weichen_ab', zusatz_spalten: erwartet });
       replay = [alle[0]];
+      if (e.tip_als_umsatz !== undefined) { // PHASE2-L2 Punkt 4: nur Schalter p5b_tip, nur die Spalte tip, nur ein Verkauf mit positivem Trinkgeld
+        const tip = tipCent(alle[0]);
+        if (featureAktiv(c.config, FEATURE_TIP) !== true || !gleich(erwartet, ['tip']) || tip === null || tip <= 0 || !(alle[0].brutto_cent > 0)) return fehl(c, 409, 'ENTSCHEIDUNG_NICHT_ERLAUBT', { erlaubt: p.erlaubt, pruefen_code: p.code, grund: 'tip_nicht_moeglich' });
+        if (e.tip_als_umsatz === 'zusaetzlich') replay = [{ ...alle[0], brutto_cent: alle[0].brutto_cent + tip, netto_cent: alle[0].netto_cent + tip }];
+        wert.tip_cent = tip;
+      }
       break;
     }
     default: return fehl(c, 400, 'FORM', { feld: 'art' });

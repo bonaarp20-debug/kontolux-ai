@@ -1,6 +1,6 @@
 vertrag_version: 7
 basis_version: 6
-sha256_inhalt: 7c09acb693d57b04232684dc3c026370cb77cb34bb1eba26d73d1df2f7ef2f0a
+sha256_inhalt: 4d3243fd8b26dd7f80d271ad1b6f5b47f5b6ce222c5f266bc5f2fa71fc85f661
 stand: 2026-12-02
 
 # Datenvertrag Bericht-Import, Ergänzung Version 7 (Entscheidung je Zeile)
@@ -169,3 +169,9 @@ Einzelrücknahme einer einzelnen Entscheidung (Ausweg: Tag zurückziehen und neu
 - Nimmt **eine** Entscheidung zurück, die selbst keinen Beleg angelegt hat: `nicht_buchen` und `schon_erfasst`. Die Zeile wird mit derselben Plan- und Buchungslogik ohne die Entscheidung neu geplant (Index wieder `p`), der Eintrag in `entscheidungen` des Protokolls entfällt, Zuordnungs-Merker von `schon_erfasst` werden im selben Commit gelöscht. Der Beleg des Nutzers bleibt unverändert.
 - Antwort 200 `{ ok, ergebnis: 'zurueckgenommen', import_id, tag, z, entscheidung, pruefen_code }`.
 - Fehler: 409 `KEINE_ENTSCHEIDUNG` (Zeile nicht entschieden), 409 `RUECKNAHME_NUR_TAG` (andere Art oder die Zeile hat einen Bericht-Beleg; Weg: Tag zurückziehen und neu importieren, Zusatzfeld `art`).
+
+## 16. Nachtrag 04.12.2026 (PHASE2-L2 Punkt 4, ohne Versionswechsel): Trinkgeld als Umsatz
+
+- `zusatz_geklaert` kennt das optionale Feld `tip_als_umsatz` (`enthalten` | `zusaetzlich`). Nur mit Schalter `p5b_tip`, nur wenn die einzige Zusatzspalte ungleich 0 `tip` ist und die Zeile ein Verkauf mit positivem Trinkgeld ist; sonst 409 `ENTSCHEIDUNG_NICHT_ERLAUBT` mit `grund: 'tip_nicht_moeglich'`. Ungültiger Wert: 400 `FORM` (`feld: 'tip_als_umsatz'`).
+- `enthalten`: gebucht wie bisher (das Trinkgeld steht schon im Brutto). `zusaetzlich`: Brutto und Netto der Zeile werden um das Trinkgeld erhöht (Einnahme der Zeile). Das Protokoll trägt `tip_als_umsatz` und `tip_cent`.
+- Grundlage: UStAE 10.1 Abs. 5 S. 1 (Stand 13.11.2026). `sales tax` und die Gebührenspalten bleiben beim Weg von Hand.
