@@ -16,8 +16,11 @@ const BELEG = () => ({ typ: 'rechnung_ausgehend', betrag: 73.8, betrag_netto: 73
   rechnungsnr: '#4003', buchungstext: 'Shopify-Bestellung #4003 · Mehrere Steuersätze in dieser Bestellung: Kontolux nimmt keinen Satz an. Der Beleg bleibt offen, bis die Aufteilung nach Sätzen möglich ist; die Beträge je Satz findest du in deiner Plattform.', createdAt: '2026-10-26T09:00:00.000Z' });
 const ANG = (einl) => ({ rechnungsdatum: '2026-10-26', positionen: [{ satz_bp: 1900, brutto_cent: 7380 }], ...(einl === undefined ? {} : { einloesung_cent: einl }) });
 let n = 0;
-function welt(features = { klaerungsdialog: 'an', k3_null_teil: 'an' }) {
+// Integration (Kern-Wunsch CS S-7): ein schon gebuchter Mehrzweck-Gutschein-Verkauf über 100,00 € (Einlösungen höchstens verkaufte Gutscheine)
+const VERKAUF = () => ({ typ: 'rechnung_ausgehend', betrag: 100, betrag_netto: 100, mwst_satz: 'keine', bezahlt: true, bezahlt_am: '2026-09-01', schema_version: 2, steuer: { steuerfall: 'A_GUTSCHEIN_MEHRZWECK' } });
+function welt(features = { klaerungsdialog: 'an', k3_null_teil: 'an' }, verkauf = true) {
   const fs = fakeFirestore();
+  if (verkauf) fs.setze(P('g1'), VERKAUF());
   fs.setze('config/features', { kern_max: 'schatten', features });
   fs.setze(`users/${UID}/steuerprofil/aktuell`, PROFIL);
   fs.setze(P('b1'), BELEG());
@@ -71,4 +74,18 @@ test('W7 drift.js: ein schon umgestellter Beleg (herkunft migration) mit Einlös
   const d = w.fs.lies(P('b1'));
   assert.equal(K.driftStatus({ ...d, id: 'b1' }), 'ok', 'Wächter gültig');
   assert.equal(d.steuer.herkunft.weg, 'klaerungsdialog');
+});
+
+test('Integration CS S-7: Einlösungen höchstens verkaufte Gutscheine: ohne gebuchten Verkauf 409 einloesung_ueber_verkauf (mit Beträgen), mit Bestätigung (außerhalb verkauft) gespeichert; Markierung am Beleg, Rücknahme entfernt sie', async () => {
+  const w = welt(undefined, false);
+  const r = await w.klaeren(ANG(5000));
+  assert.deepEqual([r.status, r.json.grund, r.json.verkauft_cent, r.json.eingeloest_cent], [409, 'einloesung_ueber_verkauf', 0, 0]);
+  assert.equal(w.fs.lies(P('b1')).steuer, undefined);
+  const ok = await w.klaeren(ANG(5000), { einloesung_ueber_verkauf_bestaetigt: true });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal(w.fs.lies(P('b1')).gutschein_einloesung, true);
+  assert.equal((await w.zurueck()).status, 200);
+  assert.equal(w.fs.lies(P('b1')).gutschein_einloesung, undefined);
+  const w2 = welt();
+  assert.equal((await w2.klaeren(ANG(5000))).status, 200, 'Verkauf 100,00 deckt 50,00');
 });

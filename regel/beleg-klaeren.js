@@ -38,7 +38,7 @@ const TAG = /^\d{4}-\d{2}-\d{2}$/;
 const SCHLUESSEL = ['userId', 'aktion', 'anfrage_id', 'beleg_id', 'update_time', 'angaben', 'bestaetigt', 'modus', 'versand', 'nur_nutzerwerte', 'ku_warnung_bestaetigt', 'abweichung_bestaetigt', 'datum_abweichung_bestaetigt', 'land_unbekannt_bestaetigt', 'einzelbelege_ok', 'doppelt_anderer_verkauf_bestaetigt', 'anbieter_ausland_bestaetigt', 'token']; // token setzt der Router bei jedem geschützten Pfad
 const ANGABEN_SCHLUESSEL = ['rechnungsdatum', 'leistungsdatum', 'positionen', 'ku_einnahme', 'kategorie', 'gebuehr_steuerart'];
 // Phase 2 W6 (K3-W, BP-k3 4.1, Schalter k3_null_teil, fehlt = aus): 0-%-Teil einer Bestellung als eigener Beleg <id>_n0 (Mehrzweck-Gutschein § 3 Abs. 15 UStG oder § 12 Abs. 3 UStG)
-const K3_SCHLUESSEL = ['mehrzweck_bestaetigt', 'paragraf_12_3_bestaetigt'];
+const K3_SCHLUESSEL = ['mehrzweck_bestaetigt', 'paragraf_12_3_bestaetigt', 'einloesung_ueber_verkauf_bestaetigt']; // Integration CS S-7: Bestätigung „Gutscheine außerhalb verkauft“
 // Phase 2 W9 (K7, CK L2, Kern -30 K1.4, Schalter ausland_ware, fehlt = aus): „Ware ins Ausland“ (ig. Lieferung Kz 41, Ausfuhr Kz 43), nur Regelbesteuerung, mit Pflichtbestätigungen
 const AW_SCHLUESSEL = ['nachweis_bestaetigt', 'zm_bestaetigt', 'global_e_bestaetigt']; // CU S-1: global_e_bestaetigt nur an Belegen mit Global-e-Marke verdacht
 const AW_ANGABEN = ['art', 'land', 'kunde_ust_id', 'eigene_ust_id', 'betrag_cent'];
@@ -49,6 +49,7 @@ const AW_ARTEN = Object.freeze({
 });
 const USTID_TEXT = /^[A-Za-z0-9 .-]{4,20}$/;
 const ustIdNorm = (x) => String(x).replace(/[\s.\-]/g, '').toUpperCase();
+const UST_ID_EU_FORMAT = /^(AT|BE|BG|CY|CZ|DK|EE|EL|ES|FI|FR|HR|HU|IE|IT|LT|LU|LV|MT|NL|PL|PT|RO|SE|SI|SK|XI)[0-9A-Z+*]{2,12}$/; // gleich Kern wirkung.js UST_ID_EU (Paritätstest p2-w9)
 const KANAL_EINLOESUNG = 'gutschein_einloesung'; // Kern K2.1 (tabellen.js KANAL_GUTSCHEIN_EINLOESUNG)
 const NULL_ARTEN = Object.freeze({ gutschein_mehrzweck: { steuerwahl: 'gutschein_mehrzweck', steuerfall: 'A_GUTSCHEIN_MEHRZWECK', text: 'Gutschein-Verkauf (Mehrzweck)' }, paragraf_12_3: { steuerwahl: 'inland_0_pv', steuerfall: 'A_INLAND_0_PV', text: 'Verkauf mit 0 % nach § 12 Abs. 3 UStG' } });
 export const MEHRZWECK_TEXT_VERSION = 'k3-1'; // Fassung des Bestätigungstextes im Dialog (A5); steht mit dem Datum am Dokument (bestaetigung_mehrzweck, Kern K2.1)
@@ -172,6 +173,22 @@ function vermerk(heute, positionen) {
   return `Von dir bestätigt am ${datumText(heute)}: ${teile.length > 1 ? `${teile.slice(0, -1).join(', ')} und ${teile[teile.length - 1]}` : teile[0]}`;
 }
 const nein = (grund, extra = {}) => ({ code: 'abgelehnt', grund, ...extra });
+// Integration (Kern-Wunsch CS S-7): Saldo der Mehrzweck-Gutscheine des Kontos. verkauft = Belege mit Steuerfall A_GUTSCHEIN_MEHRZWECK (Betrag), eingelöst = Zahlungen mit Kanal
+// gutschein_einloesung an Belegen mit der Markierung gutschein_einloesung (ohne den Beleg selbst, er wird neu geklärt). Gelöschte zählen nicht. Mehr als GUTSCHEIN_ABFRAGE_MAX
+// Treffer oder ein Lesefehler: null (keine Prüfung, nie eine Sperre aus Unwissen).
+const GUTSCHEIN_ABFRAGE_MAX = 2000;
+async function gutscheinSaldo(fs, uid, id) {
+  const q = (feld, wert) => ({ from: [{ collectionId: 'dokumente' }], where: { fieldFilter: { field: { fieldPath: feld }, op: 'EQUAL', value: wert } }, limit: GUTSCHEIN_ABFRAGE_MAX + 1 });
+  try {
+    const [vk, el] = await Promise.all([fs.runQuery(`users/${uid}`, q('steuer.steuerfall', { stringValue: 'A_GUTSCHEIN_MEHRZWECK' })), fs.runQuery(`users/${uid}`, q('gutschein_einloesung', { booleanValue: true }))]);
+    if (vk.length > GUTSCHEIN_ABFRAGE_MAX || el.length > GUTSCHEIN_ABFRAGE_MAX) return null;
+    const lebt = (t) => istObjekt(t.daten) && t.daten.deleted !== true;
+    const verkauft_cent = vk.filter(lebt).reduce((a, t) => a + Math.max(0, Steuerkern.euroZuCent(Number(t.daten.betrag)) || 0), 0);
+    const eingeloest_cent = el.filter((t) => lebt(t) && String(t.pfad) !== dokPfad(uid, id) && istObjekt(t.daten.steuer) && Array.isArray(t.daten.steuer.zahlungen))
+      .reduce((a, t) => a + t.daten.steuer.zahlungen.filter((z) => z && z.kanal === KANAL_EINLOESUNG && z.status !== 'rueckgaengig' && Number.isSafeInteger(z.betrag_cent) && z.betrag_cent > 0).reduce((b, z) => b + z.betrag_cent, 0), 0);
+    return { verkauft_cent, eingeloest_cent };
+  } catch { return null; }
+}
 const nullBestaetigungDok = (b) => (b && b.bestaetigung_mehrzweck ? { bestaetigung_mehrzweck: b.bestaetigung_mehrzweck } : {});
 // W6: Zahlungen des Belegs auf einen Teil umlegen: nur eindeutig (genau eine Zahlung über den ganzen Betrag oder keine), sonst null (nie geraten)
 function zahlungenFuerTeil(zahlungen, brutto, teil) {
@@ -186,7 +203,7 @@ function zahlungenFuerTeil(zahlungen, brutto, teil) {
 // Ergebnis: { code: 'geklaert' | 'bereits_geklaert' | 'vorschau', write?, steuer?, ... } oder { code: 'abgelehnt', grund }.
 // ---------------------------------------------------------------------------------------------
 export function klaerungBauen(uid, id, dok, angaben, kontext) {
-  const { k3 = false, mehrzweckBestaetigt = false, p123Bestaetigt = false, geschwister = null } = kontext; // Phase 2 W6
+  const { k3 = false, mehrzweckBestaetigt = false, p123Bestaetigt = false, geschwister = null, einlSaldo = null, einlUeberBestaetigt = false } = kontext; // Phase 2 W6; Integration CS S-7
   const { awAn = false, awNachweis = false, awZm = false, awGlobalE = false } = kontext; // Phase 2 W9; CU S-1
   const aw = angaben.ausland_ware !== undefined ? angaben.ausland_ware : null;
   const awArt = aw ? AW_ARTEN[aw.art] : null;
@@ -279,6 +296,9 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
       let pfxLage = null;
       try { pfxLage = pfx === 'GR' ? null : Steuerkern.anbieterLage(pfx === 'EL' ? 'GR' : pfx); } catch { pfxLage = null; }
       if (pfxLage !== 'eu') return nein('ausland_ware_ust_id_land');
+      // Integration (Kern-Wunsch CS S-1, H-9): Format wie der Kern (wirkung.js UST_ID_EU, eigene DE + 9 Ziffern), schon in der Vorschau statt erst bei der Gegenprobe
+      if (!UST_ID_EU_FORMAT.test(awUid) || !/\d/.test(awUid)) return nein('ausland_ware_ust_id_ungueltig');
+      if (!/^DE\d{9}$/.test(ustIdNorm(aw.eigene_ust_id))) return nein('ausland_ware_eigene_ust_id_ungueltig');
     }
   }
 
@@ -306,6 +326,10 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   if (einl !== null && !k3) return nein('einloesung_unzulaessig');
   if (einl !== null && nurNull) return nein('einloesung_unzulaessig');
   if (einl !== null && einl > restBrutto) return nein('einloesung_zu_hoch');
+  // Integration (Kern-Wunsch CS S-7): Einlösungen höchstens die gebuchten Mehrzweck-Gutschein-Verkäufe (alle Jahre, nur der Worker sieht sie). Ausweg statt Sackgasse:
+  // Gutscheine, die vor Kontolux oder außerhalb verkauft und dort als Erlös erfasst wurden, bestätigt der Nutzer (einloesung_ueber_verkauf_bestaetigt). Ohne Saldo (Abfrage zu groß) keine Prüfung.
+  const einlUeber = einl !== null && !!einlSaldo && einlSaldo.eingeloest_cent + einl > einlSaldo.verkauft_cent;
+  if (einlUeber && !vorschau && einlUeberBestaetigt !== true) return nein('einloesung_ueber_verkauf', { verkauft_cent: einlSaldo.verkauft_cent, eingeloest_cent: einlSaldo.eingeloest_cent });
   const keinePos = ku || geb || nurNull || !!aw;
   const pos = keinePos ? [] : angaben.positionen;
   const kernPos = [];
@@ -435,7 +459,7 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   }
   if (vorschau) return { code: 'vorschau', vorschau: { steuerfall: neu.steuer.steuerfall, positionen: ergebnisPos, summe: neu.steuer.summe, rechnungsdatum: re, leistungsdatum: le, abweichungen_zur_plattform: abweichungen, quelle_vorbelegung: plattformPos.length ? 'plattform' : null, nur_nutzerwerte: !!pdGrund, ...(kat !== undefined ? { kategorie: kat } : {}),
     abweichung_bestaetigung_noetig: ustNiedriger, datum_abweichung_bestaetigung_noetig: datumAbweichung, ...(anbieterAusland ? { anbieter_land: anbieterLand, anbieter_ausland_bestaetigung_noetig: true } : {}), ...(doppeltAktiv && doppeltNetz ? { doppelt_bestaetigung_noetig: true } : {}), ...(einnahmeOk && bericht.netzNoetig ? { einzelbelege_bestaetigung_noetig: true } : {}), ...(einnahmeOk ? { bericht: { tag: bericht.tag, land: bericht.land, zahlungen: bericht.zahlungen, land_bestaetigung_noetig: landUnbekannt } } : {}), ...(datumAbweichung ? { referenz_datum: referenz } : {}), ...(hinweisAusland ? { hinweis_ausland_ungeprueft: true } : {}), ...(geb ? { gebuehr_steuerart: angaben.gebuehr_steuerart } : {}), ...(ku ? { ku_einnahme: true, warnung_14c: warn14 } : {}),
-    ...(einl !== null ? { einloesung_cent: einl } : {}),
+    ...(einl !== null ? { einloesung_cent: einl, ...(einlUeber ? { einloesung_ueber_verkauf: { verkauft_cent: einlSaldo.verkauft_cent, eingeloest_cent: einlSaldo.eingeloest_cent }, bestaetigung_einloesung_noetig: true } : {}) } : {}),
     ...(aw ? { ausland_ware: { art: aw.art, kz: awArt.kz, bestaetigungen_noetig: [...(awArt.lage === 'eu' ? ['nachweis_bestaetigt', 'zm_bestaetigt'] : ['nachweis_bestaetigt']), ...(geVerdacht ? ['global_e_bestaetigt'] : [])], ...(geVerdacht ? { global_e: true, betrag_cent: brutto } : {}) } } : {}),
     ...(nt ? { null_teil: { steuerfall: ntArt.steuerfall, brutto_cent: nt.brutto_cent, wirkung: nt.art === 'gutschein_mehrzweck' ? 'keine_voranmeldung' : 'kz_87', geschwister: !nurNull } } : {}) } };
   if (aw && awNachweis !== true) return nein('nachweis_bestaetigung_fehlt'); // W9: Gelangens- bzw. Ausfuhrnachweis (§ 6a Abs. 3, § 6 Abs. 4 UStG)
@@ -489,8 +513,8 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   } catch { return nein('drift_gegenprobe'); }
   const zahlungsrefs = einnahmeOk && Array.isArray(bericht.refs) && bericht.refs.length ? bericht.refs : null; // Teil 2: Verweise für den Abgleich späterer Webhook-Belege (Index array-contains)
   const zahlungsnetz = einnahmeOk && Array.isArray(bericht.netz) && bericht.netz.length ? bericht.netz : null;
-  const felder = { steuer, schema_version: 2, ...neuLegacy, buchungstext, ...(zahlungsrefs ? { bericht_zahlungsrefs: zahlungsrefs } : {}), ...(zahlungsnetz ? { bericht_zahlungsnetz: zahlungsnetz } : {}) };
-  const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'buchungstext', ...(zahlungsrefs ? ['bericht_zahlungsrefs'] : []), ...(zahlungsnetz ? ['bericht_zahlungsnetz'] : []), ...(kat !== undefined ? ['kategorie'] : []), ...('ust_unklar' in d ? ['ust_unklar'] : []), ...Object.keys(dokNeu)];
+  const felder = { steuer, schema_version: 2, ...neuLegacy, buchungstext, ...(einl !== null ? { gutschein_einloesung: true } : {}), ...(zahlungsrefs ? { bericht_zahlungsrefs: zahlungsrefs } : {}), ...(zahlungsnetz ? { bericht_zahlungsnetz: zahlungsnetz } : {}) };
+  const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'buchungstext', 'gutschein_einloesung', ...(zahlungsrefs ? ['bericht_zahlungsrefs'] : []), ...(zahlungsnetz ? ['bericht_zahlungsnetz'] : []), ...(kat !== undefined ? ['kategorie'] : []), ...('ust_unklar' in d ? ['ust_unklar'] : []), ...Object.keys(dokNeu)];
   let write;
   try { write = schreibe.aendern(dokPfad(uid, id), felder, maske, { updateTime: dok.updateTime }); } catch { return nein('kern_fehler'); }
   // W6: Geschwister anlegen (exists: false: ein paralleler Aufruf oder Fremdzustand lässt den ganzen Commit scheitern)
@@ -581,7 +605,7 @@ export function ruecknahmeBauen(uid, id, dok, kontext) {
   const felder = {};
   const mitKategorie = Object.prototype.hasOwnProperty.call(lv, 'kategorie'); // nur Klärungen mit gewählter Kategorie (P3) stellen sie wieder her; ältere Marken lassen sie unberührt
   const w6Felder = ['betrag', 'klaerung_gruppe', 'bestaetigung_mehrzweck', 'global_e', 'fremd', 'bestaetigung', 'eigene_ust_id'].filter((f) => Object.hasOwn(lv, f)); // W6: nur Klärungen mit 0-%-Teil; Global-e: Betrag, Marke, fremd
-  const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'buchungstext', 'ust_unklar', ...(mitKategorie ? ['kategorie'] : []), ...(k.bericht_sammelbeleg === true ? ['bericht_zahlungsrefs', 'bericht_zahlungsnetz'] : []), ...w6Felder]; // Felder ohne Wert in 'felder' werden gelöscht
+  const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'buchungstext', 'ust_unklar', 'gutschein_einloesung', ...(mitKategorie ? ['kategorie'] : []), ...(k.bericht_sammelbeleg === true ? ['bericht_zahlungsrefs', 'bericht_zahlungsnetz'] : []), ...w6Felder]; // Felder ohne Wert in 'felder' werden gelöscht
   for (const f of ['mwst_satz', 'betrag_netto', 'datum', 'buchungstext', 'ust_unklar', ...(mitKategorie ? ['kategorie'] : []), ...w6Felder]) if (lv[f] !== null && lv[f] !== undefined) felder[f] = lv[f];
   if (vorher) felder.steuer = vorher;
   if (k.vorher_schema_version === 2) felder.schema_version = 2;
@@ -615,7 +639,7 @@ async function gemeinsamLesen(body, deps, cors, schalterPflicht = true) {
 function abgelehntAntwort(e, cors) {
   if (e.code === 'fehlt') return fehlerAntwort(404, 'BELEG_FEHLT', cors);
   if (e.gesperrt) return fehlerAntwort(409, 'GESPERRT', cors, { grund: e.grund });
-  return fehlerAntwort(409, 'KLAERUNG_ABGELEHNT', cors, { grund: e.grund, ...(e.blocker ? { blocker: e.blocker } : {}), ...(e.pd_grund ? { pd_grund: e.pd_grund } : {}), ...(Number.isSafeInteger(e.anzahl) ? { anzahl: e.anzahl } : {}), ...(typeof e.anbieter_land === 'string' ? { anbieter_land: e.anbieter_land } : {}), ...(e.abweichungen ? { abweichungen: e.abweichungen } : {}), ...(e.referenz_datum ? { referenz_datum: e.referenz_datum } : {}) });
+  return fehlerAntwort(409, 'KLAERUNG_ABGELEHNT', cors, { grund: e.grund, ...(Number.isSafeInteger(e.verkauft_cent) ? { verkauft_cent: e.verkauft_cent, eingeloest_cent: e.eingeloest_cent } : {}), ...(e.blocker ? { blocker: e.blocker } : {}), ...(e.pd_grund ? { pd_grund: e.pd_grund } : {}), ...(Number.isSafeInteger(e.anzahl) ? { anzahl: e.anzahl } : {}), ...(typeof e.anbieter_land === 'string' ? { anbieter_land: e.anbieter_land } : {}), ...(e.abweichungen ? { abweichungen: e.abweichungen } : {}), ...(e.referenz_datum ? { referenz_datum: e.referenz_datum } : {}) });
 }
 function fehlerBehandlung(err, name, cors) {
   if (err instanceof FirestoreFehler && (err.klasse === 'PARALLEL' || err.art === 'konflikt')) return fehlerAntwort(409, 'PARALLELER_AUFRUF', cors);
@@ -714,7 +738,8 @@ export async function regelBelegKlaeren(body, env, cors = {}, deps = {}) {
     const kontext = { profil, zeit, anfrage_id: body.anfrage_id, festPerioden: [], kernOptionen: undefined, pdGrund, updateTimeErwartet: typeof body.update_time === 'string' ? body.update_time : null, vorschau,
       nurNutzerwerte: body.nur_nutzerwerte === true, kuBestaetigt: body.ku_warnung_bestaetigt === true, abweichungBestaetigt: body.abweichung_bestaetigt === true, datumAbweichungBestaetigt: body.datum_abweichung_bestaetigt === true, landBestaetigt: body.land_unbekannt_bestaetigt === true, bericht, doppelt, marke, doppeltAnderer: body.doppelt_anderer_verkauf_bestaetigt === true, anbieterBestaetigt: body.anbieter_ausland_bestaetigt === true,
       k3, mehrzweckBestaetigt: k3 && body.mehrzweck_bestaetigt === true, p123Bestaetigt: k3 && body.paragraf_12_3_bestaetigt === true, geschwister,
-      awAn, awNachweis: awAn && body.nachweis_bestaetigt === true, awZm: awAn && body.zm_bestaetigt === true, awGlobalE: awAn && body.global_e_bestaetigt === true };
+      awAn, awNachweis: awAn && body.nachweis_bestaetigt === true, awZm: awAn && body.zm_bestaetigt === true, awGlobalE: awAn && body.global_e_bestaetigt === true,
+      einlSaldo: k3 && istObjekt(body.angaben) && Number.isSafeInteger(body.angaben.einloesung_cent) ? await gutscheinSaldo(fs, uid, id) : null, einlUeberBestaetigt: k3 && body.einloesung_ueber_verkauf_bestaetigt === true };
     let e = klaerungBauen(uid, id, dok, body.angaben, kontext);
     let versand = body.versand ? versandVorschlag({ versand_brutto_cent: body.versand.brutto_cent, ware: body.versand.ware }) : null;
     // K1 (P3): ohne Zutun des Aufrufers aus den signierten Plattformdaten (nur Vorschau, nur ein Vorschlag, nie gebucht)

@@ -357,7 +357,7 @@ export function fremdKlaerungBauen(uid, id, dok, angaben, kontext) {
   const { status: _st, satz_bp: _sb, positionen: _po, ...fRest } = f; // eslint-disable-line no-unused-vars
   const tkGestattet = !!tk && gst.status === 'gestattet' && km.monat >= (typeof gst.gilt_ab === 'string' ? gst.gilt_ab : String(gst.gestattet_am || '').slice(0, 7)); // CU H-9: erst ab gilt_ab
   if (tk) { fRest.kurs_quelle = 'tageskurs_gestattet'; delete fRest.gestattung; }
-  const fNeu = { ...fRest, ...(tkGestattet ? { gestattung: { datum: gst.gestattet_am, nachweis_beleg_id: tk.nachweis_beleg_id } } : {}), kurs, kurs_monat: km.monat, kurs_bezug: km.bezug, kurs_beleg: kursBeleg, status: 'endgueltig', ...(mehrere ? { positionen: fremdPos } : { satz_bp: fremdPos[0].satz_bp }), ...(nachgebildet ? { nachgebildet: true } : {}) };
+  const fNeu = { ...fRest, ...(tkGestattet ? { gestattung: { datum: gst.gestattet_am, nachweis_beleg_id: tk.nachweis_beleg_id, ...(typeof gst.gilt_ab === 'string' ? { gilt_ab: gst.gilt_ab } : {}) } } : {}), kurs, kurs_monat: km.monat, kurs_bezug: km.bezug, kurs_beleg: kursBeleg, status: 'endgueltig', ...(mehrere ? { positionen: fremdPos } : { satz_bp: fremdPos[0].satz_bp }), ...(nachgebildet ? { nachgebildet: true } : {}) };
   const u = Steuerkern.fremdUmrechnen(fNeu, ku ? 0 : fremdPos[0].satz_bp);
   if (!u) return nein('kern_fehler');
   fNeu.euro_cent = u.euro_cent;

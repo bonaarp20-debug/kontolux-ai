@@ -129,3 +129,16 @@ test('CU H-5: eigene USt-IdNr. muss deutsch sein, Kunden-USt-IdNr. aus einem and
   assert.equal((await w.klaeren(IG({ land: 'GR', kunde_ust_id: 'EL123456789' }), BEST_IG)).status, 200);
   assert.equal((await welt().klaeren(IG({ kunde_ust_id: 'NL123456789B01' }), BEST_IG)).status, 200, 'USt-IdNr. aus einem anderen EU-Land als dem Ziel');
 });
+
+test('Integration CS S-1/H-9: Format der USt-IdNr. prüft der Worker schon vor dem Kern, auch in der Vorschau (Grund wie der Kern-Hinweis)', async () => {
+  const w = welt();
+  for (const [x, grund] of [[{ kunde_ust_id: 'FRABC' }, 'ausland_ware_ust_id_ungueltig'], [{ kunde_ust_id: 'FR1234567890123' }, 'ausland_ware_ust_id_ungueltig'], [{ eigene_ust_id: 'DE12345' }, 'ausland_ware_eigene_ust_id_ungueltig']]) {
+    const v = await w.klaeren(IG(x), { modus: 'vorschau', bestaetigt: undefined });
+    assert.deepEqual([v.status, v.json.grund], [409, grund], JSON.stringify(x));
+  }
+});
+test('Integration: Format-Muster der USt-IdNr. gleich dem Kern (wirkung.js UST_ID_EU)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const re = (datei, name) => readFileSync(new URL(datei, import.meta.url), 'utf8').match(new RegExp(`const ${name} = (/.*?/);`))[1];
+  assert.equal(re('../regel/beleg-klaeren.js', 'UST_ID_EU_FORMAT'), re('../steuerkern/wirkung.js', 'UST_ID_EU'));
+});

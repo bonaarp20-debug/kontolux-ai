@@ -89,14 +89,14 @@ test('W10 Gestattung: Kursnachtrag trägt sie an wartenden Belegen nach (Kern re
   assert.equal(g.status, 200, JSON.stringify(g.json));
   assert.deepEqual([g.json.nachgetragen, g.json.gesperrt], [['b1'], []]);
   const d = w.fs.lies(P('b1'));
-  assert.deepEqual(d.fremd.gestattung, { datum: '2026-11-25', nachweis_beleg_id: 'bank1' });
+  assert.deepEqual(d.fremd.gestattung, { datum: '2026-11-25', nachweis_beleg_id: 'bank1', gilt_ab: '2026-10' });
   assert.match(d.buchungstext, /Gestattung des Finanzamts vom 25\.11\.2026/);
   assert.doesNotMatch(d.buchungstext, /wartet auf Zustimmung/);
   assert.ok(wirk(w.fs).some((x) => x.welt === 'ust' && x.kz === 81 && x.status === 'berechnet'));
   assert.equal(K.driftStatus({ ...d, id: 'b1' }), 'ok');
   const r2 = await w.klaeren(ANG(), BEST, 'b2');
   assert.equal(r2.status, 200, JSON.stringify(r2.json));
-  assert.deepEqual(w.fs.lies(P('b2')).fremd.gestattung, { datum: '2026-11-25', nachweis_beleg_id: 'bank1' });
+  assert.deepEqual(w.fs.lies(P('b2')).fremd.gestattung, { datum: '2026-11-25', nachweis_beleg_id: 'bank1', gilt_ab: '2026-10' });
   // Rücknahme bleibt möglich (Kurs unverändert)
   assert.equal((await w.zurueck('b1')).status, 200);
   const v = welt();
@@ -150,7 +150,7 @@ test('CU M-3: Währung mit BMF-Monatskurs: solange die Gestattung wartet, kein T
   assert.equal((await w.antrag({ schritt: 'gestattet', waehrung: 'USD', gestattet_am: '2026-11-25', gilt_ab: '2026-10' })).status, 200);
   const r2 = await w.klaeren(ANG({ kurs: '1.1' }), BEST);
   assert.equal(r2.status, 200, JSON.stringify(r2.json));
-  assert.deepEqual(w.fs.lies(P('b1')).fremd.gestattung, { datum: '2026-11-25', nachweis_beleg_id: 'bank1' });
+  assert.deepEqual(w.fs.lies(P('b1')).fremd.gestattung, { datum: '2026-11-25', nachweis_beleg_id: 'bank1', gilt_ab: '2026-10' });
 });
 
 test('CU S-2: mehr wartende Belege als ein Aufruf schafft: seitenweise gelesen, unvollstaendig mit Weg, erneutes „gestattet“ trägt den Rest nach', async () => {

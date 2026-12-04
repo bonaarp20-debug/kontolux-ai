@@ -78,7 +78,7 @@ export function wartetAufGestattung(d, waehrung) {
 export function nachtragBauen(uid, id, dok, gst, profil, optionen, festPerioden) {
   const d = dok.daten;
   const f = d.fremd;
-  const fNeu = { ...f, gestattung: { datum: gst.gestattet_am, nachweis_beleg_id: f.kurs_beleg.nachweis_beleg_id } };
+  const fNeu = { ...f, gestattung: { datum: gst.gestattet_am, nachweis_beleg_id: f.kurs_beleg.nachweis_beleg_id, ...(typeof gst.gilt_ab === 'string' ? { gilt_ab: gst.gilt_ab } : {}) } }; // Integration (Kern-Wunsch CS S-3): gilt_ab am Beleg, der Kern prüft es
   const teile = String(d.buchungstext || '').split(' · ');
   const i = teile.findIndex((t) => t.startsWith(TAGESKURS_TEXT_ANFANG) && t.includes('zum Tageskurs'));
   if (i >= 0) teile[i] = tageskursText(f.waehrung, f.betrag_cent, f.kurs, gst);
