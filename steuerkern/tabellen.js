@@ -579,6 +579,57 @@ export const SPERRGRUENDE = Object.freeze(['ig_lieferung', 'ausfuhr', 'dreieck',
 
 export const UNBEKANNT_GRUENDE = Object.freeze(['satz_fehlt', 'mwst_keine_mehrdeutig', 'reverse_charge_herkunft', 'auslandskunde', 'datum_fehlt', 'netto_fehlt', 'steuerfall_nicht_gewaehlt', 'land_widerspruch', 'b2b_status_unklar']);
 
+// ---------------------------------------------------------------------------------------------
+// PHASE2-P0 (Kern-Schnittstelle -30, docs/integrationen-analyse/CI-phase2-ausfuehrungsplan.md 3.3; Beschreibung docs/phase2/kern30-schnittstelle.md).
+// Reservierte Namen, OHNE Wirkung: Diese Listen stehen bewusst NICHT in STEUERFAELLE, UNBEKANNT_GRUENDE und beleg.js KANAELE. Kein Kern-Weg liest sie.
+// Ein Beleg mit einem dieser Steuerfälle bleibt bis zur Freischaltung, was er heute ist (validiereBeleg: PF_STEUERFALL, nicht gerechnet).
+// Freischalten (nur K1/K2 nach 3.2, mit Tests): den Eintrag in die Hauptliste übernehmen. STEUERFAELLE und BELEG_ARTEN sind mit firestore.rules
+// (steuerfallMuster) gekoppelt (scripts/test-firestore-rules.mjs): ein neuer Steuerfall in STEUERFAELLE braucht dieselbe Änderung der Regeln
+// (Messung M4, docs/phase2/p0-messungen.md: das Muster kostet keinen Ausdruck mehr).
+// Kennzahlen: USt 1 A 2026 (USTVA_2026 oben: Zeile 19 Kz 41, Zeile 22 Kz 43, Zeile 23 Kz 48, Zeile 47 Kz 69); EÜR: EUER_ZEILEN unten (Zeile 15 Kz 112,
+// Zeile 16 Kz 103). Rechtliche Einordnung offen bis Paket L (CJ-rechtsklaerung-phase2.md): konfidenz 'C', Quelle als Platzhalter.
+// ---------------------------------------------------------------------------------------------
+const L_OFFEN = (nr) => `[unbelegt] Paket L, Frage ${nr} (docs/integrationen-analyse/CI-phase2-ausfuehrungsplan.md Abschnitt 6)`;
+function sf30(code, ust, euer, pflichtfelder, norm, bem, lFrage) {
+  return { ...sf(code, 'ausgang', '3b', ust, euer, pflichtfelder, norm, bem), quelle: L_OFFEN(lFrage), konfidenz: 'C', freigeschaltet: false };
+}
+export const STEUERFAELLE_KERN30 = frieren({
+  A_IG_LIEFERUNG: sf30('A_IG_LIEFERUNG', { basis_kz: 41, steuer_zeile: null }, { netto_kz: 103 },
+    ['gegenpartei.land', 'gegenpartei.ust_id', 'eigene_ust_id', 'bestaetigung.gelangensnachweis'], '§ 4 Nr. 1 Buchst. b, § 6a, § 18a UStG',
+    'Ware an ein Unternehmen in einem anderen EU-Land (nicht DE), beide mit USt-IdNr.; ZM-Zeile; Kleinunternehmer nie (K7)', 'L2'),
+  A_AUSFUHR: sf30('A_AUSFUHR', { basis_kz: 43, steuer_zeile: null }, { netto_kz: 103 },
+    ['gegenpartei.land', 'bestaetigung.ausfuhrnachweis'], '§ 4 Nr. 1 Buchst. a, § 6 UStG',
+    'Ware in ein Land außerhalb der EU; Kleinunternehmer nie (K7)', 'L2'),
+  A_STEUERFREI_4_8_29: sf30('A_STEUERFREI_4_8_29', { basis_kz: 48, steuer_zeile: null }, { netto_kz: 103 },
+    ['nummer'], '§ 4 Nr. 8 bis 29 UStG',
+    'nummer: Nummer der Befreiung (8 bis 29, als Text wie "11b"); Vorsteuerfolgen offen (K2.4)', 'L5'),
+});
+// Kz-69-Pfad (K1.3): kein eigener Steuerfall. Kleinunternehmer weist gegenüber einem bestätigten Firmenkunden Umsatzsteuer aus (§ 14c Abs. 2 UStG);
+// der Betrag steht in Zeile 47 (Kz 69). Daten am Dokument (oberste Ebene, wie fremd): bestaetigung.ku_14c_firmenkunde === true und ausgewiesene_steuer_cent.
+export const KZ69_PFAD_KERN30 = frieren({
+  ustva_zeile: 47, kz: 69, bestaetigung: 'bestaetigung.ku_14c_firmenkunde', betrag: 'ausgewiesene_steuer_cent', norm: '§ 14c Abs. 2 UStG',
+  euer: L_OFFEN('L3'), quelle: L_OFFEN('L3'), konfidenz: 'C', freigeschaltet: false,
+});
+// Neue Gründe für UNBEKANNT (K1.1, K1.2, K2.1); Texte in hinweise.js GRUND_TEXTE.
+export const UNBEKANNT_GRUENDE_KERN30 = Object.freeze(['bezug_auf_zurueckgezogenen_bericht', 'alt_storno_auf_berichtbeleg', 'gruppe_unvollstaendig', 'gruppe_summe_abweichend']);
+// Neuer Zahlungskanal (K2.1, Einlösung eines Mehrzweck-Gutscheins außerhalb des Tagesabschlusses). Nicht in beleg.js KANAELE: heute bleibt er KANAL_UNBEKANNT.
+export const KANAL_GUTSCHEIN_EINLOESUNG = 'gutschein_einloesung';
+// Neue Kursquelle (K1.5): Tageskurs nach Gestattung durch das Finanzamt (§ 16 Abs. 6 S. 3 UStG, docs/quellen/ustg-16.md Z. 28). Heute: wirkung.js nimmt nur 'bmf_monat'.
+export const KURS_QUELLE_TAGESKURS = 'tageskurs_gestattet';
+// Neue Felder. ort 'dokument' = oberste Ebene des Firestore-Dokuments (wie fremd), NIE in steuer: die Regeln lassen in steuer nur die Schlüssel aus
+// steuerSchluesselErlaubt zu (hasOnly), ein neuer Schlüssel dort sperrte jede spätere Änderung des Belegs durch den Client (M4).
+export const FELDER_KERN30 = frieren({
+  bestaetigung: { ort: 'dokument', form: '{ gelangensnachweis?: true, ausfuhrnachweis?: true, ku_14c_firmenkunde?: true, datum: JJJJ-MM-TT }', pakete: ['K1.3', 'K1.4'] },
+  eigene_ust_id: { ort: 'dokument', form: 'Text (eigene USt-IdNr. zum Zeitpunkt der Lieferung)', pakete: ['K1.4'] },
+  ausgewiesene_steuer_cent: { ort: 'dokument', form: 'ganze Zahl > 0 (in der Rechnung ausgewiesene Steuer, Cent)', pakete: ['K1.3'] },
+  nummer: { ort: 'dokument', form: 'Text "8" bis "29" mit Buchstabe (Nummer der Befreiung nach § 4 UStG)', pakete: ['K2.4'] },
+  bestaetigung_mehrzweck: { ort: 'dokument', form: '{ datum: JJJJ-MM-TT, text_version: Text }', pakete: ['K2.1'] },
+  klaerung_gruppe: { ort: 'dokument', form: '{ id: Text, gesamt_cent: ganze Zahl, teile: [Beleg-ID, ...] }', pakete: ['K2.1', 'W6'] },
+  'fremd.kurs_quelle': { ort: 'dokument', form: `'${KURS_QUELLE_TAGESKURS}' (neben 'bmf_monat', 'ezb_periodenende_oss')`, pakete: ['K1.5'] },
+  'fremd.gestattung': { ort: 'dokument', form: '{ datum: JJJJ-MM-TT, nachweis_beleg_id: Text }', pakete: ['K1.5'] },
+  'zahlungen[].kanal': { ort: 'steuer', form: `'${KANAL_GUTSCHEIN_EINLOESUNG}'`, pakete: ['K2.1'] },
+});
+
 // KERN-26 (Kassenbuch P2a, Baukonzept 08 2.4 Nr. 1): 'tagesabschluss' = Tagessumme einer Kasse (Z-Bon, Kassenbuchseite), vom Worker geschrieben
 // (steuerkern/kasse.js kassentagZuBelegEingabe). Rechnet wie eine bezahlte Ausgangsrechnung (Leistung = Zahlung = Geschäftstag), Sätze je Position.
 export const BELEG_ARTEN = Object.freeze(['rechnung', 'kleinbetrag', 'anzahlung', 'schlussrechnung', 'gutschrift_erteilt', 'gutschrift_erhalten', 'korrektur', 'storno', 'quittung', 'fa_zahlung', 'privat', 'sonstig', 'tagesabschluss']);

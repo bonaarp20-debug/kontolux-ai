@@ -18,3 +18,7 @@ export * from './migration.js';
 export * from './drift.js';
 export * from './oss.js';
 export * from './kasse.js';
+// PHASE2-P0 (Kern-Schnittstelle -30): neue Module, noch Stubs ohne Wirkung (docs/phase2/kern30-schnittstelle.md)
+export * from './korrektur-anteilig.js';
+export * from './zm.js';
+export * from './gruppe.js';

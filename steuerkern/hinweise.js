@@ -112,6 +112,13 @@ const TECHNIK = 'Konzept 2.2.1 K-4 (Fehlerverhalten des Kerns)';
 const PFLICHT = 'Konzept 5.3 (Pflichtfelder und Blocker des Belegs)';
 const PROFIL = 'Konzept 3.4 (Steuerprofil mit Zeitstrahl), E6';
 
+// PHASE2-P0: Platzhalter für die reservierten Codes der Kern-Schnittstelle -30 (unten im Katalog). Wird nie angezeigt, solange kein Kern-Weg den Code ausgibt.
+const PLATZHALTER_30 = 'Dieser Hinweis ist für eine Funktion in Vorbereitung reserviert. Er hat noch keine Wirkung auf deine Zahlen.';
+function platzhalter30(liste) {
+  const o = {};
+  for (const [code, norm] of liste) o[code] = H('hinweis', PLATZHALTER_30, null, norm, 'T');
+  return o;
+}
 const KATALOG = {
   // --- Warnungen (W_) ---------------------------------------------------------------------------------------
   // --- KERN-B (Phase 3, BP-04b und BP-05a): nur mit den Kern-Optionen uneinbringlichkeit, anlagegut_vorsteuer_sofort, kz39_verzicht, rc_eingang ---
@@ -433,6 +440,15 @@ const KATALOG = {
   PLATTFORM_ERSTATTUNG_ZUGEORDNET: H('hinweis', 'Die Erstattung der Plattform wurde der ursprünglichen Rechnung als Gutschrift zugeordnet.', 'R-KOR-05', 'Konzept 3.8.6', 'B'),
   WEBHOOK_SATZ_BEI_KU_IGNORIERT: H('hinweis', 'Die Plattform hat einen Steuersatz geliefert, im Steuerprofil gilt aber die Kleinunternehmerregelung; der Satz wurde nicht übernommen.', 'R-PR-02', '§ 19 Abs. 1 UStG; Konzept 3.8.6', 'B'),
   WECHSELDATUM_FEHLT: H('profil', 'Für den Wechsel des Steuerstatus fehlt das Datum. Bitte trage es im Steuerprofil ein.', 'R-HN-04', 'Konzept 3.8.3', 'T'),
+
+  // --- PHASE2-P0 (Kern-Schnittstelle -30, docs/phase2/kern30-schnittstelle.md): reservierte Codes mit Platzhaltertext. Kein Kern-Weg gibt sie heute aus.
+  // Das zuständige Paket ersetzt den Text (mit Weg in der App und Fundstelle) und nimmt den Code aus HINWEIS_PLATZHALTER_KERN30 (Freeze K1.6: Liste leer).
+  ...platzhalter30([
+    ['HN_BEZUG_ZURUECKGEZOGENER_BERICHT', '§ 17 Abs. 1 UStG'], ['HN_ALT_STORNO_BERICHTBELEG', '§ 17 Abs. 1 UStG'], ['HN_KU_14C_FIRMENKUNDE', '§ 14c Abs. 2 UStG'],
+    ['HN_IG_LIEFERUNG_NACHWEIS', '§ 4 Nr. 1 Buchst. b, § 6a UStG'], ['HN_AUSFUHR_NACHWEIS', '§ 4 Nr. 1 Buchst. a, § 6 UStG'], ['HN_ZM_ZAHLENLISTE', '§ 18a UStG'],
+    ['HN_KURS_TAGESKURS_GESTATTET', '§ 16 Abs. 6 S. 3 UStG'], ['HN_GUTSCHEIN_MEHRZWECK_BESTAETIGT', '§ 3 Abs. 15 UStG'], ['HN_GRUPPE_UNVOLLSTAENDIG', 'Konzept BP-k3 (E-K3-4 c)'],
+    ['HN_GRUPPE_SUMME_ABWEICHEND', 'Konzept BP-k3 (E-K3-4 c)'], ['HN_KORREKTUR_REST_ANTEILIG', '§ 17 Abs. 1 UStG'], ['HN_STEUERFREI_4_8_29', '§ 4 Nr. 8 bis 29 UStG'],
+  ]),
 };
 
 // Dynamische Prüfcodes von profilPruefen: <BEREICH>_KEINE_LISTE, <BEREICH>_EINTRAG_UNGUELTIG, <BEREICH>_NICHT_CHRONOLOGISCH
@@ -444,6 +460,8 @@ const VERLAUF_SUFFIXE = Object.freeze({
 });
 
 export const HINWEIS_CODES = Object.freeze(Object.keys(KATALOG).sort());
+// PHASE2-P0: Codes, deren Text noch der Platzhalter ist (wird beim Freeze -30 leer, Gerüst scripts/geruest-kern30.mjs).
+export const HINWEIS_PLATZHALTER_KERN30 = Object.freeze(Object.keys(KATALOG).filter((c) => KATALOG[c].text === PLATZHALTER_30).sort());
 
 function dynamisch(code) {
   for (const [name, bez] of Object.entries(VERLAUF_NAMEN)) {
@@ -608,4 +626,7 @@ export const GRUND_TEXTE = Object.freeze({
   satz_fehlt: 'Steuersatz fehlt', mwst_keine_mehrdeutig: '„0 %“ oder „keine“ ist mehrdeutig', reverse_charge_herkunft: 'Reverse Charge ohne Angabe der Herkunft', auslandskunde: 'Kunde im Ausland',
   datum_fehlt: 'Datum fehlt', netto_fehlt: 'Betrag fehlt', steuerfall_nicht_gewaehlt: 'Steuerfall nicht gewählt',
   lager_ausland: 'Versand aus einem Lager in einem anderen EU-Land', ioss_einfuhr: 'Versand aus einem Drittland (Einfuhr, IOSS)', land_widerspruch: 'Land passt nicht zum Steuerfall', b2b_status_unklar: 'Kunde mit USt-IdNr. oder Unternehmer (kein Privatkunde)',
+  // PHASE2-P0 (tabellen.js UNBEKANNT_GRUENDE_KERN30): Bezeichnungen der reservierten Gründe; wirken erst, wenn der Kern den Grund setzt
+  bezug_auf_zurueckgezogenen_bericht: 'Korrektur zu einem zurückgezogenen Bericht-Import', alt_storno_auf_berichtbeleg: 'Storno über die Rechnungsnummer eines Bericht-Belegs',
+  gruppe_unvollstaendig: 'Teil einer aufgeteilten Rechnung fehlt', gruppe_summe_abweichend: 'Teile einer aufgeteilten Rechnung ergeben nicht den Gesamtbetrag',
 });

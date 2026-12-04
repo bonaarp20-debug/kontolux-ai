@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { FEATURES_BERICHT, FEATURES_KASSE, AGB_MINDESTFASSUNG_BERICHT, configBereinigen, configFuerKonto, featureAktiv, FEATURES_KONTEN_NAMEN } from '../regel/gemeinsam.js';
+import { FEATURES_BERICHT, FEATURES_KASSE, AGB_MINDESTFASSUNG_BERICHT, configBereinigen, configFuerKonto, featureAktiv, FEATURES_KONTEN_NAMEN, FEATURES_PHASE2 } from '../regel/gemeinsam.js';
 import { kontoHash } from '../regel/konten-hash.js';
 import { REGEL_SAMMLUNGEN } from '../regel/archiv.js';
 import { AUFBEWAHRUNG_SAMMLUNGEN, istAufbewahrungsPfad } from '../regel/loeschlaeufe.js';
@@ -49,7 +49,7 @@ test('Pilotkonten: features_konten wirkt für die drei Namen wie beim Kassenbuch
   }
   for (const kaputt of ['alle', { 0: UID }, 5, null]) assert.equal(f({ bericht_import: kaputt }, UID, 'bericht_import'), false, `Liste kaputt: ${JSON.stringify(kaputt)}`); // nur die genannte Funktion
   assert.equal(f({ kasse: [kontoHash(UID)] }, UID, 'bericht_import'), true, 'Kassenliste berührt den Bericht-Import nicht');
-  assert.deepEqual([...FEATURES_KONTEN_NAMEN], [...FEATURES_KASSE, ...FEATURES_BERICHT, 'klaerungsdialog', 'klaerung_fremd']);
+  assert.deepEqual([...FEATURES_KONTEN_NAMEN], [...FEATURES_KASSE, ...FEATURES_BERICHT, 'klaerungsdialog', 'klaerung_fremd', ...FEATURES_PHASE2]); // PHASE2-P0: Schalter der Phase 2
 });
 
 test('Kasse unverändert: dieselben Antworten wie vorher für Kassenlisten (kein Name der Kasse wandert)', () => {

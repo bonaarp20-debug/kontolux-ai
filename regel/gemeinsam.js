@@ -216,7 +216,10 @@ export const FEATURES_BERICHT = Object.freeze(['bericht_import', 'bericht_import
 // Klärungsweg P3 (Opus-Lesung Merge): Kontenliste auch für klaerungsdialog, damit ein Gate mit einem Testkonto nicht 'an für alle Kunden' heißt. Ohne Eintrag unverändert (global an = alle); fehlender Name = aus.
 // Klärungsweg P6: auch klaerung_fremd (Fremdwährung klären) bekommt eine Kontenliste.
 export const FEATURES_KLAERUNG = Object.freeze(['klaerungsdialog', 'klaerung_fremd']); // gleich FEATURE_KLAERUNGSDIALOG und FEATURE_KLAERUNG_FREMD (unten definiert)
-export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG]);
+// PHASE2-P0 (CI-phase2-ausfuehrungsplan.md 3.3 Nr. 6): Schalter der Phase 2. Fehlender Name = aus (featureAktiv, nicht in FEATURE_STANDARD), Kontenliste für Pilotkonten.
+// Heute fragt kein Code sie ab (ohne Wirkung); das jeweilige Paket bindet seinen Schalter. Gleiche Namen in der App: regel/loader.js FEATURES und STANDARD_AUS.
+export const FEATURES_PHASE2 = Object.freeze(['reise_nachbuchen', 'korrektur_gefuehrt', 'ku_firmenkunde', 'erstattung_altfaelle', 'erstattung_anteilig', 'k3_null_teil', 'ausland_ware', 'tageskurs_antrag']);
+export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG, ...FEATURES_PHASE2]);
 // Mindestfassung der Nutzungsbedingungen für den Berichtsimport (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS und Kassenbuch). Datenvertrag 7.1 Schritt 4: FAIL-CLOSED:
 // null (leer) schaltet nichts frei, der Endpunkt antwortet 403 AGB_FASSUNG. Die Paid-Start-Fassung bestimmen Jona und B2 (Frage O5); sie wird hier an EINER Stelle gesetzt.
 export const AGB_MINDESTFASSUNG_BERICHT = null;
