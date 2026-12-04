@@ -120,6 +120,17 @@ export function kz48Cent(wirkungen, periode) {
 // eingetragen wird (RUNDUNG_BASIS, Cent abgeschnitten) und Kz 65 in Cent, kann Kz 83 zwischen A und B je Zeile um weniger als Satz mal 1 Euro abweichen
 // (K5-Beispiel: A 190,00, B 189,84; Test test-steuerkern-ke-funde.mjs: höchstens 0,19 EUR bei 19 %). Anzahlungen im selben Kalenderjahr
 // (unterjähriger Wechsel) sind kein Fall von Kz 65 (UStAE 19.7 Abs. 1 S. 4): sie stehen in nicht_einschlaegig, das volle Entgelt bleibt in Kz 81.
+// KERN-30 (K1.3): Kz 69 aus Steuerausweisen als Kleinunternehmer (rolle 'ku_14c', status 'information', wirkung.js ku14cWirkungen). zeitraum: Periode ('2026-Q4', '2026-10')
+// oder Jahr ('2026'). Ändert keine Voranmeldung (Kz 69 bleibt dort Eingabe); für Anzeige und Jahreswerte.
+export function kz69Ku14cCent(wirkungen, zeitraum) {
+  let summe = 0;
+  for (const w of Array.isArray(wirkungen) ? wirkungen : []) {
+    if (!w || w.welt !== 'ust' || w.rolle !== 'ku_14c' || w.kz !== 69 || typeof w.periode !== 'string' || !Number.isSafeInteger(w.betrag_cent)) continue;
+    if (w.periode === zeitraum || w.periode.startsWith(`${zeitraum}-`)) summe += w.betrag_cent;
+  }
+  return summe;
+}
+
 export function kz65Vorschlag(wirkungen, periode) {
   const { ok } = pruefeWirkungen(wirkungen);
   const belege = [];

@@ -1163,6 +1163,8 @@ export function belegWirkungen(beleg, profil, optionen) {
       hinweise.push('HN_STEUERFALL_UNBEKANNT');
       out.push(mk(ctx, { welt: 'ust', rolle: 'hinweis', status: 'unbekannt', regel_id: 'R-ZP-11' }));
     }
+    // KERN-30 (K1.3): Kleinunternehmer mit Steuerausweis an einen bestätigten Firmenkunden: Kz 69 als Information (Daten am Dokument)
+    if (sf === 'A_KU' && ctx.beleg_status === 'ok') ku14cWirkungen(beleg, s, profil, ctx, out);
     // Stufe 2b-II (K5, K6): geprüfte Einnahme in Fremdwährung: Hinweise, Kursdifferenz, Kennzeichen
     if (fz && fz.ok && ctx.beleg_status === 'ok') fremdEinnahmeAbschluss(s, profil, ctx, out, beleg.fremd, fz);
     // KERN-D: Anlagegut mit Wahl und Sperre, EÜR-Teil nicht sauber rechenbar: Zwischenwert nur in der EÜR (Voranmeldung bleibt gerechnet)
@@ -1676,6 +1678,31 @@ function kuWirkungen(s, profil, ctx, out) {
       regel_id: nachWechsel ? 'R-EUER-03' : 'R-EUER-01', hinweise: nachWechsel ? ['HN_KU_UMSATZ_NACH_WECHSEL'] : [], ereignis_id: z.id,
     }));
   });
+}
+
+// KERN-30 (K1.3, CK L3): Steuerausweis eines Kleinunternehmers ist ein unrichtiger Steuerausweis nach § 14c Abs. 1 UStG (UStAE 14c.1 Abs. 2 S. 1, Stand 13.11.2026,
+// docs/quellen/ustae-stand-2026-11-13-14c-1-und-14c-2.md). Geschuldet nur, wenn der Kunde kein Endverbraucher ist (14c.1 Abs. 1a): der Nutzer bestätigt den Firmenkunden
+// (bestaetigung.ku_14c_firmenkunde) und den ausgewiesenen Betrag (ausgewiesene_steuer_cent, ganze Cent, > 0, höchstens brutto). Entstehung mit Ausgabe der Rechnung
+// (§ 13 Abs. 1 Nr. 4 UStG, docs/quellen/ustg-13.md Z. 47): Zeitraum des Rechnungsdatums. Keine Voranmeldungspflicht (§ 19 Abs. 1 S. 2, § 18 Abs. 4a UStG): status
+// 'information', rolle 'ku_14c', Summe über kz69Ku14cCent (ustva.js). Berichtigung (14c.1 Abs. 5 S. 3, 4): Minderung im Zeitraum der berichtigten Rechnung
+// (berichtigung_14c.datum), war die Rechnung bezahlt, erst mit der Rückzahlung (berichtigung_14c.rueckzahlung_datum). EÜR unverändert (kuWirkungen: Kz 111 brutto).
+function ku14cWirkungen(beleg, s, profil, ctx, out) {
+  const b = beleg.bestaetigung;
+  const cent = beleg.ausgewiesene_steuer_cent;
+  if (!istObjekt(b) || b.ku_14c_firmenkunde !== true || !Number.isSafeInteger(cent) || cent <= 0) return;
+  const brutto = istObjekt(s.summe) && istCent(s.summe.brutto_cent) ? s.summe.brutto_cent : null;
+  const tag = istDatum(s.rechnungsdatum) ? s.rechnungsdatum : null;
+  if (brutto === null || cent > brutto || tag === null || statusAm(profil, tag).status !== 'ku') return;
+  const hin = ['HN_KU_14C_FIRMENKUNDE'];
+  const ber = istObjekt(beleg.berichtigung_14c) ? beleg.berichtigung_14c : null;
+  let minderTag = null;
+  if (ber && istDatum(ber.datum) && ber.datum >= tag) {
+    if (aktiveZahlungen(s).length === 0) minderTag = ber.datum;
+    else if (istDatum(ber.rueckzahlung_datum)) minderTag = ber.rueckzahlung_datum > ber.datum ? ber.rueckzahlung_datum : ber.datum;
+    else hin.push('W_KU_14C_RUECKZAHLUNG_FEHLT');
+  }
+  out.push(mk(ctx, { welt: 'ust', periode: ustPeriode(profil, tag, []), datum_wirk: tag, kz: 69, netto_cent: 0, ust_cent: cent, betrag_cent: cent, rolle: 'ku_14c', status: 'information', regel_id: 'R-KOR-09', hinweise: hin }));
+  if (minderTag) out.push(mk(ctx, { welt: 'ust', periode: ustPeriode(profil, minderTag, []), datum_wirk: minderTag, kz: 69, netto_cent: 0, ust_cent: 0 - cent, betrag_cent: 0 - cent, rolle: 'ku_14c', status: 'information', regel_id: 'R-KOR-09', hinweise: ['HN_KU_14C_FIRMENKUNDE'], ereignis_id: `${ctx.id}-14c-berichtigung` }));
 }
 
 // KERN-26 (Kassenbuch, 12-steuer-vertiefung SB-3): Verkauf eines Mehrzweck-Gutscheins: keine Voranmeldung (nicht steuerbar, § 3 Abs. 15 UStG); EÜR beim
