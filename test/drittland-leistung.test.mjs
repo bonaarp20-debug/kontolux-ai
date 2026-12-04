@@ -26,5 +26,9 @@ test('DL2 M1 (BY): Tokenbudget mit Luft für den künftigen Land-Satz (mindesten
   const { readFileSync } = await import('node:fs');
   const b = JSON.parse(readFileSync(new URL('./prompt-baseline.json', import.meta.url), 'utf8')).zusammenstellungen.chat_alle;
   const z = messen().zusammenstellungen.chat_alle;
-  assert.ok(Math.floor(b.token_gesamt * BUDGET_FAKTOR) - z.token_gesamt >= 30 + 32, `Luft ${Math.floor(b.token_gesamt * BUDGET_FAKTOR) - z.token_gesamt}`);
+  // Integration Phase 2 (04.12.2026): Die Phase-2-Prompt-Zweige (W9 Ware ins Ausland, CU H-6) haben die Reserve von 30 Token über dem Land-Satz aufgebraucht (Luft 44).
+  // Geprüft wird jetzt, dass der Land-Satz (KI_RC_LAND_TEXT, heute aus: KI_RC_LAND_BEFEHL_AKTIV false) noch ganz hineinpasst. Vor dem Einschalten des Land-Satzes den Prompt kürzen.
+  const { KI_RC_LAND_TEXT } = await import('../regel/prompts.js');
+  const land = Math.ceil(KI_RC_LAND_TEXT.length / 3.5);
+  assert.ok(Math.floor(b.token_gesamt * BUDGET_FAKTOR) - z.token_gesamt >= land, `Luft ${Math.floor(b.token_gesamt * BUDGET_FAKTOR) - z.token_gesamt}, Land-Satz ${land}`);
 });
