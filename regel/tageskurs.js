@@ -14,6 +14,7 @@ import { aktuellPfad } from './steuerprofil.js';
 import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
 import { FEATURE_TAGESKURS, TAGESKURS_GESTATTUNG_PFAD, KLAERUNG_ART_FREMD, TAGESKURS_TEXT_ANFANG, tageskursText } from './fremd-klaeren.js';
 import { altFestMonate, inAltFestMonat } from './klaerung-altmonat.js'; // CU M-2: alte Monatsabschlüsse
+import { BMF_WAEHRUNGEN } from './ust-kurse.js';
 import * as Steuerkern from '../steuerkern/index.js';
 
 export const TAGESKURS_AKTION = 'tageskurs_gestattung';
@@ -108,6 +109,15 @@ async function wartendeLaden(fs, uid, waehrung, max = Infinity) {
   return { liste: out, unvollstaendig };
 }
 
+// CU S-3: Weg nach Ablehnung oder Rückzug, je nachdem, ob das BMF einen Monatskurs veröffentlicht. Ohne BMF-Kurs gibt es keinen gesetzlichen Kurs (CK 3.1): die Belege bleiben gebucht
+// und markiert (zählen noch nicht), ein neuer Antrag ist möglich, und eine spätere Gestattung trägt sie nach. Kern-Wunsch W-9 (vorsichtig melden statt ausschließen) offen bei K/Jona.
+export function ablehnungsWeg(waehrung) {
+  const bmf = BMF_WAEHRUNGEN.includes(waehrung);
+  return { bmf_kurs: bmf, weg: bmf
+    ? 'Für diese Währung gilt der Monatskurs des Bundesministeriums der Finanzen: Nimm die Klärung je Beleg zurück und kläre ihn ohne Tageskurs neu.'
+    : 'Für diese Währung gibt es keinen Monatskurs des Bundesministeriums der Finanzen. Die Belege bleiben gebucht und markiert und zählen noch nicht. Du kannst den Tageskurs neu beantragen (zum Beispiel mit einem anderen Nachweis oder ab einem späteren Monat); mit der Gestattung trägt Kontolux ihn an diesen Belegen nach.' };
+}
+
 export async function regelTageskursGestattung(body, env, cors = {}, deps = {}) {
   const gp = grundpruefung(body, { anfrageIdPflicht: true });
   if (gp) return fehlerAntwort(gp === 'NICHT_ANGEMELDET' ? 401 : 400, gp, cors);
@@ -155,7 +165,7 @@ export async function regelTageskursGestattung(body, env, cors = {}, deps = {}) 
     await fs.commit([gWrite, ...writes, ...audit.writes]);
     nachgetragen = nachgetragen.sort();
     return antwort({ ok: true, code: 'gespeichert', waehrung: body.waehrung, status: st.daten.status, ...(body.schritt === 'gestattet' ? { nachgetragen, gesperrt: gesperrt.sort() } : {}),
-      ...(body.schritt === 'abgelehnt' || body.schritt === 'zurueckgezogen' ? { wartende_belege: wartende.map((w) => w.id).sort() } : {}),
+      ...(body.schritt === 'abgelehnt' || body.schritt === 'zurueckgezogen' ? { wartende_belege: wartende.map((w) => w.id).sort(), ...ablehnungsWeg(body.waehrung) } : {}),
       ...(unvollstaendig ? { unvollstaendig: true, weg: body.schritt === 'gestattet' ? 'Es warten noch weitere Belege. Bitte „gestattet“ erneut speichern, bis keine mehr offen sind.' : 'Die Liste ist nicht vollständig. Nimm die genannten Klärungen zurück und speichere den Schritt erneut.' } : {}) }, 200, cors);
   } catch (err) {
     if (err instanceof FirestoreFehler && (err.klasse === 'PARALLEL' || err.art === 'konflikt')) return fehlerAntwort(409, 'PARALLELER_AUFRUF', cors);
