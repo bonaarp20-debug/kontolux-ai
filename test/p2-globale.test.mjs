@@ -45,7 +45,8 @@ test('Global-e Erkennung mit Schalter: Euro und Inland, Euro und Auslandskunde, 
   for (const extra of [{}, { shipping_address: { country_code: 'US' }, billing_address: { country_code: 'US' } }, { currency: 'USD', presentment_currency: 'USD' }]) {
     bereit(['plattform', 'global_e']);
     const d = (await shopify(bestellung(8002, extra))).d;
-    assert.deepEqual([d.global_e && d.global_e.status, d.global_e && d.global_e.betrag_shop_cent], ['verdacht', 5000], JSON.stringify(extra));
+    const fremd = extra.currency === 'USD'; // CU M-1: kein Shop-Betrag in Fremdwährung (wäre USD als Euro)
+    assert.deepEqual([d.global_e && d.global_e.status, d.global_e && d.global_e.betrag_shop_cent, d.global_e && d.global_e.fremdwaehrung], ['verdacht', fremd ? undefined : 5000, fremd ? true : undefined], JSON.stringify(extra));
     assert.equal(d.ust_unklar, true);
     assert.match(d.buchungstext, /vermutlich über Global-e/);
     assert.doesNotMatch(d.buchungstext, /Managed Markets/i);
@@ -106,4 +107,24 @@ test('Global-e: nur an Belegen mit Marke verdacht (sonst 409 kein_global_e_verda
   const w = welt({ beleg: { ...BELEG(), global_e: undefined } });
   assert.equal((await w.rufe({ entscheidung: 'ja' })).json.grund, 'kein_global_e_verdacht');
   for (const x of [{ entscheidung: 'vielleicht' }, { entscheidung: 'ja', betrag_cent: 0 }, { entscheidung: 'kein', betrag_cent: 100 }, { entscheidung: 'ja', x: 1 }]) assert.equal((await w.rufe(x)).status, 400, JSON.stringify(x));
+});
+
+const FREMD_TEXT = 'Fremdwährung: 50,00 USD, nicht in Euro umgerechnet, bitte prüfen. · Einnahme in USD: nicht in Euro umgerechnet. Der Beleg zählt vorerst nicht in Gewinn und Umsatz, bis die Umrechnung verfügbar ist.';
+const BELEG_USD = () => ({ ...BELEG(), mwst_satz: 'keine', buchungstext: `Shopify-Bestellung #8002 · ${FREMD_TEXT} · ${HINWEIS}`, global_e: { status: 'verdacht', quelle: 'shopify', fremdwaehrung: true } });
+
+test('CU M-1: Global-e in Fremdwährung: „Ja“ nur mit Euro-Betrag vom Nutzer (sonst 409 fremdwaehrung_betrag_noetig), Fremdwährungshinweis danach weg; „Kein“ lässt ust_unklar stehen', async () => {
+  let w = welt({ beleg: BELEG_USD() });
+  assert.deepEqual([(await w.rufe({ entscheidung: 'ja' })).json.grund, w.fs.lies(P('b1')).steuer], ['fremdwaehrung_betrag_noetig', undefined]);
+  const r = await w.rufe({ entscheidung: 'ja', betrag_cent: 4300 });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const d = w.fs.lies(P('b1'));
+  assert.deepEqual([d.steuer.steuerfall, d.betrag], ['A_INLAND_19', 43]);
+  assert.doesNotMatch(d.buchungstext, /nicht in Euro umgerechnet/);
+  // auch ohne Marke fremdwaehrung: Text oder Feld fremd genügen
+  w = welt({ beleg: { ...BELEG_USD(), global_e: { status: 'verdacht', quelle: 'shopify', betrag_shop_cent: 5000 } } });
+  assert.equal((await w.rufe({ entscheidung: 'ja' })).json.grund, 'fremdwaehrung_betrag_noetig');
+  w = welt({ beleg: BELEG_USD() });
+  assert.equal((await w.rufe({ entscheidung: 'kein' })).status, 200);
+  assert.deepEqual([w.fs.lies(P('b1')).ust_unklar, w.fs.lies(P('b1')).global_e.status], [true, 'nein']);
+  assert.match(w.fs.lies(P('b1')).buchungstext, /nicht in Euro umgerechnet/);
 });
