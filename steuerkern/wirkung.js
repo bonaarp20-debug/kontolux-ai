@@ -487,7 +487,7 @@ const STEUERFAELLE_GERECHNET = Object.freeze(['A_KU', 'A_INLAND_19', 'A_INLAND_7
 const ANLAGEGUT_VERDAECHTIG = Object.freeze(['Bürobedarf', 'Software/EDV/SaaS']);
 const KORREKTUR_GRUENDE_NICHT_UNTERSTUETZT = Object.freeze(['uneinbringlich', 'ust_falsch_ausgewiesen', 'geschenk_nachtraeglich', 'skonto']);
 const UST_ROLLEN_MIT_KZ = Object.freeze(['umsatz', 'anzahlung', 'minderung', 'vorsteuer', 'vorsteuer_minderung', 'rc_umsatz', 'rc_vorsteuer', 'nst_umsatz']);
-const UST_KZ_BEKANNT = Object.freeze([81, 86, 87, 66, 46, 84, 67, 45]); // 46/84/67 nur aus reverseChargeWirkung (Kern-Option rc_eingang), 45 nur aus ossWirkungen (Kern-Option oss)
+const UST_KZ_BEKANNT = Object.freeze([81, 86, 87, 66, 46, 84, 67, 45, 41, 43]); // 41/43: K1.4 (A_IG_LIEFERUNG, A_AUSFUHR) // 46/84/67 nur aus reverseChargeWirkung (Kern-Option rc_eingang), 45 nur aus ossWirkungen (Kern-Option oss)
 const satzOk = (x) => x === null || x === undefined || (Number.isSafeInteger(x) && x >= 0 && x <= 10000);
 
 // TR3-kern (Entscheidung 13.11.2026, Welle 3, offene Frage "Software/SaaS über 800 EUR"): Cloud- und Software-Abonnements sind regelmäßig laufende
@@ -1146,6 +1146,21 @@ export function belegWirkungen(beleg, profil, optionen) {
       for (const z of aktiveZahlungen(s)) {
         out.push(mk(ctx, { welt: 'euer', periode: String(jahrVon(z.datum)), datum_wirk: z.datum, kz: null, betrag_cent: z.betrag_cent, netto_cent: z.betrag_cent, rolle: s.richtung === 'ausgang' ? 'einnahme' : 'ausgabe', spalte: s.richtung === 'ausgang' ? 'einnahme' : 'ausgabe', status: 'unbekannt', regel_id: 'R-EUER-35', unsicher: true, ereignis_id: z.id }));
       }
+    } else if (K7_FAELLE.includes(sf)) {
+      // KERN-30 (K1.4): ig. Lieferung (Kz 41) und Ausfuhr (Kz 43) nur mit allen Pflichtangaben, sonst ausgeschlossen mit Hinweis (EÜR-Zahlung als Lücke)
+      const fehlt = KORREKTUR_ARTEN.includes(s.beleg_art) ? 'ausland_ware_korrektur' : auslandWareFehlt(beleg, s, profil);
+      if (fehlt) {
+        ctx.beleg_status = 'ausgeschlossen';
+        const hk = sf === 'A_IG_LIEFERUNG' ? 'HN_IG_LIEFERUNG_NACHWEIS' : 'HN_AUSFUHR_NACHWEIS';
+        if (!hinweise.includes(hk)) hinweise.push(hk);
+        const datum = KORREKTUR_ARTEN.includes(s.beleg_art) ? (istDatum(s.wirkdatum) ? s.wirkdatum : null) : (istObjekt(s.leistung) && istDatum(s.leistung.bis) ? s.leistung.bis : null);
+        const perA = datum ? ustPeriode(profil, datum, hinweise) : null;
+        out.push(mk(ctx, { welt: 'ust', periode: perA, datum_wirk: datum, rolle: 'hinweis', status: 'ausgeschlossen', regel_id: 'R-ZP-01', hinweis_detail: fehlt, euer_zahlungen: gesperrteZahlungen(s) }));
+        if (perA && !KORREKTUR_ARTEN.includes(s.beleg_art)) weitereHinweisWirkungen(s, profil, ctx, out, perA, { status: 'ausgeschlossen', regel_id: 'R-ZP-01', hinweis_detail: fehlt });
+      } else {
+        if (sf === 'A_IG_LIEFERUNG' && !hinweise.includes('HN_ZM_ZAHLENLISTE')) hinweise.push('HN_ZM_ZAHLENLISTE');
+        ausgangWirkungen(s, profil, ctx, out, opt);
+      }
     } else if (sf === 'FA_ZAHLUNG') {
       faWirkungen(s, profil, ctx, out);
     } else if (KORREKTUR_ARTEN.includes(s.beleg_art)) {
@@ -1424,7 +1439,7 @@ function ausgangWirkungen(s, profil, ctx, out, opt) {
   const skontoVor = skontoVorZ.some((x, zi) => x && skonto.je[zi]);
   const anteileAnz = teil || !skonto.je.some((x) => x) ? anteile
     : (skontoVor ? zahlungsAnteile(skontoAufteilung(gruppen, zahlungen.map((z, zi) => (skontoVorZ[zi] ? z : { ...z, skonto_cent: 0 }))).eff, zahlungen) : zahlungsAnteile(gruppen, zahlungen));
-  const istKz = (g) => (s.steuerfall === 'A_INLAND_0_PV' ? 87 : basisKz(g.satz_bp));
+  const istKz = (g) => (s.steuerfall === 'A_INLAND_0_PV' ? 87 : s.steuerfall === 'A_IG_LIEFERUNG' ? 41 : s.steuerfall === 'A_AUSFUHR' ? 43 : basisKz(g.satz_bp));
   const hinw = [];
   const ustW = (g, rolle, datum, netto, ust, regel, eid, kuAnzahlung) => {
     const per = ustPeriode(profil, datum, hinw);
@@ -1539,7 +1554,7 @@ function ausgangWirkungen(s, profil, ctx, out, opt) {
     }
     const jahr = String(jahrVon(z.datum));
     if (nettoS === 0 && ustS === 0) return;
-    if (s.steuerfall === 'A_INLAND_0_PV') {
+    if (s.steuerfall === 'A_INLAND_0_PV' || K7_FAELLE.includes(s.steuerfall)) { // K1.4: steuerfreie Warenlieferung ins Ausland: Zeile 16 Kz 103
       out.push(mk(ctx, { welt: 'euer', periode: jahr, datum_wirk: z.datum, kz: 103, netto_cent: nettoS, betrag_cent: nettoS, rolle: 'einnahme', spalte: 'einnahme', satz_bp: 0, regel_id: 'R-EUER-03', ereignis_id: z.id }));
       return;
     }
@@ -1678,6 +1693,38 @@ function kuWirkungen(s, profil, ctx, out) {
       regel_id: nachWechsel ? 'R-EUER-03' : 'R-EUER-01', hinweise: nachWechsel ? ['HN_KU_UMSATZ_NACH_WECHSEL'] : [], ereignis_id: z.id,
     }));
   });
+}
+
+// KERN-30 (K1.4, CK L2): Pflichtangaben der steuerfreien Warenlieferung. ig. Lieferung: Abnehmer in einem anderen EU-Land mit USt-IdNr. dieses Landes (nicht DE),
+// eigene USt-IdNr., Bestätigung des Gelangensnachweises (§ 6a Abs. 1 S. 1 Nr. 1 bis 4, Abs. 3 UStG; §§ 17a, 17b UStDV). Ausfuhr: Abnehmerland außerhalb der EU,
+// Bestätigung des Ausfuhrnachweises (§ 6 Abs. 4 UStG; §§ 8 bis 10 UStDV). Beide: Regelbesteuerung am Tag der Leistung (§ 19 Abs. 1 S. 2 UStG), keine Steuer
+// ausgewiesen. Ergebnis: null (vollständig) oder der Grund 'ausland_ware_...'.
+const K7_FAELLE = Object.freeze(['A_IG_LIEFERUNG', 'A_AUSFUHR']);
+const textOk = (x) => typeof x === 'string' && x.trim() !== '';
+export function auslandWareFehlt(beleg, s, profil, ohneStatus) { // ohneStatus: nur für zm.js ohne Profil
+  if (s.richtung !== 'ausgang') return 'ausland_ware_richtung';
+  const bis = istObjekt(s.leistung) && istDatum(s.leistung.bis) ? s.leistung.bis : null;
+  if (bis === null) return 'ausland_ware_leistung_fehlt';
+  if (ohneStatus !== true && statusAm(profil, bis).status !== 'regel') return 'ausland_ware_kleinunternehmer';
+  const pos = Array.isArray(s.positionen) ? s.positionen : [];
+  if (!istObjekt(s.summe) || s.summe.ust_cent !== 0 || pos.some((p) => !istObjekt(p) || p.ust_cent !== 0)) return 'ausland_ware_steuer_ausgewiesen';
+  const gp = istObjekt(s.gegenpartei) ? s.gegenpartei : {};
+  const land = textOk(gp.land) ? gp.land.trim().toUpperCase() : null;
+  if (land === null) return 'ausland_ware_land_fehlt';
+  const lage = anbieterLage(land, gp.gebiet);
+  const b = istObjekt(beleg.bestaetigung) ? beleg.bestaetigung : {};
+  if (s.steuerfall === 'A_IG_LIEFERUNG') {
+    if (lage !== 'eu') return 'ausland_ware_land_nicht_eu';
+    const uid = textOk(gp.ust_id) ? gp.ust_id.replace(/[\s.\-]/g, '').toUpperCase() : null;
+    if (uid === null) return 'ausland_ware_ust_id_fehlt';
+    if (uid.startsWith('DE')) return 'ausland_ware_ust_id_deutsch';
+    if (!textOk(beleg.eigene_ust_id)) return 'ausland_ware_eigene_ust_id_fehlt';
+    if (b.gelangensnachweis !== true) return 'ausland_ware_gelangensnachweis_fehlt';
+    return null;
+  }
+  if (lage !== 'drittland') return 'ausland_ware_land_nicht_drittland';
+  if (b.ausfuhrnachweis !== true) return 'ausland_ware_ausfuhrnachweis_fehlt';
+  return null;
 }
 
 // KERN-30 (K1.3, CK L3): Steuerausweis eines Kleinunternehmers ist ein unrichtiger Steuerausweis nach § 14c Abs. 1 UStG (UStAE 14c.1 Abs. 2 S. 1, Stand 13.11.2026,
