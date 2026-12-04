@@ -39,7 +39,7 @@ export async function regelAdminFeatures(request, authHeader, env, cors = {}, de
       if (!FEATURE_NAME_MUSTER.test(k) || !(v === null || FEATURE_WERTE.includes(v))) return antwort({ ok: false, fehler: [{ code: 'FEATURE_UNGUELTIG', name: String(k).slice(0, 40) }] }, 400, cors);
       if (v === null) delete features[k]; else features[k] = v;
     }
-    // W3 Fix 3: Kontenliste je Kassen-Funktion; bleibt bei jedem Schreiben erhalten (sonst verlöre eine Änderung von features sie still)
+    // W3 Fix 3: Kontenliste je Funktion aus FEATURES_KONTEN_NAMEN; bleibt bei jedem Schreiben erhalten (sonst verlöre eine Änderung von features sie still)
     if (body.features_konten !== undefined && !istObjekt(body.features_konten)) return antwort({ ok: false, fehler: [{ code: 'FEATURES_KONTEN_UNGUELTIG' }] }, 400, cors);
     const konten = { ...(basis.features_konten || {}) };
     for (const [k, v] of Object.entries(body.features_konten || {})) {
