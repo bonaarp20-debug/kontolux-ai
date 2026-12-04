@@ -120,7 +120,7 @@ async function wartendeLaden(fs, uid, waehrung, max = Infinity) {
 }
 
 // CU S-3: Weg nach Ablehnung oder Rückzug, je nachdem, ob das BMF einen Monatskurs veröffentlicht. Ohne BMF-Kurs gibt es keinen gesetzlichen Kurs (CK 3.1): die Belege bleiben gebucht
-// und markiert (zählen noch nicht), ein neuer Antrag ist möglich, und eine spätere Gestattung trägt sie nach. Kern-Wunsch W-9 (vorsichtig melden statt ausschließen) offen bei K/Jona.
+// und markiert (zählen noch nicht), ein neuer Antrag ist möglich, und eine spätere Gestattung trägt sie nach. Kern-Wunsch W-9 (melden statt ausschließen) mit Schalter tageskurs_abgelehnt, siehe unten.
 // PHASE2-L2 Punkt 7 (W-9, Schalter tageskurs_abgelehnt): Beleg einer Währung ohne BMF-Kurs nach Ablehnung markieren (fremd.ohne_gestattung); der Kern rechnet ihn dann mit dem
 // belegten Tageskurs (HN_KURS_OHNE_GESTATTUNG). Ergebnis { write } | { gesperrt: true } | null (Kern rechnet nicht: nichts schreiben).
 export function ohneGestattungBauen(uid, id, dok, datum, profil, optionen, festPerioden) {
