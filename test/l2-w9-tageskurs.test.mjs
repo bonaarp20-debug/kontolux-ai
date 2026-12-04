@@ -89,6 +89,7 @@ test('CY M-2: gemeldete Belege stehen nicht in wartende_belege', async () => {
   await w.antrag(BEANTRAGT); await w.klaeren(ANG(), BEST);
   const a = await w.antrag({ schritt: 'abgelehnt', waehrung: 'AED' });
   assert.deepEqual(a.json.gemeldet, ['b1']); assert.deepEqual(a.json.wartende_belege, []);
+  assert.doesNotMatch(w.fs.lies(P('b1')).buchungstext, /wartet auf Zustimmung/);
 });
 test('CY M-3: „abgelehnt“ ist wiederholbar und meldet später freigewordene Belege; ohne Schalter bleibt es beim Zustand', async () => {
   const w = welt({ features: AN });
@@ -126,5 +127,5 @@ test('CY H-4: ändern sich schon gemeldete (abgegebene) Zeiträume, nennt die An
   assert.deepEqual(a.json.gemeldet, ['b1']);
   assert.ok(a.json.perioden_geaendert.includes('ust-2026-Q4'), JSON.stringify(a.json));
   assert.deepEqual(a.json.berichtigung, ['ust-2026-Q4']);
-  assert.match(a.json.weg, /berichtigte Voranmeldung/);
+  assert.match(a.json.berichtigung_weg, /4. Quartal 2026 ist eine Abgabe vermerkt: Gib dafür in Mein ELSTER eine berichtigte Voranmeldung ab/);
 });
