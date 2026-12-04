@@ -489,7 +489,7 @@ export function ustvaFuer(wirkungen, profil, periode, optionen) {
     },
     unvollstaendig,
     ausgeschlossene: ausg,
-    nicht_berechnet: nichtBerechnet(tabelle, ausg.map((a) => (a.beleg_id === null || a.beleg_id === undefined ? null : (steuerfallVon.get(a.beleg_id) || null))), alle.includes('W_KU_GRENZE_UEBERSCHRITTEN'), kz48Cent_ !== null, [...(kernOpt.rc_eingang ? [30, 32, 41] : []), ...(kernOpt.uneinbringlichkeit ? [51, 52] : []), ...(kernOpt.oss && !ausg.some((a) => steuerfallVon.get(a.beleg_id) === 'A_NICHT_STEUERBAR_DRITTLAND_B2B_DL') ? [36] : [])], k48sf.hat), // KERN-C: Z.36 nur dann berechnet, wenn kein B2B-Drittlandsfall (Kz 45, Stufe 3b) offen ist
+    nicht_berechnet: nichtBerechnet(tabelle, ausg.map((a) => (a.beleg_id === null || a.beleg_id === undefined ? null : (steuerfallVon.get(a.beleg_id) || null))), alle.includes('W_KU_GRENZE_UEBERSCHRITTEN'), kz48Cent_ !== null, [...(kernOpt.rc_eingang ? [30, 32, 41] : []), ...(kernOpt.uneinbringlichkeit ? [51, 52] : []), ...(k41.hat ? [19] : []), ...(k43.hat ? [22] : []), ...(kernOpt.oss && !ausg.some((a) => steuerfallVon.get(a.beleg_id) === 'A_NICHT_STEUERBAR_DRITTLAND_B2B_DL') ? [36] : [])], k48sf.hat), // KERN-C: Z.36 nur dann berechnet, wenn kein B2B-Drittlandsfall (Kz 45, Stufe 3b) offen ist
     ...(hat65 ? { kz65_vorschlag: vorschlag65, kz65_variante: variante65 } : {}),
     hinweise: alle,
     warnungen: alle.filter((c) => c.startsWith('W_')),

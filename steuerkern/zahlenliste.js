@@ -78,7 +78,7 @@ function datumText(d) { return istDatum(d) ? `${d.slice(8, 10)}.${d.slice(5, 7)}
 // ---------------------------------------------------------------------------------------------
 // Umsatzsteuer-Voranmeldung
 // ---------------------------------------------------------------------------------------------
-const BASIS_ZEILEN = Object.freeze([13, 14, 15, 23, 30, 32, 36, 51]); // 30/32/51: KERN-B (§ 13b Kz 46/84, Kz 50); 36: KERN-C4 (Kz 45, nur mit Option oss); nur wenn der Kern sie liefert
+const BASIS_ZEILEN = Object.freeze([13, 14, 15, 19, 22, 23, 30, 32, 36, 51]); // 19/22: KERN-30 K1.4 (Kz 41/43, Gate 1); 30/32/51: KERN-B (§ 13b Kz 46/84, Kz 50); 36: KERN-C4 (Kz 45, nur mit Option oss); nur wenn der Kern sie liefert
 const RC_ZEILEN = Object.freeze([30, 32]); // Steuer Kz 47/85 trägt der Nutzer in Euro und Cent ein (keine Berechnung aus der vollen Euro-Basis)
 const STEUER_ZEILEN = Object.freeze([13, 14]);
 const SUMMEN_SCHLUESSEL = Object.freeze({ 37: 'z37_cent', 45: 'z45_cent', 48: 'z48_cent', 50: 'z50_cent' });
