@@ -13,6 +13,7 @@ const verkauf = () => zeile({ ref: 'txn_TEST_0001', brutto: 11900, gebuehr: -119
 const best = { gebuehr_steuerart: { wert: 'DE_UST_AUSGEWIESEN', hinweis_version: '2026-11-1', gebuehr_summe_cent: 1190 } };
 const zieh = () => ({ aktion: 'zurueckziehen', anfrage_id: anfrageId('TEST_w4'), userId: UID, token: 'TESTTOKEN', plattform: 'stripe', konto_ref: 'standard', import_id: IMP, tag: TAG });
 
+// Die App-Korrektur des Helfers ist unbezahlt: sie wirkt nur in der Umsatzsteuer (keine EÜR-Zahlung), darum nur ust-Zeiträume.
 async function mitKorrektur(config, wirkdatum, fest = []) {
   const fs = welt({ config, steuerart: 'DE_UST_AUSGEWIESEN' });
   fs.setze(P.beleg('beleg_webhook_TEST_0001'), ORIG);
@@ -32,13 +33,13 @@ test('W4 Schalter an: 409 korrektur_vorhanden nennt je Korrektur die Zeiträume 
   const r = await post(fs, zieh());
   assert.deepEqual([r.status, r.j.grund], [409, 'korrektur_vorhanden']);
   assert.deepEqual(r.j.korrekturen, ['beleg_app_W4']);
-  assert.deepEqual(r.j.korrektur_zeitraeume, [{ id: 'beleg_app_W4', zeitraeume: ['euer-2027-01', 'ust-2027-Q1'], festgeschrieben: ['ust-2027-Q1'], weg: 'entsperren' }]);
+  assert.deepEqual(r.j.korrektur_zeitraeume, [{ id: 'beleg_app_W4', zeitraeume: ['ust-2027-Q1'], festgeschrieben: ['ust-2027-Q1'], weg: 'entsperren' }]);
 });
 
 test('W4 Schalter an, Korrektur in offenem Zeitraum: festgeschrieben leer, Weg löschen', async () => {
   const fs = await mitKorrektur(AN, '2026-12-20');
   const r = await post(fs, zieh());
-  assert.deepEqual(r.j.korrektur_zeitraeume, [{ id: 'beleg_app_W4', zeitraeume: ['euer-2026-12', 'ust-2026-Q4'], festgeschrieben: [], weg: 'loeschen' }]);
+  assert.deepEqual(r.j.korrektur_zeitraeume, [{ id: 'beleg_app_W4', zeitraeume: ['ust-2026-Q4'], festgeschrieben: [], weg: 'loeschen' }]);
 });
 
 test('W4 Rückfall: ohne Schalter (fehlt, aus, Konto nicht auf der Liste) ist die Antwort byte-gleich zu heute (kein neues Feld)', async () => {
