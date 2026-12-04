@@ -441,10 +441,15 @@ const KATALOG = {
   WEBHOOK_SATZ_BEI_KU_IGNORIERT: H('hinweis', 'Die Plattform hat einen Steuersatz geliefert, im Steuerprofil gilt aber die Kleinunternehmerregelung; der Satz wurde nicht übernommen.', 'R-PR-02', '§ 19 Abs. 1 UStG; Konzept 3.8.6', 'B'),
   WECHSELDATUM_FEHLT: H('profil', 'Für den Wechsel des Steuerstatus fehlt das Datum. Bitte trage es im Steuerprofil ein.', 'R-HN-04', 'Konzept 3.8.3', 'T'),
 
+  // --- KERN-30 K1.1 (Szenario B) und K1.2 (v1-Altweg): echte Texte mit Weg in der App (wirkung.js berichtSonderWirkung). Rechtsgrund: berichtigt wird nur, was zuvor
+  // angemeldet war (§ 17 Abs. 1 UStG, docs/quellen/ustg-17.md); ein zurückgezogener Bericht-Import war ein Erfassungsfehler und ist nicht mehr angemeldet.
+  HN_BEZUG_ZURUECKGEZOGENER_BERICHT: H('hinweis', 'Diese Korrektur bezieht sich auf einen Bericht-Import, den du zurückgezogen hast. Der Import zählt nicht mehr, darum rechnet Kontolux auch die Korrektur nicht mit; der Zeitraum des Imports bleibt unverändert. So löst du es: Lösche die Korrektur im Belegarchiv (liegt sie in einem festgeschriebenen Monat, entsperre ihn vorher). Gehört sie zu einem echten Verkauf oder Einkauf, erfasse sie danach neu zu diesem Beleg.', 'R-ZP-11', '§ 17 Abs. 1 UStG', 'B'),
+  HN_ALT_STORNO_BERICHTBELEG: H('hinweis', 'Diese Storno-Rechnung bezieht sich auf einen Beleg aus einem Plattform-Bericht-Import. Solche Belege nimmst du nicht per Storno zurück, sondern indem du den Import zurückziehst. Kontolux rechnet die Storno-Rechnung darum nicht mit, der Bericht-Beleg zählt weiter. So löst du es: War der Import falsch, zieh den Tag im Bericht-Import unter „Frühere Importe“ zurück. Lösche danach die Storno-Rechnung im Belegarchiv (liegt sie in einem festgeschriebenen Monat, entsperre ihn vorher).', 'R-ZP-11', '§ 17 Abs. 1 UStG', 'B'),
+
   // --- PHASE2-P0 (Kern-Schnittstelle -30, docs/phase2/kern30-schnittstelle.md): reservierte Codes mit Platzhaltertext. Kein Kern-Weg gibt sie heute aus.
   // Das zuständige Paket ersetzt den Text (mit Weg in der App und Fundstelle) und nimmt den Code aus HINWEIS_PLATZHALTER_KERN30 (Freeze K1.6: Liste leer).
   ...platzhalter30([
-    ['HN_BEZUG_ZURUECKGEZOGENER_BERICHT', '§ 17 Abs. 1 UStG'], ['HN_ALT_STORNO_BERICHTBELEG', '§ 17 Abs. 1 UStG'], ['HN_KU_14C_FIRMENKUNDE', '§ 14c Abs. 2 UStG'],
+    ['HN_KU_14C_FIRMENKUNDE', '§ 14c Abs. 2 UStG'],
     ['HN_IG_LIEFERUNG_NACHWEIS', '§ 4 Nr. 1 Buchst. b, § 6a UStG'], ['HN_AUSFUHR_NACHWEIS', '§ 4 Nr. 1 Buchst. a, § 6 UStG'], ['HN_ZM_ZAHLENLISTE', '§ 18a UStG'],
     ['HN_KURS_TAGESKURS_GESTATTET', '§ 16 Abs. 6 S. 3 UStG'], ['HN_GUTSCHEIN_MEHRZWECK_BESTAETIGT', '§ 3 Abs. 15 UStG'], ['HN_GRUPPE_UNVOLLSTAENDIG', 'Konzept BP-k3 (E-K3-4 c)'],
     ['HN_GRUPPE_SUMME_ABWEICHEND', 'Konzept BP-k3 (E-K3-4 c)'], ['HN_KORREKTUR_REST_ANTEILIG', '§ 17 Abs. 1 UStG'], ['HN_STEUERFREI_4_8_29', '§ 4 Nr. 8 bis 29 UStG'],

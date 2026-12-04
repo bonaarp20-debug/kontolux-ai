@@ -577,7 +577,8 @@ export const STEUERFAELLE = frieren({
 
 export const SPERRGRUENDE = Object.freeze(['ig_lieferung', 'ausfuhr', 'dreieck', 'ig_erwerb', 'einfuhr', '13b_inland', 'oss_b2c', 'differenzbesteuerung', 'landwirt_24', 'steuerfrei_nr_8_29', 'option_9', 'mischnutzung', 'gebaeude_15_1b', 'ust_ausgewiesen_ku_14c', 'ausland_vorsteuer', 'fremdwaehrung_ohne_kurs', 'nicht_eur', 'leistungsort_sonderregeln', 'lager_ausland', 'ioss_einfuhr']);
 
-export const UNBEKANNT_GRUENDE = Object.freeze(['satz_fehlt', 'mwst_keine_mehrdeutig', 'reverse_charge_herkunft', 'auslandskunde', 'datum_fehlt', 'netto_fehlt', 'steuerfall_nicht_gewaehlt', 'land_widerspruch', 'b2b_status_unklar']);
+export const UNBEKANNT_GRUENDE = Object.freeze(['satz_fehlt', 'mwst_keine_mehrdeutig', 'reverse_charge_herkunft', 'auslandskunde', 'datum_fehlt', 'netto_fehlt', 'steuerfall_nicht_gewaehlt', 'land_widerspruch', 'b2b_status_unklar',
+  'bezug_auf_zurueckgezogenen_bericht', 'alt_storno_auf_berichtbeleg']); // KERN-30 K1.1, K1.2 (freigeschaltet aus UNBEKANNT_GRUENDE_KERN30)
 
 // ---------------------------------------------------------------------------------------------
 // PHASE2-P0 (Kern-Schnittstelle -30, docs/integrationen-analyse/CI-phase2-ausfuehrungsplan.md 3.3; Beschreibung docs/phase2/kern30-schnittstelle.md).
@@ -611,6 +612,7 @@ export const KZ69_PFAD_KERN30 = frieren({
   euer: L_OFFEN('L3'), quelle: L_OFFEN('L3'), konfidenz: 'C', freigeschaltet: false,
 });
 // Neue Gründe für UNBEKANNT (K1.1, K1.2, K2.1); Texte in hinweise.js GRUND_TEXTE.
+// K1.1/K1.2 sind freigeschaltet (stehen in UNBEKANNT_GRUENDE); die Liste bleibt die Schnittstelle aller vier Namen.
 export const UNBEKANNT_GRUENDE_KERN30 = Object.freeze(['bezug_auf_zurueckgezogenen_bericht', 'alt_storno_auf_berichtbeleg', 'gruppe_unvollstaendig', 'gruppe_summe_abweichend']);
 // Neuer Zahlungskanal (K2.1, Einlösung eines Mehrzweck-Gutscheins außerhalb des Tagesabschlusses). Nicht in beleg.js KANAELE: heute bleibt er KANAL_UNBEKANNT.
 export const KANAL_GUTSCHEIN_EINLOESUNG = 'gutschein_einloesung';

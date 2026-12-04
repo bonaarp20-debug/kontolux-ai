@@ -3053,9 +3053,13 @@ function berichtStornoSpiegelt(s, os) {
   return istObjekt(ss) && istObjekt(so) && istCent(ss.netto_cent) && istCent(ss.ust_cent) && istCent(ss.brutto_cent) && istCent(so.netto_cent) && istCent(so.ust_cent) && istCent(so.brutto_cent)
     && ss.netto_cent + so.netto_cent === 0 && ss.ust_cent + so.ust_cent === 0 && ss.brutto_cent + so.brutto_cent === 0;
 }
+// KERN-30 (K1.1, Szenario B, CI 3.1): Eine lebende Korrektur auf Original oder Gegenbeleg eines Paars kann es nur NACH dem Rückzug geben (der Worker lehnt den Rückzug
+// bei vorhandener Korrektur mit 409 korrektur_vorhanden ab) oder aus einer alten App-Fassung. Kern -29 ließ dann das ganze Paar stehen: der zurückgezogene Zeitraum
+// änderte sich rückwirkend und die Korrektur minderte ein zweites Mal. Kern -30: das Paar bleibt neutral, die Korrektur ist UNBEKANNT (Grund
+// bezug_auf_zurueckgezogenen_bericht) im Zeitraum ihres Wirkdatums, ohne Betrag. Ergebnis { neutral: Set Beleg, haengend: Set Beleg-ID }.
 function berichtStornoPaare(belege) {
   const mit = (b) => istObjekt(b) && istObjekt(b.steuer) && typeof b.id === 'string' && b.id !== '';
-  if (!belege.some((b) => mit(b) && b.id.startsWith(BERICHT_STORNO_PRAEFIX))) return new Set(); // Rückfall: ohne beleg_pbs_ nichts zu tun
+  if (!belege.some((b) => mit(b) && b.id.startsWith(BERICHT_STORNO_PRAEFIX))) return { neutral: new Set(), haengend: new Set() }; // Rückfall: ohne beleg_pbs_ nichts zu tun
   const zaehler = new Map();
   const nachId = new Map();
   for (const b of belege) {
@@ -3081,34 +3085,64 @@ function berichtStornoPaare(belege) {
     jeOriginal.set(key, (jeOriginal.get(key) || 0) + 1);
   }
   for (const [b, o] of [...kandidaten]) if (jeOriginal.get(o.id) > 1) kandidaten.delete(b); // zwei Stornos auf dasselbe Original: keines hebt auf
-  // Eine andere lebende Korrektur auf Original oder Storno bliebe hängen (sie bezieht sich auf einen Beleg ohne Wirkung): dann bleibt das Paar wie im Kern -28.
-  for (let geaendert = true; geaendert;) {
-    geaendert = false;
-    const neutral = new Set();
-    for (const [b, o] of kandidaten) { neutral.add(b); neutral.add(o); }
-    for (const [b, o] of [...kandidaten]) {
-      const haengt = belege.some((x) => mit(x) && x !== b && !neutral.has(x) && x.steuer.wirkungslos !== true && KORREKTUR_ARTEN.includes(x.steuer.beleg_art) && (bezugVon(x.steuer) === o.id || bezugVon(x.steuer) === b.id));
-      if (haengt) { kandidaten.delete(b); geaendert = true; }
-    }
-  }
   const neutral = new Set();
-  for (const [b, o] of kandidaten) { neutral.add(b); neutral.add(o); }
-  return neutral;
+  const ziele = new Set();
+  for (const [b, o] of kandidaten) { neutral.add(b); neutral.add(o); ziele.add(b.id); ziele.add(o.id); }
+  const haengend = new Set();
+  for (const x of belege) {
+    if (mit(x) && !neutral.has(x) && x.steuer.wirkungslos !== true && KORREKTUR_ARTEN.includes(x.steuer.beleg_art) && ziele.has(bezugVon(x.steuer))) haengend.add(x.id);
+  }
+  return { neutral, haengend };
 }
 function berichtStornoNeutralisieren(belege) {
-  const neutral = berichtStornoPaare(belege);
-  if (neutral.size === 0) return belege; // dieselbe Liste: ohne Paar ändert sich nichts
-  return belege.map((b) => (neutral.has(b) ? { ...b, steuer: { ...b.steuer, wirkungslos: true } } : b));
+  const { neutral, haengend } = berichtStornoPaare(belege);
+  if (neutral.size === 0) return { liste: belege, haengend }; // dieselbe Liste: ohne Paar ändert sich nichts
+  return { liste: belege.map((b) => (neutral.has(b) ? { ...b, steuer: { ...b.steuer, wirkungslos: true } } : b)), haengend };
 }
 // IDs der Belege, die ein Paar bilden (Berichtbeleg und Storno-Gegenbeleg, die sich aufheben). Für Auswertungen außerhalb des Kerns, die dieselbe Paarbildung brauchen (DATEV-Export des Workers).
 export function berichtStornoPaarIds(belege) {
   if (!Array.isArray(belege)) return [];
-  return [...berichtStornoPaare(belege)].map((b) => b.id).sort();
+  return [...berichtStornoPaare(belege).neutral].map((b) => b.id).sort();
+}
+
+// KERN-30 (K1.2, v1-Altweg, Messung M1): Die alte App storniert einen Beleg über eine eigene Storno-Rechnung (Altbeleg typ 'storno', normalisiereAlt: beleg_art storno,
+// herkunft.weg migration, bezug.storniert_beleg_id = Rechnungsnummer des Originals). Zeigt sie auf die Rechnungsnummer (oder ID) eines Berichtbelegs (beleg_pb_/beleg_pbs_,
+// herkunft.weg plattformbericht), rechnet sie nie (auch nicht als Rückabwicklung nach Festschreibung): UNBEKANNT mit Grund alt_storno_auf_berichtbeleg im Zeitraum ihres
+// Datums, ohne Betrag. Den Bericht nimmt nur der Rückzug zurück (Paar). Das Original wirkt weiter (drift.js belegFuerKern). Ergebnis: Set Beleg-ID.
+function altStornoAufBerichtbeleg(belege) {
+  const ziele = new Set();
+  for (const b of belege) {
+    if (!istObjekt(b) || !istObjekt(b.steuer) || typeof b.id !== 'string' || !(b.id.startsWith(BERICHT_BELEG_PRAEFIX) || b.id.startsWith(BERICHT_STORNO_PRAEFIX)) || !berichtWeg(b.steuer.herkunft)) continue;
+    ziele.add(b.id);
+    if (typeof b.steuer.rechnungsnr === 'string' && b.steuer.rechnungsnr !== '') ziele.add(b.steuer.rechnungsnr);
+  }
+  const out = new Set();
+  if (ziele.size === 0) return out; // Rückfall: ohne Berichtbeleg nichts zu tun
+  for (const b of belege) {
+    const s = istObjekt(b) ? b.steuer : null;
+    if (!istObjekt(s) || typeof b.id !== 'string' || b.id === '' || s.beleg_art !== 'storno' || !istObjekt(s.herkunft) || s.herkunft.weg !== 'migration') continue;
+    const key = istObjekt(s.bezug) ? s.bezug.storniert_beleg_id : null;
+    if (typeof key === 'string' && ziele.has(key)) out.add(b.id);
+  }
+  return out;
+}
+
+// K1.1/K1.2: offener Punkt ohne Betrag im Zeitraum des Wirkdatums (sonst des Rechnungsdatums des Altstornos). Ohne Datum: ohne Zeitraum (offen in jedem Zeitraum).
+function berichtSonderWirkung(b, profil, haengt) {
+  const s = b.steuer;
+  const grund = haengt ? 'bezug_auf_zurueckgezogenen_bericht' : 'alt_storno_auf_berichtbeleg';
+  const hin = [haengt ? 'HN_BEZUG_ZURUECKGEZOGENER_BERICHT' : 'HN_ALT_STORNO_BERICHTBELEG'];
+  const datum = istDatum(s.wirkdatum) ? s.wirkdatum : (istDatum(s.rechnungsdatum) ? s.rechnungsdatum : null);
+  const per = datum ? ustPeriode(profil, datum, hin) : null;
+  return mk({ id: b.id, steuerfall: 'UNBEKANNT', beleg_status: 'unbekannt', hinweise: hin }, { welt: 'ust', periode: per, datum_wirk: datum, rolle: 'hinweis', status: 'unbekannt', regel_id: 'R-ZP-11', hinweis_detail: grund });
 }
 
 export function alleWirkungen(belege, profil, optionen) {
   if (!Array.isArray(belege)) return [];
-  const sortiert = berichtStornoNeutralisieren(belege.slice().sort(vergleicheBelege));
+  const { liste: sortiert, haengend } = berichtStornoNeutralisieren(belege.slice().sort(vergleicheBelege));
+  const altStorno = altStornoAufBerichtbeleg(sortiert); // K1.2
+  const sonderfall = (b) => istObjekt(b) && istObjekt(b.steuer) && typeof b.id === 'string'
+    && ((haengend.size > 0 && haengend.has(b.id) && KORREKTUR_ARTEN.includes(b.steuer.beleg_art)) || (altStorno.size > 0 && altStorno.has(b.id) && b.steuer.beleg_art === 'storno'));
   // N8: Eine Beleg-ID darf nur einmal vorkommen; bei Doppelungen würde alles doppelt gezählt: alle Belege dieser ID werden ausgeschlossen
   const idZaehler = new Map();
   for (const b of sortiert) {
@@ -3127,7 +3161,7 @@ export function alleWirkungen(belege, profil, optionen) {
   const OSS_KORR_OFFEN = ['oss_korrektur_spaet', 'oss_rueckzahlung_fehlt'];
   const ossKorr = (s) => istObjekt(s) && regelAn(optionen, 'oss') && (OSS_FAELLE.includes(s.steuerfall)
     || (s.steuerfall === 'UNBEKANNT' && istObjekt(s.oss) && istObjekt(s.oss.zuordnung) && OSS_KORR_OFFEN.includes(s.oss.zuordnung.grund)));
-  const korrekturen = vorbereitet.filter((b) => { const s = b && b.steuer; return istObjekt(s) && KORREKTUR_ARTEN.includes(s.beleg_art) && !ossKorr(s); });
+  const korrekturen = vorbereitet.filter((b) => { const s = b && b.steuer; return istObjekt(s) && KORREKTUR_ARTEN.includes(s.beleg_art) && !ossKorr(s) && !sonderfall(b); });
   const { aus: korrAusschluss, origVon } = korrekturPruefung(korrekturen.filter((b) => !doppelt(b)), originale, profil, optionen, new Set([...idZaehler].filter(([, n]) => n > 1).map(([k]) => k)));
   const kontext = korrekturKontext(korrekturen.filter((b) => !doppelt(b) && !korrAusschluss.has(b)), origVon, profil, optionen);
   // Erst alle Belege ohne Korrekturen, damit der Zeitraum des Originals bekannt ist (W_STORNO_ABGESCHLOSSENER_ZEITRAUM)
@@ -3140,6 +3174,7 @@ export function alleWirkungen(belege, profil, optionen) {
       continue;
     }
     if (istObjekt(s) && KORREKTUR_ARTEN.includes(s.beleg_art) && !ossKorr(s)) continue;
+    if (sonderfall(b)) { wirk.push(berichtSonderWirkung(b, profil, haengend.has(b.id))); continue; } // K1.1, K1.2
     const ws = belegWirkungen(b, profil, { ...(optionen || {}), originale, vorLeistungAbzug: kontext.vorLeistungAbzug });
     for (const w of ws) {
       wirk.push(w);
@@ -3149,6 +3184,7 @@ export function alleWirkungen(belege, profil, optionen) {
       }
     }
   }
+  for (const b of vorbereitet) if (sonderfall(b) && !doppelt(b) && KORREKTUR_ARTEN.includes(b.steuer.beleg_art) && !ossKorr(b.steuer)) wirk.push(berichtSonderWirkung(b, profil, haengend.has(b.id))); // K1.1, K1.2
   for (const b of korrekturen) {
     if (doppelt(b)) {
       wirk.push(mk({ id: b.id, steuerfall: b.steuer.steuerfall, beleg_status: 'ausgeschlossen', hinweise: ['HN_NOCH_NICHT_UNTERSTUETZT', 'HN_DOPPELTE_BELEG_ID'] }, { welt: 'ust', rolle: 'hinweis', status: 'ausgeschlossen', regel_id: 'R-ZP-01', hinweis_detail: 'doppelte_beleg_id' }));
