@@ -5582,7 +5582,7 @@ async function handleDatevExport(body, env, cors = {}) {
     const berichtAltMarke = [];
     const korrekturBerichtZurueck = [];
     const istBerichtbelegKern = (id, f) => {
-      if (!/^beleg_pb_/.test(id) || !f.steuer) return false;
+      if (!/^beleg_pbs?_/.test(id) || !f.steuer) return false; // CX S-1: auch der Gegenbeleg des Rückzugs, wie drift.js ohneAltwegMarken (CS M-4)
       const st = datevDekodiereFelder({ steuer: f.steuer }).steuer;
       const w = st && st.herkunft && typeof st.herkunft.weg === 'string' ? st.herkunft.weg : '';
       return w === 'plattformbericht' || w.startsWith('plattformbericht_');

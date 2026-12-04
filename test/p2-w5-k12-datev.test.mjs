@@ -91,3 +91,37 @@ test('W5 (K1.1, Szenario B): Korrektur mit Rückzahlung auf einen zurückgezogen
   const ws = Steuerkern.alleWirkungen([...fs.docs.keys()].filter((p) => p.includes('/dokumente/')).map((p) => Steuerkern.belegFuerKern({ ...fs.lies(p), id: p.split('/').pop() }, fs.lies(P.profil)).beleg).filter(Boolean), fs.lies(P.profil), {});
   assert.ok(ws.filter((w) => w.beleg_id === 'beleg_app_X9').every((w) => w.status === 'unbekannt'), 'Kern: UNBEKANNT');
 });
+
+// CX S-1 (CU H-8 nach CS M-4): Der Kern wertet deleted/storniert auch am Gegenbeleg des Rückzugs (beleg_pbs_) nicht (drift.js ohneAltwegMarken). Setzt ein alter App-Stand eine
+// dieser Marken am Gegenbeleg, bleibt das Paar auch im Stapel zurückgezogen (kein Berichtbeleg ohne Gegenbeleg im Stapel).
+for (const feld of [{ deleted: true }, { storniert: true }]) test(`CX S-1: Gegenbeleg des Rückzugs (beleg_pbs_) mit Marke des alten App-Wegs (${Object.keys(feld)[0]}): Paar bleibt zurückgezogen wie im Kern`, async () => {
+  const { fs, post } = await LAUF('DE_UST_AUSGEWIESEN', ['2026-10-14']);
+  const leer = await export_((await LAUF('DE_UST_AUSGEWIESEN', [])).fs);
+  assert.equal((await zieh(post, importId('2026-10-14'), '2026-10-14')).status, 200);
+  const pbs = [...fs.docs.keys()].find((p) => p.includes('/dokumente/beleg_pbs_')); assert.ok(pbs);
+  fs.setze(pbs, { ...fs.lies(pbs), ...feld });
+  const r = await export_(fs);
+  assert.deepEqual(r.zeilen, leer.zeilen, 'weder Berichtbeleg noch Gegenbeleg im Stapel');
+  const ws = Steuerkern.alleWirkungen([...fs.docs.keys()].filter((p) => p.includes('/dokumente/')).map((p) => Steuerkern.belegFuerKern({ ...fs.lies(p), id: p.split('/').pop() }, fs.lies(P.profil)).beleg).filter(Boolean), fs.lies(P.profil), {});
+  assert.equal(ws.reduce((s, w) => s + (w.status === 'wirksam' ? (w.euer?.einnahme_cent || 0) : 0), 0) >= 0, true);
+});
+for (const feld of [{ deleted: true }, { storniert: true }]) test(`CX S-1: Marke am Gegenbeleg (${Object.keys(feld)[0]}) ändert Stapel und Warnung auch mit Korrektur auf den zurückgezogenen Bericht nicht (wie der Kern, der sie nicht wertet)`, async () => {
+  const lauf = async (mitMarke) => {
+    const { fs, post } = await LAUF('DE_UST_AUSGEWIESEN', ['2026-10-14']);
+    const id = belegIdVon(fs);
+    assert.equal((await zieh(post, importId('2026-10-14'), '2026-10-14')).status, 200);
+    fs.setze(P.beleg('beleg_app_X9'), korrMitRueckzahlung(fs, id)); // Szenario B (Korrektur nach dem Rückzug)
+    const pbs = [...fs.docs.keys()].find((p) => p.includes('/dokumente/beleg_pbs_')); assert.ok(pbs);
+    if (mitMarke) fs.setze(pbs, { ...fs.lies(pbs), ...feld });
+    return export_(fs);
+  };
+  const ohne = await lauf(false); const mit = await lauf(true);
+  assert.deepEqual(mit.zeilen, ohne.zeilen); assert.equal(mit.warn, ohne.warn);
+});
+test('CX S-1: istBerichtbelegKern (DATEV) erkennt Berichtbeleg UND Gegenbeleg wie drift.js ohneAltwegMarken (/^beleg_pbs?_/)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const w = readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const i = w.indexOf('const istBerichtbelegKern = (id, f) => {'); assert.ok(i > 0);
+  assert.match(w.slice(i, i + 200), /if \(!\/\^beleg_pbs\?_\/\.test\(id\)/);
+  assert.match(readFileSync(new URL('../steuerkern/drift.js', import.meta.url), 'utf8'), /\/\^beleg_pbs\?_\/\.test\(dok\.id\)/);
+});
