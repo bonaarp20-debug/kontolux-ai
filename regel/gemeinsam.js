@@ -247,6 +247,8 @@ export const FEATURE_ERSTATTUNG_ALTFALL = 'erstattung_altfall';
 export const FEATURE_ERSTATTUNG_ALTFAELLE = 'erstattung_altfaelle';
 // Phase 2 W8 (P4): Erstattung zu einer Bestellung mit 19 und 7 % je Satz buchen. Name aus FEATURES_PHASE2 (Kontenliste).
 export const FEATURE_ERSTATTUNG_ANTEILIG = 'erstattung_anteilig';
+// Phase 2 W6 (K3-W): 0-%-Teil einer Bestellung als eigener Beleg (beleg_klaeren null_teil). Name aus FEATURES_PHASE2 (Kontenliste).
+export const FEATURE_K3_NULL_TEIL = 'k3_null_teil';
 // Projekt Integrationen, Phase 1 Paket 2 (Mischsätze, Variante A): Schalter 'mischsatz'. Fehlt oder nicht lesbar = aus (featureAktiv, nicht in FEATURE_STANDARD). Aus: Plattform-Belege mit mehreren
 // Steuersätzen (oder einem Satz, der von der Integrationseinstellung abweicht) bekommen wie bisher den Satz der Einstellung. An: der Beleg bleibt offen ('gemischt' bzw. Satz offen, mit Hinweis).
 // Ohne AGB-Bindung (es wird nichts gerechnet, nur nichts geraten), nur im Worker gelesen; die App liest den Namen nicht (sie reagiert auf die Daten 'gemischt'). Kein Eintrag in FEATURES_*.

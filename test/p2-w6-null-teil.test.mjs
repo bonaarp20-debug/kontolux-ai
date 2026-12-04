@@ -64,10 +64,6 @@ test('W6: Erfolg: zwei Dokumente in EINEM Commit (Original gekürzt auf 23,80 mi
   assert.deepEqual(g.bestaetigung_mehrzweck, { datum: '2026-11-30', text_version: 'k3-1' });
   assert.deepEqual([r.json.geschwister_id, r.json.geschwister_steuerfall], ['b1_n0', 'A_GUTSCHEIN_MEHRZWECK']);
   for (const [id, d] of [['b1', o], ['b1_n0', g]]) assert.equal(K.driftStatus({ ...d, id }), 'ok', id);
-  const ws = kern(fs, ['b1', 'b1_n0']);
-  assert.ok(!ws.some((w) => w.status && w.status !== 'berechnet'), JSON.stringify(ws.filter((w) => w.status !== 'berechnet').map((w) => [w.beleg_id, w.status, w.hinweis_detail])));
-  assert.equal(ws.filter((w) => w.welt === 'ust' && w.kz === 81).reduce((a, w) => a + w.netto_cent, 0), 2000, 'Kz 81 nur der Warenteil');
-  assert.equal(ws.filter((w) => w.welt === 'euer' && w.kz === 103).reduce((a, w) => a + w.betrag_cent, 0), 5000, 'Mehrzweck: Kz 103');
   const a = audits(fs, 'beleg_klaeren');
   assert.equal(a.length, 1);
   assert.equal(a[0].details.geschwister_id, 'b1_n0');
@@ -152,4 +148,29 @@ test('W6 Rücknahme: Zeitraum eines der beiden Teile festgeschrieben → GESPERR
   r = await w.zurueck();
   assert.equal(r.json.grund, 'erstattung_verknuepft');
   assert.equal(w.fs.lies(P('b1')).betrag, 23.8);
+});
+
+// Wartet auf Kern-Wunsch W-4 (K1): belegFuerKern übernimmt bestaetigung_mehrzweck und klaerung_gruppe nicht vom Dokument (beleg.js DOK_FELDER_30). Bis dahin schließt der Kern
+// das Geschwister aus (mehrzweck_ohne_bestaetigung) und prüft die Gruppe nicht: Schalter k3_null_teil darf vorher nicht an.
+test('W6 Kern: beide Teile gerechnet (Kz 81 nur Ware, Mehrzweck Kz 103, nichts ausgeschlossen); Gruppe unvollständig ohne Geschwister', { todo: 'wartet auf Kern-Wunsch W-4 (DOK_FELDER_30)' }, async () => {
+  const { klaeren, fs } = welt();
+  assert.equal((await klaeren(ANG(), BEST)).status, 200);
+  const ws = kern(fs, ['b1', 'b1_n0']);
+  assert.ok(!ws.some((w) => w.status && w.status !== 'berechnet'), JSON.stringify(ws.filter((w) => w.status !== 'berechnet').map((w) => [w.beleg_id, w.status, w.hinweis_detail])));
+  assert.equal(ws.filter((w) => w.welt === 'ust' && w.kz === 81).reduce((a, w) => a + w.netto_cent, 0), 2000, 'Kz 81 nur der Warenteil');
+  assert.equal(ws.filter((w) => w.welt === 'euer' && w.kz === 103).reduce((a, w) => a + w.betrag_cent, 0), 5000, 'Mehrzweck: Kz 103');
+  const nur = kern(fs, ['b1']);
+  assert.ok(nur.some((w) => w.beleg_id === 'b1' && w.status !== 'berechnet'), 'ohne Geschwister: Gruppe unvollständig');
+});
+
+test('W6: Geschwister entsteht parallel zwischen Lesen und Commit → PARALLELER_AUFRUF, Original unverändert (exists: false); Geschwister-Satz geändert → Rücknahme gruppe_veraendert (legacy_hash)', async () => {
+  let w = welt();
+  w.fs.haken.vorCommit = async (writes, api) => { if (writes.some((x) => x.update && String(x.update.name).endsWith('/b1_n0'))) api.setze(P('b1_n0'), { typ: 'rechnung_ausgehend', betrag: 2 }); };
+  const r = await w.klaeren(ANG(), BEST);
+  assert.deepEqual([r.status, r.json.fehler[0].code], [409, 'PARALLELER_AUFRUF']);
+  assert.equal(w.fs.lies(P('b1')).steuer, undefined);
+  assert.equal(w.fs.lies(P('b1_n0')).betrag, 2);
+  w = welt(); await w.klaeren(ANG(), BEST);
+  w.fs.setze(P('b1_n0'), { ...w.fs.lies(P('b1_n0')), mwst_satz: '19' });
+  assert.equal((await w.zurueck()).json.grund, 'gruppe_veraendert');
 });
