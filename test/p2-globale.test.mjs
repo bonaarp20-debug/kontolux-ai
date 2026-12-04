@@ -142,3 +142,12 @@ test('CU H-1/H-2: nach „Kein“ (Fehlklick) geht „Ja“ noch; gleiche anfrag
   assert.equal((await w.zurueck()).status, 200);
   assert.equal(w.fs.lies(P('b1')).global_e.status, 'nein');
 });
+
+test('CU H-4: Global-e „Ja“ bucht auf das Rechnungsdatum, wenn bezahlt_am fehlt: liegt dieser Monat in einem alten festgeschriebenen Monatsabschluss, wird nichts geschrieben', async () => {
+  const b = { ...BELEG(), bezahlt: false, bezahlt_am: undefined, rechnungsnr: '#8002' };
+  delete b.bezahlt_am;
+  const w = welt({ beleg: b });
+  w.fs.setze(`users/${UID}/monatsabschluesse/Oktober-2026`, { festgeschrieben: true });
+  const r = await w.rufe({ entscheidung: 'ja' });
+  assert.notEqual(r.status, 200, JSON.stringify(r.json));
+});

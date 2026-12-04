@@ -639,6 +639,7 @@ export async function regelBelegKlaerungZuruecknehmen(body, env, cors = {}, deps
       kontext.festPerioden = sp.festPerioden;
       if (sp.festPerioden.length) e = ruecknahmeBauen(uid, id, l.dok, kontext);
       if (e.code === 'zurueckgenommen' && !altGesperrt(e, id, l.dok, sp.altFest)) e = nein('zeitraum_festgeschrieben', { gesperrt: true });
+      if (e.code === 'zurueckgenommen' && kontext.geschwister && !altGesperrt(e, kg, kontext.geschwister, sp.altFest)) e = nein('zeitraum_festgeschrieben', { gesperrt: true }); // CU H-4: auch das Geschwister
     }
     if (e.code === 'zurueckgenommen') {
       // S7: eine Erstattung, die auf diesen Beleg verweist (ursprung_id oder Korrekturbezug), würde ins Leere zeigen: keine Rücknahme
@@ -847,7 +848,7 @@ export function globalEBauen(uid, id, dok, body, kontext) {
   const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'betrag', 'global_e', 'buchungstext', 'ust_unklar', ...(d.fremd !== undefined ? ['fremd'] : [])];
   let write;
   try { write = schreibe.aendern(dokPfad(uid, id), felder, maske, { updateTime: dok.updateTime }); } catch { return nein('kern_fehler'); }
-  return { code: 'entschieden', write, entscheidung: 'ja', steuerfall: erwartet };
+  return { code: 'entschieden', write, entscheidung: 'ja', steuerfall: erwartet, tag };
 }
 export async function regelGlobalEEntscheiden(body, env, cors = {}, deps = {}) {
   const gp = grundpruefung(body, { anfrageIdPflicht: true });
@@ -870,6 +871,8 @@ export async function regelGlobalEEntscheiden(body, env, cors = {}, deps = {}) {
       kontext.festPerioden = sp.festPerioden;
       if (sp.festPerioden.length) e = globalEBauen(uid, id, l.dok, body, kontext);
       if (e.code === 'entschieden' && !altGesperrt({ code: 'geklaert', write: e.write }, id, l.dok, sp.altFest)) e = nein('zeitraum_festgeschrieben', { gesperrt: true });
+      // CU H-4: auch der neue Stand (Datum der Buchung = bezahlt_am bzw. Rechnungsdatum)
+      if (e.code === 'entschieden' && e.tag && !altGesperrt({ code: 'geklaert', write: e.write }, id, { ...l.dok, daten: { ...l.dok.daten, bezahlt_am: e.tag, datum: e.tag } }, sp.altFest)) e = nein('zeitraum_festgeschrieben', { gesperrt: true });
     }
     if (e.code !== 'entschieden') return abgelehntAntwort(e, cors);
     const audit = await auditSchreibvorgaenge(uid, l.docs.get(kopfPfad(uid)), {
