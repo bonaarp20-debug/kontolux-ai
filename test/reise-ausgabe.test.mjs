@@ -84,3 +84,16 @@ test('RK4 Schalter reise_nachbuchen: fehlt = aus; Kontenliste begrenzt ihn; Kass
   assert.equal(featureAktiv(configFuerKonto(c, UID), 'reise_nachbuchen'), true);
   assert.equal(featureAktiv(configFuerKonto(c, 'andererNutzer000000001'), 'reise_nachbuchen'), false);
 });
+
+test('RK5 (H5) Prompt: Übernachtung ohne Beleg nachfragen oder weglassen, nie schätzen', () => {
+  const zeile = REISE.split('\n').find((z) => z.startsWith('- Übernachtung:'));
+  assert.ok(zeile, 'Zeile Übernachtung');
+  assert.match(zeile, /ohne Beleg nachfragen oder weglassen/); assert.match(zeile, /nie schätzen/);
+});
+
+test('RK6 Funktionsliste außerhalb REISEKOSTEN: kein Entweder-oder mehr, die Ausgabe wird immer gebucht', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  assert.ok(!src.includes('als Betriebsausgabe buchen oder an Kunden weiterberechnen'), 'alter Satz');
+  assert.match(src, /- Reisekosten: [^\n]*als Betriebsausgabe buchen, auf Wunsch zusätzlich an Kunden weiterberechnen/);
+});
