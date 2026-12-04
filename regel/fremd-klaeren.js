@@ -320,6 +320,11 @@ export function fremdKlaerungBauen(uid, id, dok, angaben, kontext) {
   // W10: Tageskurs nur mit Antrag (wartet oder gestattet) für diese Währung ab dem Kursmonat; keine Tabelle, kein Vergleich (der Kurs steht im Nachweis)
   const gst = tk && istObjekt(gestattung) && ['wartet_auf_zustimmung', 'gestattet'].includes(gestattung.status) ? gestattung : null;
   if (tk && !gst) return nein('tageskurs_nicht_beantragt');
+  // CU M-3 (Entscheidung Hauptsitzung 04.12.): Für eine Währung MIT BMF-Monatskurs gilt bis zur Gestattung die gesetzliche Regel (§ 16 Abs. 6 S. 1 UStG): Monatskurs.
+  // Ein wartender Tageskurs würde den Umsatz bis zur Gestattung aus der Voranmeldung nehmen (zu niedrig). Weg: ohne Tageskurs mit dem Monatskurs klären; nach der Gestattung
+  // auf Wunsch zurücknehmen und mit Tageskurs neu klären.
+  const tkGilt = !!gst && gst.status === 'gestattet' && km.monat >= (typeof gst.gilt_ab === 'string' ? gst.gilt_ab : String(gst.gestattet_am || '').slice(0, 7)); // CU H-9
+  if (tk && !tkGilt && typeof f.waehrung === 'string' && BMF_WAEHRUNGEN.includes(f.waehrung)) return nein('tageskurs_erst_mit_gestattung', { kurs_monat: km.monat });
   if (tk && !(typeof gst.ab_monat === 'string' && gst.ab_monat <= km.monat)) return nein('tageskurs_monat_vor_beginn', { kurs_monat: km.monat });
   if (tk && nachweisDa !== true) return nein('nachweis_beleg_fehlt');
   if (!tk && (!istObjekt(kurse) || kurse.monat !== km.monat)) return { code: 'kurs_lesen', monat: km.monat, waehrung: f.waehrung };
@@ -350,7 +355,7 @@ export function fremdKlaerungBauen(uid, id, dok, angaben, kontext) {
   // Umrechnung (Kern) und neues Feld fremd
   const mehrere = fremdPos.length > 1;
   const { status: _st, satz_bp: _sb, positionen: _po, ...fRest } = f; // eslint-disable-line no-unused-vars
-  const tkGestattet = !!tk && gst.status === 'gestattet';
+  const tkGestattet = !!tk && gst.status === 'gestattet' && km.monat >= (typeof gst.gilt_ab === 'string' ? gst.gilt_ab : String(gst.gestattet_am || '').slice(0, 7)); // CU H-9: erst ab gilt_ab
   if (tk) { fRest.kurs_quelle = 'tageskurs_gestattet'; delete fRest.gestattung; }
   const fNeu = { ...fRest, ...(tkGestattet ? { gestattung: { datum: gst.gestattet_am, nachweis_beleg_id: tk.nachweis_beleg_id } } : {}), kurs, kurs_monat: km.monat, kurs_bezug: km.bezug, kurs_beleg: kursBeleg, status: 'endgueltig', ...(mehrere ? { positionen: fremdPos } : { satz_bp: fremdPos[0].satz_bp }), ...(nachgebildet ? { nachgebildet: true } : {}) };
   const u = Steuerkern.fremdUmrechnen(fNeu, ku ? 0 : fremdPos[0].satz_bp);
@@ -624,6 +629,8 @@ export async function regelBelegFremdKlaeren(body, env, cors = {}, deps = {}) {
     const tkW = tkAng && istObjekt(dok.daten.fremd) && typeof dok.daten.fremd.waehrung === 'string' && WAEHRUNG.test(dok.daten.fremd.waehrung) ? dok.daten.fremd.waehrung : null;
     const tkDocs = tkAng ? await fs.batchGet([...(tkW ? [TAGESKURS_GESTATTUNG_PFAD(uid, tkW)] : []), dokPfad(uid, tkAng.nachweis_beleg_id)]) : null;
     const nb = tkDocs ? tkDocs.get(dokPfad(uid, tkAng.nachweis_beleg_id)) : null;
+    // CU H-9: Nachweis (Bankmitteilung, Kurszettel) darf keine Einnahme, Mahnung oder Stornobuchung sein
+    if (nb && istObjekt(nb.daten) && ['rechnung_ausgehend', 'mahnung_ausgehend', 'storno'].includes(nb.daten.typ)) return abgelehntAntwort(nein('nachweis_beleg_ungeeignet'), cors);
     const pdErg = await plattformDatenDesBelegs(env, uid, id, dok.daten);
     if (pdErg && !pdErg.ok && pdErg.grund === 'schluessel_fehlt') return fehlerAntwort(503, 'PLATTFORM_SCHLUESSEL_FEHLT', cors);
     const pdGrund = pdErg && !pdErg.ok ? pdErg.grund : null;

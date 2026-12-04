@@ -45,7 +45,8 @@ test('Global-e Erkennung mit Schalter: Euro und Inland, Euro und Auslandskunde, 
   for (const extra of [{}, { shipping_address: { country_code: 'US' }, billing_address: { country_code: 'US' } }, { currency: 'USD', presentment_currency: 'USD' }]) {
     bereit(['plattform', 'global_e']);
     const d = (await shopify(bestellung(8002, extra))).d;
-    assert.deepEqual([d.global_e && d.global_e.status, d.global_e && d.global_e.betrag_shop_cent], ['verdacht', 5000], JSON.stringify(extra));
+    const fremd = extra.currency === 'USD'; // CU M-1: kein Shop-Betrag in Fremdwährung (wäre USD als Euro)
+    assert.deepEqual([d.global_e && d.global_e.status, d.global_e && d.global_e.betrag_shop_cent, d.global_e && d.global_e.fremdwaehrung], ['verdacht', fremd ? undefined : 5000, fremd ? true : undefined], JSON.stringify(extra));
     assert.equal(d.ust_unklar, true);
     assert.match(d.buchungstext, /vermutlich über Global-e/);
     assert.doesNotMatch(d.buchungstext, /Managed Markets/i);
@@ -69,7 +70,7 @@ function welt({ features = { global_e: 'an' }, status = 'regel', beleg = BELEG()
   fs.setze(`users/${UID}/steuerprofil/aktuell`, PROFIL2(status));
   fs.setze(P('b1'), beleg);
   const deps = { fetchFn: fs.fetchFn, adminToken: async () => 't', jetzt: () => '2026-11-30T10:00:00.000Z' };
-  const rufe = async (extra) => { const r = await regelGlobalEEntscheiden({ userId: UID, aktion: 'global_e_entscheiden', anfrage_id: `ge-${String(++n).padStart(6, '0')}`, beleg_id: 'b1', bestaetigt: true, ...extra }, {}, {}, deps); return { status: r.status, json: await r.json() }; };
+  const rufe = async (extra) => { const r = await regelGlobalEEntscheiden({ userId: UID, aktion: 'global_e_entscheiden', anfrage_id: (extra && extra.anfrage_id) || `ge-${String(++n).padStart(6, '0')}`, beleg_id: 'b1', bestaetigt: true, ...extra }, {}, {}, deps); return { status: r.status, json: await r.json() }; };
   const zurueck = async () => { const r = await regelBelegKlaerungZuruecknehmen({ userId: UID, aktion: 'beleg_klaerung_zuruecknehmen', anfrage_id: `gz-${String(++n).padStart(6, '0')}`, beleg_id: 'b1', bestaetigt: true }, {}, {}, deps); return { status: r.status, json: await r.json() }; };
   return { fs, rufe, zurueck };
 }
@@ -106,4 +107,47 @@ test('Global-e: nur an Belegen mit Marke verdacht (sonst 409 kein_global_e_verda
   const w = welt({ beleg: { ...BELEG(), global_e: undefined } });
   assert.equal((await w.rufe({ entscheidung: 'ja' })).json.grund, 'kein_global_e_verdacht');
   for (const x of [{ entscheidung: 'vielleicht' }, { entscheidung: 'ja', betrag_cent: 0 }, { entscheidung: 'kein', betrag_cent: 100 }, { entscheidung: 'ja', x: 1 }]) assert.equal((await w.rufe(x)).status, 400, JSON.stringify(x));
+});
+
+const FREMD_TEXT = 'Fremdwährung: 50,00 USD, nicht in Euro umgerechnet, bitte prüfen. · Einnahme in USD: nicht in Euro umgerechnet. Der Beleg zählt vorerst nicht in Gewinn und Umsatz, bis die Umrechnung verfügbar ist.';
+const BELEG_USD = () => ({ ...BELEG(), mwst_satz: 'keine', buchungstext: `Shopify-Bestellung #8002 · ${FREMD_TEXT} · ${HINWEIS}`, global_e: { status: 'verdacht', quelle: 'shopify', fremdwaehrung: true } });
+
+test('CU M-1: Global-e in Fremdwährung: „Ja“ nur mit Euro-Betrag vom Nutzer (sonst 409 fremdwaehrung_betrag_noetig), Fremdwährungshinweis danach weg; „Kein“ lässt ust_unklar stehen', async () => {
+  let w = welt({ beleg: BELEG_USD() });
+  assert.deepEqual([(await w.rufe({ entscheidung: 'ja' })).json.grund, w.fs.lies(P('b1')).steuer], ['fremdwaehrung_betrag_noetig', undefined]);
+  const r = await w.rufe({ entscheidung: 'ja', betrag_cent: 4300 });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const d = w.fs.lies(P('b1'));
+  assert.deepEqual([d.steuer.steuerfall, d.betrag], ['A_INLAND_19', 43]);
+  assert.doesNotMatch(d.buchungstext, /nicht in Euro umgerechnet/);
+  // auch ohne Marke fremdwaehrung: Text oder Feld fremd genügen
+  w = welt({ beleg: { ...BELEG_USD(), global_e: { status: 'verdacht', quelle: 'shopify', betrag_shop_cent: 5000 } } });
+  assert.equal((await w.rufe({ entscheidung: 'ja' })).json.grund, 'fremdwaehrung_betrag_noetig');
+  w = welt({ beleg: BELEG_USD() });
+  assert.equal((await w.rufe({ entscheidung: 'kein' })).status, 200);
+  assert.deepEqual([w.fs.lies(P('b1')).ust_unklar, w.fs.lies(P('b1')).global_e.status], [true, 'nein']);
+  assert.match(w.fs.lies(P('b1')).buchungstext, /nicht in Euro umgerechnet/);
+});
+
+test('CU H-1/H-2: nach „Kein“ (Fehlklick) geht „Ja“ noch; gleiche anfrage_id ein zweites Mal ergibt 200 bereits_entschieden ohne Schreiben', async () => {
+  const w = welt();
+  assert.equal((await w.rufe({ entscheidung: 'kein', anfrage_id: 'ge-wdh-000001' })).status, 200);
+  const nachher = JSON.stringify(w.fs.lies(P('b1')));
+  const r2 = await w.rufe({ entscheidung: 'kein', anfrage_id: 'ge-wdh-000001' });
+  assert.deepEqual([r2.status, r2.json.code], [200, 'bereits_entschieden']);
+  assert.equal(JSON.stringify(w.fs.lies(P('b1'))), nachher);
+  const r3 = await w.rufe({ entscheidung: 'ja' });
+  assert.equal(r3.status, 200, JSON.stringify(r3.json));
+  assert.deepEqual([w.fs.lies(P('b1')).steuer.steuerfall, w.fs.lies(P('b1')).global_e.status], ['A_INLAND_19', 'ja']);
+  assert.equal((await w.zurueck()).status, 200);
+  assert.equal(w.fs.lies(P('b1')).global_e.status, 'nein');
+});
+
+test('CU H-4: Global-e „Ja“ bucht auf das Rechnungsdatum, wenn bezahlt_am fehlt: liegt dieser Monat in einem alten festgeschriebenen Monatsabschluss, wird nichts geschrieben', async () => {
+  const b = { ...BELEG(), bezahlt: false, bezahlt_am: undefined, rechnungsnr: '#8002' };
+  delete b.bezahlt_am;
+  const w = welt({ beleg: b });
+  w.fs.setze(`users/${UID}/monatsabschluesse/Oktober-2026`, { festgeschrieben: true });
+  const r = await w.rufe({ entscheidung: 'ja' });
+  assert.notEqual(r.status, 200, JSON.stringify(r.json));
 });

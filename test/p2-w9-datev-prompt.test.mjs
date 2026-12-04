@@ -86,6 +86,8 @@ test('W9 Chat: ohne Schalter byte-gleich (Abbruch wie bisher); mit ausland_ware 
   assert.match(neu, /Gelangensbestätigung oder zwei Versandbelege/);
   assert.match(neu, /Ausgangsvermerk/);
   assert.match(neu, /Zusammenfassende Meldung/);
+  assert.match(neu, /EU-Privatkunde \(ohne USt-IdNr\.\)/); // CU H-6: Zweig für EU-Privatkunden
+  assert.match(neu, /10\.000 €/);
   const rc = neu.slice(neu.indexOf('WAREN INS AUSLAND (nur Nicht-Kleinunternehmer)'));
   assert.ok(rc.length > 0 && rc.indexOf('art=ware_eu') > 0, 'Warenweg steht im Abschnitt nur für Nicht-Kleinunternehmer');
   assert.equal(neu.split('Was stellst du deinem Kunden im Ausland in Rechnung? 1) Dienstleistung 2) Ware (Lieferung von Gegenständen) 3) beides').length, 2, 'feste Auswahl bleibt');

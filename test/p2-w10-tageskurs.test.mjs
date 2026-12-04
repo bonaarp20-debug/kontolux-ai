@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as K from '../steuerkern/index.js';
 import { regelBelegFremdKlaeren, regelBelegFremdKlaerungZuruecknehmen, FREMD_KLAEREN_AKTION, FREMD_ZURUECK_AKTION } from '../regel/fremd-klaeren.js';
-import { regelTageskursGestattung, TAGESKURS_AKTION } from '../regel/tageskurs.js';
+import { regelTageskursGestattung, TAGESKURS_AKTION, TAGESKURS_GRENZEN } from '../regel/tageskurs.js';
 import { fakeFirestore } from './regel-fake-firestore.mjs';
 import { signiert, TEST_ENV } from './plattform-signatur-hilfe.mjs';
 
@@ -50,7 +50,7 @@ test('W10 Rückfall: ohne Schalter tageskurs_antrag wie heute (tageskurs: 400, A
 test('W10 Antrag speichern: Status wartet_auf_zustimmung, lesen zeigt ihn; ungültige Angaben 400; gestattet ohne Antrag 409; kein Schreiben ans Finanzamt in der Antwort', async () => {
   const w = welt();
   assert.deepEqual((await w.antrag({ schritt: 'lesen' })).json.gestattungen, []);
-  assert.equal((await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25' })).json.grund, 'nicht_beantragt');
+  assert.equal((await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25', gilt_ab: '2026-10' })).json.grund, 'nicht_beantragt');
   for (const x of [{ ...BEANTRAGT, waehrung: 'EUR' }, { ...BEANTRAGT, ab_monat: '2026-13' }, { ...BEANTRAGT, beantragt_am: '2026-12-01' }, { ...BEANTRAGT, text: 'x' }, { schritt: 'vielleicht', waehrung: 'AED' }]) assert.equal((await w.antrag(x)).status, 400, JSON.stringify(x));
   const r = await w.antrag(BEANTRAGT);
   assert.equal(r.status, 200, JSON.stringify(r.json));
@@ -85,7 +85,7 @@ test('W10 Gestattung: Kursnachtrag trägt sie an wartenden Belegen nach (Kern re
   await w.antrag(BEANTRAGT);
   assert.equal((await w.klaeren(ANG(), BEST)).status, 200);
   assert.equal((await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-10' })).json.grund, 'datum_vor_antrag');
-  const g = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25' });
+  const g = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25', gilt_ab: '2026-10' });
   assert.equal(g.status, 200, JSON.stringify(g.json));
   assert.deepEqual([g.json.nachgetragen, g.json.gesperrt], [['b1'], []]);
   const d = w.fs.lies(P('b1'));
@@ -122,10 +122,87 @@ test('W10 Festschreibung: Nachtrag in festgeschriebenem Zeitraum ändert nichts,
   await w.antrag(BEANTRAGT);
   assert.equal((await w.klaeren(ANG(), BEST)).status, 200);
   w.fs.setze(`users/${UID}/festschreibung/ust-2026-Q4`, { status: 'festgeschrieben' });
-  const g = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25' });
+  const g = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25', gilt_ab: '2026-10' });
   assert.deepEqual([g.status, g.json.nachgetragen, g.json.gesperrt], [200, [], ['b1']]);
   assert.equal(w.fs.lies(P('b1')).fremd.gestattung, undefined);
   w.fs.setze(`users/${UID}/festschreibung/ust-2026-Q4`, { status: 'entsperrt' });
-  const g2 = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25' });
+  const g2 = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25', gilt_ab: '2026-10' });
   assert.deepEqual(g2.json.nachgetragen, ['b1']);
+});
+
+test('CU M-2: Nachtrag beachtet alte festgeschriebene Monatsabschlüsse (monatsabschluesse): Beleg in gesperrt, nichts geschrieben', async () => {
+  const w = welt();
+  await w.antrag(BEANTRAGT);
+  assert.equal((await w.klaeren(ANG(), BEST)).status, 200);
+  w.fs.setze(`users/${UID}/monatsabschluesse/Oktober-2026`, { monat: 'Oktober', jahr: 2026, festgeschrieben: true });
+  const g = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25', gilt_ab: '2026-10' });
+  assert.deepEqual([g.status, g.json.nachgetragen, g.json.gesperrt], [200, [], ['b1']]);
+  assert.equal(w.fs.lies(P('b1')).fremd.gestattung, undefined);
+});
+
+test('CU M-3: Währung mit BMF-Monatskurs: solange die Gestattung wartet, kein Tageskurs (tageskurs_erst_mit_gestattung, Weg Monatskurs); mit Gestattung geht der Tageskurs', async () => {
+  const usd = () => ({ ...BELEG('tr_9'), buchungstext: 'tr_9 · Fremdwährung: 59,50 USD, nicht in Euro umgerechnet, bitte prüfen.', fremd: { ...BELEG().fremd, waehrung: 'USD', status: 'vorlaeufig_kurs_fehlt' } });
+  const w = welt({ belege: { b1: usd() } });
+  await w.antrag({ ...BEANTRAGT, waehrung: 'USD' });
+  const r = await w.klaeren(ANG({ kurs: '1.1' }), BEST);
+  assert.deepEqual([r.status, r.json.grund], [409, 'tageskurs_erst_mit_gestattung']);
+  assert.equal(w.fs.lies(P('b1')).steuer, undefined);
+  assert.equal((await w.antrag({ schritt: 'gestattet', waehrung: 'USD', gestattet_am: '2026-11-25', gilt_ab: '2026-10' })).status, 200);
+  const r2 = await w.klaeren(ANG({ kurs: '1.1' }), BEST);
+  assert.equal(r2.status, 200, JSON.stringify(r2.json));
+  assert.deepEqual(w.fs.lies(P('b1')).fremd.gestattung, { datum: '2026-11-25', nachweis_beleg_id: 'bank1' });
+});
+
+test('CU S-2: mehr wartende Belege als ein Aufruf schafft: seitenweise gelesen, unvollstaendig mit Weg, erneutes „gestattet“ trägt den Rest nach', async () => {
+  const w = welt();
+  await w.antrag(BEANTRAGT);
+  assert.equal((await w.klaeren(ANG(), BEST)).status, 200);
+  const d = w.fs.lies(P('b1'));
+  for (const id of ['b2', 'b3', 'b4', 'b5']) w.fs.setze(P(id), d);
+  const alt = { ...TAGESKURS_GRENZEN };
+  Object.assign(TAGESKURS_GRENZEN, { nachtrag: 2, seite: 2 });
+  try {
+    const g1 = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25', gilt_ab: '2026-10' });
+    assert.deepEqual([g1.json.nachgetragen.length, g1.json.unvollstaendig], [2, true]);
+    assert.match(g1.json.weg, /erneut/);
+    const g2 = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25', gilt_ab: '2026-10' });
+    const g3 = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25', gilt_ab: '2026-10' });
+    assert.deepEqual([g2.json.nachgetragen.length, g3.json.nachgetragen.length, g3.json.unvollstaendig], [2, 1, undefined]);
+    assert.ok(['b1', 'b2', 'b3', 'b4', 'b5'].every((id) => w.fs.lies(P(id)).fremd.gestattung));
+  } finally { Object.assign(TAGESKURS_GRENZEN, alt); }
+});
+
+test('CU S-3: Ablehnung bei Währung ohne BMF-Kurs: Antwort nennt den Weg (Belege bleiben markiert, neu beantragen, Nachtrag mit späterer Gestattung) statt nur Rücknahme', async () => {
+  const w = welt();
+  await w.antrag(BEANTRAGT);
+  assert.equal((await w.klaeren(ANG(), BEST)).status, 200);
+  const a = await w.antrag({ schritt: 'abgelehnt', waehrung: 'AED' });
+  assert.deepEqual([a.json.bmf_kurs, a.json.wartende_belege], [false, ['b1']]);
+  assert.match(a.json.weg, /neu beantragen/);
+  assert.equal((await w.antrag({ ...BEANTRAGT, beantragt_am: '2026-11-29' })).status, 200);
+  const g = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-30', gilt_ab: '2026-10' });
+  assert.deepEqual(g.json.nachgetragen, ['b1'], 'der markierte Beleg wird mit der späteren Gestattung nachgetragen');
+});
+
+test('CU H-2: „beantragt“ mit derselben anfrage_id ein zweites Mal (Netzfehler) ergibt 200 bereits_gespeichert statt 409', async () => {
+  const w = welt();
+  assert.equal((await w.antrag({ ...BEANTRAGT, anfrage_id: 'ta-wdh-000001' })).status, 200);
+  const r = await w.antrag({ ...BEANTRAGT, anfrage_id: 'ta-wdh-000001' });
+  assert.deepEqual([r.status, r.json.code, r.json.status], [200, 'bereits_gespeichert', 'wartet_auf_zustimmung']);
+});
+
+test('CU H-9: Gestattung wirkt vorsichtig erst ab dem Monat der Gestattung (gilt_ab fehlt), frühere Belege bleiben markiert (vor_gestattung, Weg gilt_ab laut Schreiben); Nachweis darf keine Einnahme sein', async () => {
+  const w = welt();
+  await w.antrag(BEANTRAGT);
+  assert.equal((await w.klaeren(ANG(), BEST)).status, 200);
+  const g = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25' });
+  assert.deepEqual([g.status, g.json.nachgetragen, g.json.vor_gestattung], [200, [], ['b1']]);
+  assert.match(g.json.weg, /gilt_ab|früher/);
+  assert.equal((await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25', gilt_ab: '2026-09' })).status, 400, 'gilt_ab vor dem beantragten Monat');
+  const g2 = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25', gilt_ab: '2026-10' });
+  assert.deepEqual(g2.json.nachgetragen, ['b1']);
+  const v = welt();
+  v.fs.setze(P('bank1'), { typ: 'rechnung_ausgehend', betrag: 10, createdAt: '2026-10-16T09:00:00.000Z' });
+  await v.antrag(BEANTRAGT);
+  assert.equal((await v.klaeren(ANG(), BEST)).json.grund, 'nachweis_beleg_ungeeignet');
 });

@@ -342,11 +342,14 @@ function vorschlagAusAufteilung(ks, cent, a, fruehere) {
   return Steuerkern.korrekturVorschlag(ks, cent, { verteilung: 'positionen', positionen, fruehere });
 }
 
-export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, bezugRef, orig, erst, felder, zeit, basis, optionen = {}, fremdErst = null, duplikatModus = 'hart', anteilig = null }) {
+export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, bezugRef, orig, erst, felder, zeit, basis, optionen = {}, fremdErst = null, duplikatModus = 'hart', anteilig = null, vonHand = false }) {
   const od = orig.daten;
   // Phase 2 W6 (K3, BP 3.6, E-K3-4 b): ein Teil einer aufgeteilten Bestellung (klaerung_gruppe, jeder Wert) wird nicht automatisch gemindert, bis P4 die Zuordnung je Teil kann.
   // Sonst träfe eine Teilerstattung des Gutschein-Teils die 19-%-Ware (zu niedrige Umsatzsteuer). Die Erstattung bleibt ohne Bezug (Umsatzsteuer zu hoch, nie zu niedrig).
   if (istObjekt(od) && Object.hasOwn(od, 'klaerung_gruppe')) return { grund: 'original_satz_unklar' };
+  // Gegenlesung CU H-3: Global-e „Ja“ bzw. W9 an Global-e setzt den Betrag auf die Zahlung von Global-e; eine Shopify-Erstattung (Kundenpreis) passt dann nicht zum Original.
+  // Nicht automatisch mindern: die Erstattung bleibt ohne Bezug (Umsatzsteuer eher zu hoch, nie zu niedrig); Weg: Zuordnung von Hand (erstattung_zuordnen) mit dem Betrag von Global-e.
+  if (!vonHand && istObjekt(od) && istObjekt(od.global_e) && ['ja', 'ausland_ware'].includes(od.global_e.status)) return { grund: 'original_satz_unklar' };
   const opt = istObjekt(optionen) ? optionen : {};
   const kuErlaubt = istObjekt(opt.regeln) && opt.regeln.plattform_erstattung === true;
   // W8: nur mit Schalter (anteilig gesetzt) und nur bei einem Original mit mehreren Sätzen; sonst der bisherige Weg unverändert

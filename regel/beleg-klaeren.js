@@ -27,7 +27,7 @@ import { istFremdwaehrungstext } from './erstattung-korrektur.js';
 import { plattformDatenDesBelegs } from './plattform-signatur.js';
 import { berichtSammelbelegPruefen, sammelbelegAktiv, sammelbelegDoppelt, istBerichtPraefix, GESPERRT_GRUENDE, DOPPELT_HINWEIS } from './klaerung-bericht.js';
 import { STEUERARTEN, ANBIETER_LAND } from './plattformbericht-plan.js';
-import { FEATURE_GLOBAL_E, GLOBAL_E_JA_TEXT, GLOBAL_E_JA_TEXT_W9, ohneGlobalEHinweis } from './global-e.js'; // Phase 2 Global-e
+import { FEATURE_GLOBAL_E, GLOBAL_E_JA_TEXT, GLOBAL_E_JA_TEXT_W9, ohneGlobalEHinweis, globalEFremd } from './global-e.js'; // Phase 2 Global-e
 const PROFIL_VON_PLATTFORM = Object.freeze({ stripe: 'stripe_payout_itemized', paypal: 'paypal_aktivitaet' }); // Sitz des Anbieters je Plattform (Daten des Plans)
 
 export const BELEG_KLAEREN_AKTION = 'beleg_klaeren';
@@ -40,7 +40,7 @@ const ANGABEN_SCHLUESSEL = ['rechnungsdatum', 'leistungsdatum', 'positionen', 'k
 // Phase 2 W6 (K3-W, BP-k3 4.1, Schalter k3_null_teil, fehlt = aus): 0-%-Teil einer Bestellung als eigener Beleg <id>_n0 (Mehrzweck-Gutschein § 3 Abs. 15 UStG oder § 12 Abs. 3 UStG)
 const K3_SCHLUESSEL = ['mehrzweck_bestaetigt', 'paragraf_12_3_bestaetigt'];
 // Phase 2 W9 (K7, CK L2, Kern -30 K1.4, Schalter ausland_ware, fehlt = aus): „Ware ins Ausland“ (ig. Lieferung Kz 41, Ausfuhr Kz 43), nur Regelbesteuerung, mit Pflichtbestätigungen
-const AW_SCHLUESSEL = ['nachweis_bestaetigt', 'zm_bestaetigt'];
+const AW_SCHLUESSEL = ['nachweis_bestaetigt', 'zm_bestaetigt', 'global_e_bestaetigt']; // CU S-1: global_e_bestaetigt nur an Belegen mit Global-e-Marke verdacht
 const AW_ANGABEN = ['art', 'land', 'kunde_ust_id', 'eigene_ust_id', 'betrag_cent'];
 export const FEATURE_AUSLAND_WARE = 'ausland_ware';
 const AW_ARTEN = Object.freeze({
@@ -187,7 +187,7 @@ function zahlungenFuerTeil(zahlungen, brutto, teil) {
 // ---------------------------------------------------------------------------------------------
 export function klaerungBauen(uid, id, dok, angaben, kontext) {
   const { k3 = false, mehrzweckBestaetigt = false, p123Bestaetigt = false, geschwister = null } = kontext; // Phase 2 W6
-  const { awAn = false, awNachweis = false, awZm = false } = kontext; // Phase 2 W9
+  const { awAn = false, awNachweis = false, awZm = false, awGlobalE = false } = kontext; // Phase 2 W9; CU S-1
   const aw = angaben.ausland_ware !== undefined ? angaben.ausland_ware : null;
   const awArt = aw ? AW_ARTEN[aw.art] : null;
   const { profil, zeit, anfrage_id: anfrageId, festPerioden = [], kernOptionen, pdGrund = null, updateTimeErwartet = null, vorschau = false, nurNutzerwerte = false, kuBestaetigt = false, abweichungBestaetigt = false, datumAbweichungBestaetigt = false, landBestaetigt = false, bericht: berichtPruefung = null, doppelt = null, doppeltAnderer = false, anbieterBestaetigt = false } = kontext;
@@ -272,6 +272,13 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
       if (!awUid) return nein('ausland_ware_ust_id_fehlt');
       if (awUid.startsWith('DE')) return nein('ausland_ware_ust_id_deutsch');
       if (aw.eigene_ust_id === undefined) return nein('ausland_ware_eigene_ust_id_fehlt');
+      // CU H-5: eigene USt-IdNr. deutsch. Die Kunden-USt-IdNr. muss aus einem ANDEREN EU-Mitgliedstaat sein (§ 6a Abs. 1 S. 1 Nr. 4 UStG), nicht zwingend aus dem Bestimmungsland
+      // (Global-e etwa nutzt eine eigene). Präfix also ein EU-Land außer DE; Griechenland schreibt EL (GR ist kein gültiges Präfix).
+      if (!ustIdNorm(aw.eigene_ust_id).startsWith('DE')) return nein('ausland_ware_eigene_ust_id_nicht_deutsch');
+      const pfx = awUid.slice(0, 2);
+      let pfxLage = null;
+      try { pfxLage = pfx === 'GR' ? null : Steuerkern.anbieterLage(pfx === 'EL' ? 'GR' : pfx); } catch { pfxLage = null; }
+      if (pfxLage !== 'eu') return nein('ausland_ware_ust_id_land');
     }
   }
 
@@ -429,10 +436,13 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   if (vorschau) return { code: 'vorschau', vorschau: { steuerfall: neu.steuer.steuerfall, positionen: ergebnisPos, summe: neu.steuer.summe, rechnungsdatum: re, leistungsdatum: le, abweichungen_zur_plattform: abweichungen, quelle_vorbelegung: plattformPos.length ? 'plattform' : null, nur_nutzerwerte: !!pdGrund, ...(kat !== undefined ? { kategorie: kat } : {}),
     abweichung_bestaetigung_noetig: ustNiedriger, datum_abweichung_bestaetigung_noetig: datumAbweichung, ...(anbieterAusland ? { anbieter_land: anbieterLand, anbieter_ausland_bestaetigung_noetig: true } : {}), ...(doppeltAktiv && doppeltNetz ? { doppelt_bestaetigung_noetig: true } : {}), ...(einnahmeOk && bericht.netzNoetig ? { einzelbelege_bestaetigung_noetig: true } : {}), ...(einnahmeOk ? { bericht: { tag: bericht.tag, land: bericht.land, zahlungen: bericht.zahlungen, land_bestaetigung_noetig: landUnbekannt } } : {}), ...(datumAbweichung ? { referenz_datum: referenz } : {}), ...(hinweisAusland ? { hinweis_ausland_ungeprueft: true } : {}), ...(geb ? { gebuehr_steuerart: angaben.gebuehr_steuerart } : {}), ...(ku ? { ku_einnahme: true, warnung_14c: warn14 } : {}),
     ...(einl !== null ? { einloesung_cent: einl } : {}),
-    ...(aw ? { ausland_ware: { art: aw.art, kz: awArt.kz, bestaetigungen_noetig: awArt.lage === 'eu' ? ['nachweis_bestaetigt', 'zm_bestaetigt'] : ['nachweis_bestaetigt'], ...(geVerdacht ? { global_e: true, betrag_cent: brutto } : {}) } } : {}),
+    ...(aw ? { ausland_ware: { art: aw.art, kz: awArt.kz, bestaetigungen_noetig: [...(awArt.lage === 'eu' ? ['nachweis_bestaetigt', 'zm_bestaetigt'] : ['nachweis_bestaetigt']), ...(geVerdacht ? ['global_e_bestaetigt'] : [])], ...(geVerdacht ? { global_e: true, betrag_cent: brutto } : {}) } } : {}),
     ...(nt ? { null_teil: { steuerfall: ntArt.steuerfall, brutto_cent: nt.brutto_cent, wirkung: nt.art === 'gutschein_mehrzweck' ? 'keine_voranmeldung' : 'kz_87', geschwister: !nurNull } } : {}) } };
   if (aw && awNachweis !== true) return nein('nachweis_bestaetigung_fehlt'); // W9: Gelangens- bzw. Ausfuhrnachweis (§ 6a Abs. 3, § 6 Abs. 4 UStG)
   if (aw && awArt.lage === 'eu' && awZm !== true) return nein('zm_bestaetigung_fehlt'); // W9: ohne ZM entfällt die Steuerfreiheit (§ 4 Nr. 1 Buchst. b UStG)
+  // CU S-1 (Entscheidung Hauptsitzung 04.12., CK 5 Stufe C, CR Variante K): an Global-e steuerfrei nur von Hand mit Nachweis und ausdrücklicher Bestätigung, dass laut Vertrag Global-e
+  // der Käufer ist, du selbst versendest (Nachweis auf deinen Namen) und bei einer EU-Lieferung die USt-IdNr. die von Global-e aus einem anderen EU-Land ist; nie aus dem „Ja“ heraus
+  if (aw && geVerdacht && awGlobalE !== true) return nein('global_e_bestaetigung_fehlt');
   if (landUnbekannt && landBestaetigt !== true) return nein('land_bestaetigung_fehlt');
   if (anbieterAusland && anbieterBestaetigt !== true) return nein('anbieter_ausland_bestaetigung_fehlt', { anbieter_land: anbieterLand });
   if (ustNiedriger && abweichungBestaetigt !== true) return nein('abweichung_bestaetigung_fehlt', { abweichungen });
@@ -636,6 +646,7 @@ export async function regelBelegKlaerungZuruecknehmen(body, env, cors = {}, deps
       kontext.festPerioden = sp.festPerioden;
       if (sp.festPerioden.length) e = ruecknahmeBauen(uid, id, l.dok, kontext);
       if (e.code === 'zurueckgenommen' && !altGesperrt(e, id, l.dok, sp.altFest)) e = nein('zeitraum_festgeschrieben', { gesperrt: true });
+      if (e.code === 'zurueckgenommen' && kontext.geschwister && !altGesperrt(e, kg, kontext.geschwister, sp.altFest)) e = nein('zeitraum_festgeschrieben', { gesperrt: true }); // CU H-4: auch das Geschwister
     }
     if (e.code === 'zurueckgenommen') {
       // S7: eine Erstattung, die auf diesen Beleg verweist (ursprung_id oder Korrekturbezug), würde ins Leere zeigen: keine Rücknahme
@@ -703,7 +714,7 @@ export async function regelBelegKlaeren(body, env, cors = {}, deps = {}) {
     const kontext = { profil, zeit, anfrage_id: body.anfrage_id, festPerioden: [], kernOptionen: undefined, pdGrund, updateTimeErwartet: typeof body.update_time === 'string' ? body.update_time : null, vorschau,
       nurNutzerwerte: body.nur_nutzerwerte === true, kuBestaetigt: body.ku_warnung_bestaetigt === true, abweichungBestaetigt: body.abweichung_bestaetigt === true, datumAbweichungBestaetigt: body.datum_abweichung_bestaetigt === true, landBestaetigt: body.land_unbekannt_bestaetigt === true, bericht, doppelt, marke, doppeltAnderer: body.doppelt_anderer_verkauf_bestaetigt === true, anbieterBestaetigt: body.anbieter_ausland_bestaetigt === true,
       k3, mehrzweckBestaetigt: k3 && body.mehrzweck_bestaetigt === true, p123Bestaetigt: k3 && body.paragraf_12_3_bestaetigt === true, geschwister,
-      awAn, awNachweis: awAn && body.nachweis_bestaetigt === true, awZm: awAn && body.zm_bestaetigt === true };
+      awAn, awNachweis: awAn && body.nachweis_bestaetigt === true, awZm: awAn && body.zm_bestaetigt === true, awGlobalE: awAn && body.global_e_bestaetigt === true };
     let e = klaerungBauen(uid, id, dok, body.angaben, kontext);
     let versand = body.versand ? versandVorschlag({ versand_brutto_cent: body.versand.brutto_cent, ware: body.versand.ware }) : null;
     // K1 (P3): ohne Zutun des Aufrufers aus den signierten Plattformdaten (nur Vorschau, nur ein Vorschlag, nie gebucht)
@@ -753,8 +764,14 @@ export function globalEBauen(uid, id, dok, body, kontext) {
   const { profil, zeit, festPerioden = [], updateTimeErwartet = null } = kontext;
   if (!dok || !istObjekt(dok.daten)) return { code: 'fehlt' };
   const d = dok.daten;
-  const ge = istObjekt(d.global_e) ? d.global_e : null;
-  if (!ge || ge.status !== 'verdacht') return nein('kein_global_e_verdacht');
+  const ge0 = istObjekt(d.global_e) ? d.global_e : null;
+  // CU H-2: dieselbe Anfrage (anfrage_id) nach einem Netzfehler noch einmal: nichts schreiben, 200
+  if (ge0 && ge0.anfrage_id === body.anfrage_id && ge0.status === (body.entscheidung === 'ja' ? 'ja' : 'nein')) return { code: 'bereits_entschieden' };
+  // CU H-1: nach „Kein Global-e“ (Fehlklick) bleibt „Ja, Global-e“ möglich, solange der Beleg danach nicht anders geklärt ist (sonst erst zurücknehmen)
+  const neinKorrektur = !!ge0 && ge0.status === 'nein' && body.entscheidung === 'ja';
+  if (!ge0 || (ge0.status !== 'verdacht' && !neinKorrektur)) return nein('kein_global_e_verdacht');
+  if (neinKorrektur && istObjekt(d.steuer) && istObjekt(d.steuer.migration) && istObjekt(d.steuer.migration.klaerung)) return nein('erst_zuruecknehmen');
+  const ge = { ...ge0, anfrage_id: body.anfrage_id || null };
   if (updateTimeErwartet && updateTimeErwartet !== dok.updateTime) return nein('beleg_geaendert');
   if (d.deleted === true || d.storniert === true || d.typ !== 'rechnung_ausgehend') return nein('beleg_geloescht');
   if (d.gesperrt === true || (istObjekt(d.steuer) && d.steuer.gesperrt === true)) return nein('beleg_gesperrt', { gesperrt: true });
@@ -763,10 +780,13 @@ export function globalEBauen(uid, id, dok, body, kontext) {
   const s = g.steuer;
   const heute = berlinTag(zeit);
   const text = ohneGlobalEHinweis(d.buchungstext);
+  // CU M-1: Fremdwährung (Marke, Text oder Feld fremd). Die Erkennung läuft vor der Sofortsperre (writeBelegAsAdmin), ust_unklar_vorher fehlt dort: „kein“ lässt ust_unklar dann stehen.
+  const fremd = ge.fremdwaehrung === true || globalEFremd(d);
   if (body.entscheidung === 'kein') {
-    const neuLegacy = { global_e: { ...ge, status: 'nein' }, buchungstext: text, ...(ge.ust_unklar_vorher === true ? { ust_unklar: true } : {}) };
+    const bleibtUnklar = ge.ust_unklar_vorher === true || fremd;
+    const neuLegacy = { global_e: { ...ge, status: 'nein' }, buchungstext: text, ...(bleibtUnklar ? { ust_unklar: true } : {}) };
     const dNeu = { ...d, ...neuLegacy };
-    if (ge.ust_unklar_vorher !== true) delete dNeu.ust_unklar;
+    if (!bleibtUnklar) delete dNeu.ust_unklar;
     const felder = { ...neuLegacy };
     const maske = ['global_e', 'buchungstext', 'ust_unklar'];
     if (d.schema_version === 2) {
@@ -797,6 +817,7 @@ export function globalEBauen(uid, id, dok, body, kontext) {
   if (status !== 'regel' && status !== 'ku') return nein('status_nicht_regel');
   const ku = status === 'ku';
   const sieben = !ku && String(d.mwst_satz) === '7';
+  if (fremd && body.betrag_cent === undefined) return nein('fremdwaehrung_betrag_noetig'); // CU M-1: nie einen Betrag in Fremdwährung als Euro buchen
   const betrag = body.betrag_cent !== undefined ? body.betrag_cent : (Number.isSafeInteger(ge.betrag_shop_cent) && ge.betrag_shop_cent > 0 ? ge.betrag_shop_cent : Steuerkern.euroZuCent(Number(d.betrag)));
   if (!Number.isSafeInteger(betrag) || betrag <= 0) return nein('brutto_unklar');
   const steuerwahl = ku ? 'ku' : sieben ? 'inland_7' : 'inland_19';
@@ -814,7 +835,8 @@ export function globalEBauen(uid, id, dok, body, kontext) {
   if (festPerioden.length && [...wirkPerioden({ steuer: s }, profil), ...wirkPerioden(neu, profil)].some((p) => festPerioden.includes(p))) return nein('zeitraum_festgeschrieben', { gesperrt: true });
   const steuerOhne = { ...neu.steuer, steuerfall_herkunft: 'nutzer', herkunft: { ...(istObjekt(neu.steuer.herkunft) ? neu.steuer.herkunft : {}), weg: 'klaerungsdialog', kern_version: Steuerkern.KERN_VERSION } };
   const alt = Steuerkern.kassenbelegAltfelder(steuerOhne);
-  const buchungstext = [text, `${kontext.awAn === true ? GLOBAL_E_JA_TEXT_W9 : GLOBAL_E_JA_TEXT} (${datumText(heute)})`].filter(Boolean).join(' · ');
+  const textJa = fremd ? text.split(' · ').filter((t) => !(t.includes('nicht in Euro umgerechnet'))).join(' · ') : text; // CU M-1: Fremdwährungshinweise raus (Betrag in Euro vom Nutzer)
+  const buchungstext = [textJa, `${kontext.awAn === true ? GLOBAL_E_JA_TEXT_W9 : GLOBAL_E_JA_TEXT} (${datumText(heute)})`].filter(Boolean).join(' · ');
   const neuLegacy = { mwst_satz: alt.mwst_satz, betrag_netto: alt.betrag_netto, datum: tag, betrag: betrag / 100, global_e: { ...ge, status: 'ja', betrag_cent: betrag } };
   const dNeu = { ...d, ...neuLegacy, buchungstext };
   delete dNeu.ust_unklar; delete dNeu.fremd; delete dNeu.steuer; delete dNeu.schema_version;
@@ -833,7 +855,7 @@ export function globalEBauen(uid, id, dok, body, kontext) {
   const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'betrag', 'global_e', 'buchungstext', 'ust_unklar', ...(d.fremd !== undefined ? ['fremd'] : [])];
   let write;
   try { write = schreibe.aendern(dokPfad(uid, id), felder, maske, { updateTime: dok.updateTime }); } catch { return nein('kern_fehler'); }
-  return { code: 'entschieden', write, entscheidung: 'ja', steuerfall: erwartet };
+  return { code: 'entschieden', write, entscheidung: 'ja', steuerfall: erwartet, tag };
 }
 export async function regelGlobalEEntscheiden(body, env, cors = {}, deps = {}) {
   const gp = grundpruefung(body, { anfrageIdPflicht: true });
@@ -850,11 +872,14 @@ export async function regelGlobalEEntscheiden(body, env, cors = {}, deps = {}) {
     const kontext = { profil: l.profil, zeit, festPerioden: [], updateTimeErwartet: typeof body.update_time === 'string' ? body.update_time : null,
       awAn: featureAktiv(configFuerKonto(configBereinigen(l.docs.get(CONFIG_PFAD)?.daten), uid), FEATURE_AUSLAND_WARE) === true }; // W9: Text nennt den Weg
     let e = globalEBauen(uid, id, l.dok, body, kontext);
+    if (e.code === 'bereits_entschieden') return antwort({ ok: true, code: 'bereits_entschieden', beleg_id: id }, 200, cors); // CU H-2
     if (e.code === 'entschieden') {
       const sp = await sperrenLaden(l.fs, uid);
       kontext.festPerioden = sp.festPerioden;
       if (sp.festPerioden.length) e = globalEBauen(uid, id, l.dok, body, kontext);
       if (e.code === 'entschieden' && !altGesperrt({ code: 'geklaert', write: e.write }, id, l.dok, sp.altFest)) e = nein('zeitraum_festgeschrieben', { gesperrt: true });
+      // CU H-4: auch der neue Stand (Datum der Buchung = bezahlt_am bzw. Rechnungsdatum)
+      if (e.code === 'entschieden' && e.tag && !altGesperrt({ code: 'geklaert', write: e.write }, id, { ...l.dok, daten: { ...l.dok.daten, bezahlt_am: e.tag, datum: e.tag } }, sp.altFest)) e = nein('zeitraum_festgeschrieben', { gesperrt: true });
     }
     if (e.code !== 'entschieden') return abgelehntAntwort(e, cors);
     const audit = await auditSchreibvorgaenge(uid, l.docs.get(kopfPfad(uid)), {

@@ -1855,7 +1855,7 @@ Hochgeladene Rechnung → jeden Punkt ✅/❌: vollständiger Name+Anschrift bei
 // (art=ware_eu/ware_ausfuhr, PDF und XRechnung mit beiden USt-IdNr. und Befreiungshinweis); bis dahin bleibt der Schalter aus.
 const KI_WAREN_ANFANG = '2 oder 3 → keinen RECHNUNG_ERSTELLEN-Befehl, sondern sagen: "';
 const KI_WAREN_ENDE = 'antworte mit 1."';
-const KI_WAREN_NEU = '2 oder 3 → fragen: "Steuerfrei ist die Ware nur mit Nachweis: in ein anderes EU-Land Gelangensbestätigung oder zwei Versandbelege, dazu gibst du die Zusammenfassende Meldung ab; außerhalb der EU der Ausgangsvermerk des Zolls. Liegt der Nachweis vor oder bekommst du ihn? (j/n)" j, Kunde im EU-Ausland mit USt-IdNr. (nicht DE) und eigene USt-IdNr. bekannt → Befehl nur über die Ware mit art=ware_eu, land und empfaenger_ust_id; j und Kunde außerhalb der EU → art=ware_ausfuhr und land (das System setzt 0 % und druckt den Hinweis auf die Steuerbefreiung). Fehlt eine Angabe → nachfragen, kein Befehl. n → "Ohne Nachweis ist die Lieferung nicht steuerfrei; ich erstelle sie mit 19 % oder 7 %." Bei 3 die Dienstleistung als eigene Rechnung wie 1.';
+const KI_WAREN_NEU = '2 oder 3 → fragen: "Steuerfrei ist die Ware nur mit Nachweis: in ein anderes EU-Land Gelangensbestätigung oder zwei Versandbelege, dazu gibst du die Zusammenfassende Meldung ab; außerhalb der EU der Ausgangsvermerk des Zolls. Liegt der Nachweis vor oder bekommst du ihn? (j/n)" j, Kunde im EU-Ausland mit USt-IdNr. (nicht DE) und eigene USt-IdNr. bekannt → Befehl nur über die Ware mit art=ware_eu, land und empfaenger_ust_id; j und Kunde außerhalb der EU → art=ware_ausfuhr und land (System: 0 % mit Befreiungshinweis). j und EU-Privatkunde (ohne USt-IdNr.) → 19 %/7 %; über 10.000 € im Jahr OSS: kein Befehl. Fehlt etwas → nachfragen, kein Befehl. n → "Ohne Nachweis ist die Lieferung nicht steuerfrei; ich erstelle sie mit 19 % oder 7 %." Bei 3 die Dienstleistung als eigene Rechnung wie 1.';
 const KI_ART_ALT = 'art=[nur nach Auswahl 1: dienstleistung]';
 const KI_ART_NEU = 'art=[nach Auswahl 1: dienstleistung; Ware nach j: ware_eu oder ware_ausfuhr],land=[nur bei Ware: Ländercode]';
 function kiRechnungenText(stand) {
@@ -5513,6 +5513,7 @@ async function handleDatevExport(body, env, cors = {}) {
     let skippedUnpaid = 0;
     // DATEV-Gesamtcheck: Zähler und Listen der Hinweise
     const rcGebucht = []; const rcOffen = []; const rcAusgangOffen = []; const rcOhneUstId = [];
+    const einloesungGebucht = []; const einloesungOffen = []; const k3Mehrzweck = []; const k3Null = []; // CU M-4: Einlösung (W7) und Geschwister (W6)
     const auslandWare = []; // Phase 2 W9: ig. Lieferung (Kz 41) und Ausfuhr (Kz 43), Konto nicht geraten (CK L2 4.4)
     const afaBelege = []; let gwgGebucht = 0; let faOhneNr = 0; const faEstPrivat = []; const faOffen = []; let pauschalenPrivat = 0;
     let ohneSatzAusgelassen = 0;
@@ -6063,6 +6064,34 @@ async function handleDatevExport(body, env, cors = {}) {
       // (Konto und BU-Schlüssel nach Satz, Summe = Belegbrutto), auch Bewirtung (je Satz 70/30). Ein Satz, Kleinunternehmer, Reverse Charge, OSS und
       // Altbelege bleiben auf dem Pfad darunter (byte-gleich). Satz nicht zulässig oder Summe weicht ab: wie 'gemischt' ohne Aufteilung behandelt
       // (Einnahme nicht exportiert, Ausgabe ohne Schlüssel mit Textmarke, beides mit Beleg und Grund in der Warnung), nie raten.
+      // Gegenlesung CU M-4 (W7): Einlösung eines schon gebuchten Mehrzweck-Gutscheins (Zahlung kanal gutschein_einloesung). Der Gutschein war beim Verkauf schon Erlös: der eingelöste
+      // Teil steht nicht gegen die Bank, sondern als Umbuchung vom Mehrzweck-Konto (8200/4200) auf das Erlöskonto des Satzes, wie im Kassenzweig (Umsatzsteuer rechnet das Erlöskonto).
+      // Verteilt auf die Zeilen dieses Belegs gegen die Bank (bei mehreren Sätzen anteilig; die Summe je Erlöskonto bleibt gleich, nur die Soll-Seite wechselt). Warnung mit Weg.
+      const einlCent = (() => {
+        if (!istEinnahme || !fields.steuer) return 0;
+        const st = datevDekodiereFelder({ steuer: fields.steuer }).steuer;
+        if (!st || !Array.isArray(st.zahlungen) || st.beleg_art === 'storno' || st.beleg_art === 'korrektur') return 0;
+        return st.zahlungen.filter((z) => z && z.kanal === 'gutschein_einloesung' && z.status !== 'rueckgaengig' && Number.isSafeInteger(z.betrag_cent) && z.betrag_cent > 0).reduce((a, z) => a + z.betrag_cent, 0);
+      })();
+      const einlStart = buchungen.length;
+      const einloesungTeilen = (bankKonto) => {
+        if (einlCent <= 0) return;
+        const idx = []; for (let i = einlStart; i < buchungen.length; i++) if (buchungen[i].konto === bankKonto && buchungen[i].sollHaben === 'S' && buchungen[i].belegfeld1 === rechnungsnr) idx.push(i);
+        const ges = idx.reduce((a, i) => a + Math.round(buchungen[i].betrag * 100), 0);
+        if (!idx.length || einlCent > ges) { einloesungOffen.push(rechnungsnr); return; }
+        const teile = Steuerkern.teile(einlCent, idx.map((i) => Math.round(buchungen[i].betrag * 100)));
+        const neu = [];
+        idx.forEach((i, j) => {
+          if (teile[j] <= 0) return;
+          const b = buchungen[i];
+          const rest = Math.round(b.betrag * 100) - teile[j];
+          neu.push({ ...b, betrag: teile[j] / 100, konto: KASSE_MEHRZWECK_KONTO[skr === 'SKR04' ? 'SKR04' : 'SKR03'], buchungstext: buchungstextBasisKurz(b.buchungstext, ' Gutschein-Einlösung') });
+          b.betrag = rest / 100;
+        });
+        for (let i = buchungen.length - 1; i >= einlStart; i--) if (buchungen[i].betrag <= 0 && idx.includes(i)) buchungen.splice(i, 1);
+        buchungen.push(...neu);
+        einloesungGebucht.push({ nr: rechnungsnr, cent: einlCent });
+      };
       let mischsatzUnklarGrund = '';
       if (!kleinunternehmer && !importKontoGilt && fields.steuer) {
         const ms = datevMischsatzGruppen(datevDekodiereFelder({ steuer: fields.steuer }).steuer, Math.round(betrag * 100));
@@ -6075,6 +6104,7 @@ async function handleDatevExport(body, env, cors = {}) {
             diverseAdressnummer: istEinnahme ? (kundenNummerById[firestoreValue(fields.kunde_id) || ''] || '') : '', buchungskonto: kasseKonto
           });
           if (!istEinnahme && kategorie === GWG_KATEGORIE) mischsatzGwg.push(rechnungsnr);
+          einloesungTeilen(kasseKonto); // CU M-4
           mischsatzGebucht++;
           // Klärungsweg P6 (Gegenlesung BT, M2): umgerechnete Einnahme in Fremdwährung mit mehreren Sätzen bekommt wie der Einzelsatz die Kursdifferenz-Zeile (DATEV gleich der EÜR)
           if (istEinnahme && fremdDec && typeof fremdDec === 'object' && fremdDec.status === 'endgueltig' && await kursdiffAn()) {
@@ -6116,7 +6146,17 @@ async function handleDatevExport(body, env, cors = {}) {
       // Stufe 1 (Fehler 1): Plattform-Einnahme eines Regelbesteuerten mit Satz 'keine' und ohne Kategorie ist "Keine Angabe" (Satz offen, auch bei
       // Fremdwährung), keine bewusste Steuerfreiheit: sie gilt wie "Satz fehlt" und landet nicht ungeprüft auf 8200/4200. Bewusst gewählt (Kategorie
       // "Einnahmen steuerfrei") und Kleinunternehmer bleiben unverändert. Hat die Plattform den Steuerfall selbst bestimmt (plattform_daten), zählt nur der Satz-offen-Hinweis.
-      const plattformSatzOffen = istEinnahme && !kleinunternehmer && !importKontoGilt && !kategorie && mwstSatz === 'keine'
+      // Gegenlesung CU M-4 (W6): Geschwister <id>_n0 einer aufgeteilten Bestellung (klaerung_gruppe rolle 'null'): Mehrzweck-Gutschein (A_GUTSCHEIN_MEHRZWECK) auf das Mehrzweck-Konto
+      // 8200/4200 wie der Kassenzweig, 0 % nach § 12 Abs. 3 (A_INLAND_0_PV) auf 8290/4290; je mit Marke und Warnung (Kontowahl in DATEV prüfen). Kein „Satz offen“.
+      const k3Teil = (() => {
+        if (!istEinnahme || kleinunternehmer || importKontoGilt || !fields.steuer || !fields.klaerung_gruppe) return null;
+        const st = datevDekodiereFelder({ steuer: fields.steuer }).steuer;
+        const sk = skr === 'SKR04' ? 'SKR04' : 'SKR03';
+        if (st && st.steuerfall === 'A_GUTSCHEIN_MEHRZWECK') return { konto: KASSE_MEHRZWECK_KONTO[sk], marke: ' [Mehrzweck-Gutschein Konto prüfen]', art: 'mehrzweck' };
+        if (st && st.steuerfall === 'A_INLAND_0_PV') return { konto: KASSE_ERLOES_0_KONTO[sk], marke: ' [0 % Konto prüfen]', art: 'p123' };
+        return null;
+      })();
+      const plattformSatzOffen = !k3Teil && istEinnahme && !kleinunternehmer && !importKontoGilt && !kategorie && mwstSatz === 'keine'
         && DATEV_WEBHOOK_QUELLEN.includes(quelle)
         && (!fields.plattform_daten || String(firestoreValue(fields.buchungstext) || '').includes(SATZ_OFFEN_PRAEFIX) || String(firestoreValue(fields.buchungstext) || '').includes(HINWEIS_AUSLAND_PRAEFIX)); // N1: auch der Auslandskunde bei Feature plattform
       // H1: Plattform-Erstattung ohne bekannten Satz der Quelle (alle Einnahmen ohne Satz): wie "Satz fehlt" (Ausgabe mit Textmarke und Warnung), kein stilles Aufwandskonto
@@ -6184,6 +6224,7 @@ async function handleDatevExport(body, env, cors = {}) {
           }
         }
       }
+      if (k3Teil) { gegenkonto = k3Teil.konto; satzHinweis += k3Teil.marke; (k3Teil.art === 'mehrzweck' ? k3Mehrzweck : k3Null).push(rechnungsnr); } // CU M-4
       const ohneSchluessel = alleErloeskonten.has(String(gegenkonto)) && (!istEinnahme || kleinunternehmer);
       const bu = (satzFehlt || ohneBuErzwingen) ? '' : buSchluesselExport(ohneSchluessel ? 'keine' : mwstSatz, kleinunternehmer, istEinnahme, gegenkonto, skr);
       const freitext = firestoreValue(fields.buchungstext) || '';
@@ -6229,6 +6270,7 @@ async function handleDatevExport(body, env, cors = {}) {
         diverseAdressnummer,
         ...(ustIdSpalte ? { euLand: ustIdSpalte, euSatz: '' } : {})
       });
+      einloesungTeilen(konto1); // CU M-4
       // Stufe 2b-II (W5): Kursdifferenz der Einnahme in Fremdwährung als eigene Zeile (Datum = Zahlungstag, ohne Schlüssel), nur mit der Kern-Option fremdwaehrung des Kontos
       if (istEinnahme && fremdDec && typeof fremdDec === 'object' && fremdDec.status === 'endgueltig' && await kursdiffAn()) {
         const kd = datevKursdifferenzEinnahme(fremdDec, Math.round(betrag * 100));
@@ -6563,6 +6605,10 @@ async function handleDatevExport(body, env, cors = {}) {
       if (rcOffen.length) warnen(`${rcOffen.length} Eingangsrechnung(en) mit Reverse Charge (§ 13b UStG) stehen OHNE § 13b-Steuer im Stapel, weil das Land des Anbieters fehlt oder unklar ist (EU oder Drittland, Buchungstext mit [§ 13b prüfen]): ${nr(rcOffen)}. Bitte Land in der App am Beleg klären und neu exportieren; sonst die Umsatzsteuer nach § 13b in DATEV selbst erfassen.`);
       if (rcAusgangOffen.length) warnen(`${rcAusgangOffen.length} Rechnung(en) mit Reverse Charge an Kunden stehen ohne Länderzuordnung auf ${RC_AUSGANG_KONTEN[skrK0].inland} (Buchungstext mit [Land prüfen]): ${nr(rcAusgangOffen)}. Ist der Kunde im EU-Ausland oder im Drittland, gehört der Umsatz auf ${RC_AUSGANG_KONTEN[skrK0].eu} bzw. ${RC_AUSGANG_KONTEN[skrK0].drittland}.`);
       if (rcOhneUstId.length) warnen(`${rcOhneUstId.length} Rechnung(en) an Kunden in der EU ohne gültige USt-IdNr. im Beleg (Spalte „EU-Land u. UStID“ bleibt leer): ${nr(rcOhneUstId)}. Für die Zusammenfassende Meldung wird die Nummer gebraucht: trag die USt-IdNr. des Kunden in Kontolux nach und exportiere neu.`);
+      if (einloesungGebucht.length) warnen(`${einloesungGebucht.length} Rechnung(en) wurden teils mit einem schon gebuchten Mehrzweck-Gutschein bezahlt (zusammen ${(einloesungGebucht.reduce((a, x) => a + x.cent, 0) / 100).toFixed(2).replace('.', ',')} €): ${nr(einloesungGebucht.map((x) => x.nr))}. Der Gutschein-Teil steht nicht gegen die Bank, sondern als Umbuchung von ${KASSE_MEHRZWECK_KONTO[skrK0]} auf das Erlöskonto des Satzes (Buchungstext „Gutschein-Einlösung“); so zählt der Erlös nicht doppelt. Prüfe in DATEV, ob die Konten zu deinem Kontenplan passen.`);
+      if (einloesungOffen.length) warnen(`${einloesungOffen.length} Rechnung(en) mit Gutschein-Einlösung ließen sich nicht aufteilen und stehen voll gegen die Bank: ${nr(einloesungOffen)}. Buche in DATEV den Gutschein-Teil von der Bank auf ${KASSE_MEHRZWECK_KONTO[skrK0]} um, sonst zählt der Erlös doppelt.`);
+      if (k3Mehrzweck.length) warnen(`${k3Mehrzweck.length} Verkauf/Verkäufe von Mehrzweck-Gutscheinen aus aufgeteilten Bestellungen (Buchungstext mit [Mehrzweck-Gutschein Konto prüfen]) stehen auf ${KASSE_MEHRZWECK_KONTO[skrK0]} (Erlöse ohne Umsatzsteuer, wie im Kassenbuch): ${nr(k3Mehrzweck)}. Die Umsatzsteuer entsteht erst bei der Einlösung. Prüfe in DATEV, ob das Konto zu deinem Kontenplan passt, und buche sonst dort um.`);
+      if (k3Null.length) warnen(`${k3Null.length} Verkauf/Verkäufe mit 0 % nach § 12 Abs. 3 UStG aus aufgeteilten Bestellungen (Buchungstext mit [0 % Konto prüfen]) stehen auf ${KASSE_ERLOES_0_KONTO[skrK0]} (Erlöse 0 % USt): ${nr(k3Null)}. Prüfe in DATEV, ob das Konto zu deinem Kontenplan passt, und buche sonst dort um.`);
       if (auslandWare.length) warnen(`${auslandWare.length} Rechnung(en) über steuerfreie Warenlieferungen (Buchungstext mit [Kz 41 Konto prüfen] bzw. [Kz 43 Konto prüfen]) stehen auf ${erloeskontoExport('0', false, skrK0)} (Erlöse ohne Umsatzsteuer): ${nr(auslandWare)}. Kontolux setzt dafür kein eigenes Konto, weil die Kontonummern noch nicht mit dem DATEV-Kontenrahmen abgeglichen sind. Buche sie in DATEV auf das Erlöskonto für steuerfreie innergemeinschaftliche Lieferungen (Kz 41) bzw. Ausfuhrlieferungen (Kz 43) um; die Bezeichnung steht im Kontenrahmen.`);
       if (faOhneNr) warnen(`${faOhneNr} Finanzamt-Buchung(en) ohne Nummer: Belegfeld 1 enthält dort das Belegdatum.`);
       if (faEstPrivat.length) warnen(`${faEstPrivat.length} Zahlung(en) ans Finanzamt (Einkommensteuer) sind als Privatentnahme gebucht, nicht als Betriebsausgabe: ${nr(faEstPrivat)}.`);
@@ -12204,7 +12250,7 @@ async function handleShopifyWebhook(request, url, env, cors) {
 
     // Phase 2 Global-e (CR Variante K, Schalter global_e, fehlt = aus): Erkennung bei jeder bezahlten Bestellung, unabhängig von Währung und Kundenland; nichts buchen, Beleg offen mit Hinweis.
     // Der Schalter wird nur gelesen, wenn die Bestellung als Global-e erkannt ist (sonst keine zusätzliche Unteranfrage).
-    if (topic === 'orders/paid' && belegData.typ === 'rechnung_ausgehend' && istManagedMarkets(payload) && await featureAnFuerKonto({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId, name: FEATURE_GLOBAL_E })) globalEAnwenden(belegData);
+    if (topic === 'orders/paid' && belegData.typ === 'rechnung_ausgehend' && istManagedMarkets(payload) && await featureAnFuerKonto({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId, name: FEATURE_GLOBAL_E })) globalEAnwenden(belegData, { waehrung: payload.currency || null }); // CU M-1: Shopwährung
     belegData.dedupKey = (fachSchluessel || zustellSchluessel);
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
     // Marker erst NACH dem sicheren Speichern — identische Abwägung wie bei handleStripeWebhook
