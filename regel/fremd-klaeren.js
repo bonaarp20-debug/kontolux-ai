@@ -320,6 +320,10 @@ export function fremdKlaerungBauen(uid, id, dok, angaben, kontext) {
   // W10: Tageskurs nur mit Antrag (wartet oder gestattet) für diese Währung ab dem Kursmonat; keine Tabelle, kein Vergleich (der Kurs steht im Nachweis)
   const gst = tk && istObjekt(gestattung) && ['wartet_auf_zustimmung', 'gestattet'].includes(gestattung.status) ? gestattung : null;
   if (tk && !gst) return nein('tageskurs_nicht_beantragt');
+  // CU M-3 (Entscheidung Hauptsitzung 04.12.): Für eine Währung MIT BMF-Monatskurs gilt bis zur Gestattung die gesetzliche Regel (§ 16 Abs. 6 S. 1 UStG): Monatskurs.
+  // Ein wartender Tageskurs würde den Umsatz bis zur Gestattung aus der Voranmeldung nehmen (zu niedrig). Weg: ohne Tageskurs mit dem Monatskurs klären; nach der Gestattung
+  // auf Wunsch zurücknehmen und mit Tageskurs neu klären.
+  if (tk && gst.status !== 'gestattet' && typeof f.waehrung === 'string' && BMF_WAEHRUNGEN.includes(f.waehrung)) return nein('tageskurs_erst_mit_gestattung', { kurs_monat: km.monat });
   if (tk && !(typeof gst.ab_monat === 'string' && gst.ab_monat <= km.monat)) return nein('tageskurs_monat_vor_beginn', { kurs_monat: km.monat });
   if (tk && nachweisDa !== true) return nein('nachweis_beleg_fehlt');
   if (!tk && (!istObjekt(kurse) || kurse.monat !== km.monat)) return { code: 'kurs_lesen', monat: km.monat, waehrung: f.waehrung };
