@@ -6,7 +6,7 @@
 //   { kern_max?: 'aus'|'schatten'|'an', features?: { name: 'aus'|'an'|null }, features_konten?: { kasse|kasse_ki|kasse_retoure: [uid, ...]|null }, grund }   null entfernt einen Eintrag
 //   features_konten (W3 Fix 3): schränkt eine Kassen-Funktion auf die genannten Konten ein (gemeinsam.js configFuerKonto); [] = niemand; null hebt die Einschränkung auf
 //   O18a N10: die Einträge sind Klar-UIDs ODER Hashes ('h1:…', regel/konten-hash.js); gespeichert werden nur Hashes (das Dokument ist für jedes angemeldete Konto lesbar), Klar-UIDs aus altem Bestand werden beim Schreiben ersetzt
-import { antwort, istObjekt, CONFIG_PFAD, configBereinigen, KERN_MAX_WERTE, FEATURE_WERTE, FEATURE_NAME_MUSTER, FEATURES_MAX, FEATURES_KASSE, KONTEN_MAX, kontoEintragOk, jetztIso, schichtFuer, regelFehler } from './gemeinsam.js';
+import { antwort, istObjekt, CONFIG_PFAD, configBereinigen, KERN_MAX_WERTE, FEATURE_WERTE, FEATURE_NAME_MUSTER, FEATURES_MAX, KONTEN_MAX, FEATURES_KONTEN_NAMEN, kontoEintragOk, jetztIso, schichtFuer, regelFehler } from './gemeinsam.js';
 import { schreibe, vorbedingungAus } from './firestore.js';
 import { kernModusCacheLeeren } from './kern-modus.js';
 import { eintragAlsHash } from './konten-hash.js'; // O18a N10
@@ -37,12 +37,12 @@ export async function regelAdminFeatures(request, authHeader, env, cors = {}, de
       if (!FEATURE_NAME_MUSTER.test(k) || !(v === null || FEATURE_WERTE.includes(v))) return antwort({ ok: false, fehler: [{ code: 'FEATURE_UNGUELTIG', name: String(k).slice(0, 40) }] }, 400, cors);
       if (v === null) delete features[k]; else features[k] = v;
     }
-    // W3 Fix 3: Kontenliste je Kassen-Funktion; bleibt bei jedem Schreiben erhalten (sonst verlöre eine Änderung von features sie still)
+    // W3 Fix 3: Kontenliste je Funktion aus FEATURES_KONTEN_NAMEN; bleibt bei jedem Schreiben erhalten (sonst verlöre eine Änderung von features sie still)
     if (body.features_konten !== undefined && !istObjekt(body.features_konten)) return antwort({ ok: false, fehler: [{ code: 'FEATURES_KONTEN_UNGUELTIG' }] }, 400, cors);
     const konten = { ...(basis.features_konten || {}) };
     for (const [k, v] of Object.entries(body.features_konten || {})) {
       const ok = v === null || (Array.isArray(v) && v.length <= KONTEN_MAX && v.every(kontoEintragOk));
-      if (!FEATURES_KASSE.includes(k) || !ok) return antwort({ ok: false, fehler: [{ code: 'FEATURES_KONTEN_UNGUELTIG', name: String(k).slice(0, 40) }] }, 400, cors);
+      if (!FEATURES_KONTEN_NAMEN.includes(k) || !ok) return antwort({ ok: false, fehler: [{ code: 'FEATURES_KONTEN_UNGUELTIG', name: String(k).slice(0, 40) }] }, 400, cors);
       if (v === null) delete konten[k]; else konten[k] = [...new Set(v.map(eintragAlsHash))];
     }
     // O18a N10: gespeichert werden nur Hashes; Klar-UIDs aus altem Bestand (auch in nicht genannten Funktionen) werden beim Schreiben zu Hashes

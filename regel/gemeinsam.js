@@ -167,7 +167,7 @@ export const kontoEintragOk = (u) => typeof u === 'string' && (UID_MUSTER.test(u
 function kontenBereinigen(roh) {
   if (roh === undefined) return null;
   const o = {};
-  for (const name of FEATURES_KASSE) {
+  for (const name of FEATURES_KONTEN_NAMEN) {
     const liste = istObjekt(roh) ? roh[name] : [];
     if (istObjekt(roh) && liste === undefined) continue;
     o[name] = Array.isArray(liste) ? liste.filter(kontoEintragOk).slice(0, KONTEN_MAX) : [];
@@ -199,6 +199,9 @@ export const FEATURE_KASSE_RETOURE = 'kasse_retoure';
 // FEATURE_STANDARD); in der App (Lader) gilt ein fehlender Name als an: das Drehbuch setzt beide Namen vor dem App-Deploy ausdrücklich auf 'aus'.
 // 'kasse' hängt am Kern (KERN_ABHAENGIG: kern_max 'aus' schaltet das Kassenbuch mit ab). Die Liste schaltet nichts; sie dient Drehbuch und Paritätstest.
 export const FEATURES_KASSE = Object.freeze(['kasse', 'kasse_ki', FEATURE_KASSE_RETOURE]);
+// Paket R (04.12.2026): reise_nachbuchen (Dialog „Reisekosten nachbuchen“ der App). Fehlender Name = aus. Der Worker hat dafür keine Route; er kennt den Namen
+// für config/features und die Kontenliste (App regel/loader.js FEATURES_KONTEN, dort auch in STANDARD_AUS).
+export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, 'reise_nachbuchen']);
 // KASSE-P1b (M15): Mindestfassung der Nutzungsbedingungen für das Kassenbuch (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS). P6-Fassungs-Commit
 // (23.11.2026): echte Fassung mit den Kassenbuch-Texten (Nutzungsbedingungen 2b/2c, Stand 25. November 2026), gleich App AGB_VERSION und Lader
 // AGB_MINDESTFASSUNG_KASSE (scripts/rollout-vorpruefung.mjs). Das Datum darf nicht nach dem Deploy-Tag liegen (agbZustimmungPruefen in worker.js lehnt
