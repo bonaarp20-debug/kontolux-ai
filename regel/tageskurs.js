@@ -140,7 +140,10 @@ export async function regelTageskursGestattung(body, env, cors = {}, deps = {}) 
     const profil = docs.get(aktuellPfad(uid))?.daten;
     if (!profilBereit(profil)) return fehlerAntwort(409, 'PROFIL_NICHT_BESTAETIGT', cors);
     const alt = docs.get(pfadG) || null;
-    const st = standBauen(body, alt ? alt.daten : null, berlinTag(zeit), zeit);
+    // CU H-2: dieselbe Anfrage noch einmal (Netzfehler): nichts schreiben, 200 mit dem gespeicherten Stand
+    if (alt && istObjekt(alt.daten) && alt.daten.letzte_anfrage_id === body.anfrage_id) return antwort({ ok: true, code: 'bereits_gespeichert', waehrung: body.waehrung, status: alt.daten.status }, 200, cors);
+    const st0 = standBauen(body, alt ? alt.daten : null, berlinTag(zeit), zeit);
+    const st = st0.daten ? { ...st0, daten: { ...st0.daten, letzte_anfrage_id: body.anfrage_id } } : st0;
     if (st.fehler) return fehlerAntwort(400, st.fehler, cors);
     if (st.code === 'abgelehnt') return fehlerAntwort(409, 'TAGESKURS_ABGELEHNT', cors, { grund: st.grund });
     const gWrite = schreibe.setzen(pfadG, st.daten, alt ? { updateTime: alt.updateTime } : { exists: false });

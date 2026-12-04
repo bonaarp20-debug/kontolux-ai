@@ -756,8 +756,14 @@ export function globalEBauen(uid, id, dok, body, kontext) {
   const { profil, zeit, festPerioden = [], updateTimeErwartet = null } = kontext;
   if (!dok || !istObjekt(dok.daten)) return { code: 'fehlt' };
   const d = dok.daten;
-  const ge = istObjekt(d.global_e) ? d.global_e : null;
-  if (!ge || ge.status !== 'verdacht') return nein('kein_global_e_verdacht');
+  const ge0 = istObjekt(d.global_e) ? d.global_e : null;
+  // CU H-2: dieselbe Anfrage (anfrage_id) nach einem Netzfehler noch einmal: nichts schreiben, 200
+  if (ge0 && ge0.anfrage_id === body.anfrage_id && ge0.status === (body.entscheidung === 'ja' ? 'ja' : 'nein')) return { code: 'bereits_entschieden' };
+  // CU H-1: nach „Kein Global-e“ (Fehlklick) bleibt „Ja, Global-e“ möglich, solange der Beleg danach nicht anders geklärt ist (sonst erst zurücknehmen)
+  const neinKorrektur = !!ge0 && ge0.status === 'nein' && body.entscheidung === 'ja';
+  if (!ge0 || (ge0.status !== 'verdacht' && !neinKorrektur)) return nein('kein_global_e_verdacht');
+  if (neinKorrektur && istObjekt(d.steuer) && istObjekt(d.steuer.migration) && istObjekt(d.steuer.migration.klaerung)) return nein('erst_zuruecknehmen');
+  const ge = { ...ge0, anfrage_id: body.anfrage_id || null };
   if (updateTimeErwartet && updateTimeErwartet !== dok.updateTime) return nein('beleg_geaendert');
   if (d.deleted === true || d.storniert === true || d.typ !== 'rechnung_ausgehend') return nein('beleg_geloescht');
   if (d.gesperrt === true || (istObjekt(d.steuer) && d.steuer.gesperrt === true)) return nein('beleg_gesperrt', { gesperrt: true });
@@ -858,6 +864,7 @@ export async function regelGlobalEEntscheiden(body, env, cors = {}, deps = {}) {
     const kontext = { profil: l.profil, zeit, festPerioden: [], updateTimeErwartet: typeof body.update_time === 'string' ? body.update_time : null,
       awAn: featureAktiv(configFuerKonto(configBereinigen(l.docs.get(CONFIG_PFAD)?.daten), uid), FEATURE_AUSLAND_WARE) === true }; // W9: Text nennt den Weg
     let e = globalEBauen(uid, id, l.dok, body, kontext);
+    if (e.code === 'bereits_entschieden') return antwort({ ok: true, code: 'bereits_entschieden', beleg_id: id }, 200, cors); // CU H-2
     if (e.code === 'entschieden') {
       const sp = await sperrenLaden(l.fs, uid);
       kontext.festPerioden = sp.festPerioden;
