@@ -75,3 +75,57 @@ test('L2-7 Festschreibung: markiert nichts im festgeschriebenen Zeitraum (gesper
   assert.equal(w.fs.lies(P('b1')).fremd.ohne_gestattung, undefined);
   assert.ok(Array.isArray(a.json.gesperrt));
 });
+
+// PHASE2-L2 Fixrunde (CY M-1 bis M-3, H-4)
+test('CY M-1: Weg ohne „vorsichtig“, ehrlich: Kurs aus deinem Nachweis, Anerkennung offen, Tageskurs vom Tag der Leistung', async () => {
+  const w = welt({ features: AN });
+  await w.antrag(BEANTRAGT); await w.klaeren(ANG(), BEST);
+  const a = await w.antrag({ schritt: 'abgelehnt', waehrung: 'AED' });
+  assert.doesNotMatch(a.json.weg, /vorsichtig/);
+  assert.match(a.json.weg, /Tageskurs aus deinem Nachweis/); assert.match(a.json.weg, /Ob das Finanzamt diesen Kurs anerkennt, ist offen/); assert.match(a.json.weg, /Tag der Leistung/);
+});
+test('CY M-2: gemeldete Belege stehen nicht in wartende_belege', async () => {
+  const w = welt({ features: AN });
+  await w.antrag(BEANTRAGT); await w.klaeren(ANG(), BEST);
+  const a = await w.antrag({ schritt: 'abgelehnt', waehrung: 'AED' });
+  assert.deepEqual(a.json.gemeldet, ['b1']); assert.deepEqual(a.json.wartende_belege, []);
+  assert.doesNotMatch(w.fs.lies(P('b1')).buchungstext, /wartet auf Zustimmung/);
+});
+test('CY M-3: „abgelehnt“ ist wiederholbar und meldet später freigewordene Belege; ohne Schalter bleibt es beim Zustand', async () => {
+  const w = welt({ features: AN });
+  await w.antrag(BEANTRAGT); assert.equal((await w.klaeren(ANG(), BEST)).status, 200);
+  for (const f of ['ust-2026-Q4', 'euer-2026-10']) w.fs.setze(`users/${UID}/festschreibung/${f}`, { status: 'festgeschrieben' });
+  const a1 = await w.antrag({ schritt: 'abgelehnt', waehrung: 'AED' });
+  assert.deepEqual([a1.status, a1.json.gesperrt], [200, ['b1']]);
+  for (const f of ['ust-2026-Q4', 'euer-2026-10']) w.fs.setze(`users/${UID}/festschreibung/${f}`, { status: 'entsperrt' });
+  const a2 = await w.antrag({ schritt: 'abgelehnt', waehrung: 'AED' });
+  assert.deepEqual([a2.status, a2.json.status, a2.json.gemeldet], [200, 'abgelehnt', ['b1']], JSON.stringify(a2.json));
+  assert.equal(w.fs.lies(G('AED')).verlauf.filter((v) => v.status === 'abgelehnt').length, 1, 'kein zweiter Verlaufseintrag');
+  const w2 = welt();
+  await w2.antrag(BEANTRAGT); await w2.antrag({ schritt: 'abgelehnt', waehrung: 'AED' });
+  assert.equal((await w2.antrag({ schritt: 'abgelehnt', waehrung: 'AED' })).json.grund, 'nicht_beantragt');
+});
+test('CY M-3: nach der Ablehnung neu (oder erneut) mit Tageskurs geklärter Beleg wird markiert und zählt', async () => {
+  const w = welt({ features: AN, belege: { b1: BELEG(), b2: BELEG('tr_2') } });
+  await w.antrag(BEANTRAGT); await w.klaeren(ANG(), BEST);
+  await w.antrag({ schritt: 'abgelehnt', waehrung: 'AED' });
+  const k = await w.klaeren(ANG(), BEST, 'b2');
+  assert.equal(k.status, 200, JSON.stringify(k.json));
+  assert.deepEqual(w.fs.lies(P('b2')).fremd.ohne_gestattung, { datum: '2026-11-30', nachweis_beleg_id: 'bank1' });
+  assert.ok(wirk(w.fs, 'b2').some((x) => x.welt === 'ust' && x.kz === 81 && x.status === 'berechnet'));
+  assert.doesNotMatch(w.fs.lies(P('b2')).buchungstext, /wartet auf Zustimmung/);
+  // ohne Schalter: wie bisher kein Tageskurs nach der Ablehnung
+  const w2 = welt({ belege: { b1: BELEG(), b2: BELEG('tr_2') } });
+  await w2.antrag(BEANTRAGT); await w2.antrag({ schritt: 'abgelehnt', waehrung: 'AED' });
+  assert.equal((await w2.klaeren(ANG(), BEST, 'b2')).json.grund, 'tageskurs_nicht_beantragt');
+});
+test('CY H-4: ändern sich schon gemeldete (abgegebene) Zeiträume, nennt die Antwort sie mit Berichtigungsweg', async () => {
+  const w = welt({ features: AN });
+  w.fs.setze(`users/${UID}/festschreibung/ust-2026-Q4`, { status: 'entsperrt', abgegeben: { datum: '2026-11-10', am: '2026-11-10T10:00:00.000Z' } });
+  await w.antrag(BEANTRAGT); await w.klaeren(ANG(), BEST);
+  const a = await w.antrag({ schritt: 'abgelehnt', waehrung: 'AED' });
+  assert.deepEqual(a.json.gemeldet, ['b1']);
+  assert.ok(a.json.perioden_geaendert.includes('ust-2026-Q4'), JSON.stringify(a.json));
+  assert.deepEqual(a.json.berichtigung, ['ust-2026-Q4']);
+  assert.match(a.json.berichtigung_weg, /4. Quartal 2026 ist eine Abgabe vermerkt: Gib dafür in Mein ELSTER eine berichtigte Voranmeldung ab/);
+});

@@ -9,7 +9,7 @@
     "euer.js": "d64b935c1a066c4bb7546c2c9e71589b7696a7f4823f6396adecefadf1e0c43b",
     "geld.js": "5088847eac9557f12b327656bf7625c450027045fd057eb9f00f5f95c9970f8c",
     "gruppe.js": "290769c057187a0a97e141c29cd0963d16cd3466c940d6560a2a80bd24cb4f8f",
-    "hinweise.js": "5c42ad47f6f7b5fe2bad8dd4eefe1e444fc0477d0671889e1d9e7a0f32a9a2e9",
+    "hinweise.js": "c7e1be3cc4011284ea684012e2812cb3bdf8311ee3b1ecb41d93ecf14f3804ad",
     "index.js": "1264def1614588c6d8c744c2d7a9edf2f17c154d758617c5a44f54bb0eaa962c",
     "kasse.js": "d4c07375ed9406b4a8eec201243c67eceb879274b0b3053c0c336138c9551e0b",
     "korrektur-anteilig.js": "ce17f3f3e20266f22e798eeac86803f97d20d70c3f1397f00e0ff9b2aa0ca751",
@@ -19,14 +19,14 @@
     "steuerprofil.js": "334d628cdecc373129da256be392aa356ff31491769e7617cf4085b296740cee",
     "tabellen.js": "ef95328d26ae7a949362a858934a463b6f35ed64953d0cb62ead6793d46f6320",
     "ustva.js": "9ca9e509cef833d1fdd3f8143dd4a9ee0c3f47a7559d9bef1f96d319f4adce2d",
-    "wirkung.js": "c4c783e124635072f26d67f7a557f0be7de83cdfdd53996480ee876a6b4b1f57",
+    "wirkung.js": "1fc68d5792f2fb58c52755a85a42cb4320bb0f9e5f31b4bb098e8b6d9c468f2f",
     "zahlenliste.js": "d0a15154e0d1c748cbb7fd642149610b2d2b6ff4796a188d1a8bfb8c2c8d893f",
     "zm.js": "2213a87146c90c920a502f051521f2735e51a818432ba9db4713b0c5f137a270",
     "golden/beleg-adapter.json": "2f8d1a83d2a912ed2a952ef428b3380e2c8e1fc64dc0fc8057b81462cea301a7",
     "golden/pruefberichte.json": "84aab5a1cfaf5032df4b8537e98c550a2f7ec7411057b191fd8f6b2e3c02cd01",
     "golden/referenzfaelle.json": "a19db8070e9fbefa70c3f29a3cc234c79c782a8ef49592a3fbb4677d040964c4"
   },
-  "erzeugt": "2026-12-04T20:23:16.856Z",
+  "erzeugt": "2026-12-04T20:43:42.306Z",
   "nur_app": [
     "schatten.js"
   ]
