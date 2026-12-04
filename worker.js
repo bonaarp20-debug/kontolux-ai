@@ -31,7 +31,7 @@ import { rechnungsnrDuplikat, rechnungsnrAbfragen, RECHNUNGSNR_DUPLIKAT_WARNUNG 
 import { datevMischsatzGruppen, datevKorrekturGruppen, KORREKTUR_BELEG_ARTEN } from './regel/datev-mischsatz.js'; // Branch datev-mischsatz: Belege mit mehreren Steuersätzen je Satz buchen
 import { dekodiereFelder as datevDekodiereFelder } from './regel/firestore.js';
 import { abfrageStrom, batchGetStrom, lesenMitEinerWiederholung, StromAbbruch } from './regel/firestore-strom.js'; // O18a M1: Fehlerelemente im Antwortstrom von runQuery/batchGet brechen ab (fail-closed)
-import { DOK_VOLL_MAX, DOK_VORAB_SEITE, DOK_VORAB_FELDER, datevNachName, datevDokId, datevBelegDatum, datevJahrNamen, datevSatzJeQuelle, datevBelegIdZuNr } from './regel/datev-lesen.js'; // W3 DATEV: Belege nur für das Exportjahr lesen
+import { DOK_VOLL_MAX, DOK_VORAB_SEITE, DOK_VORAB_FELDER, datevNachName, datevDokId, datevBelegDatum, datevJahrNamen, datevSatzJeQuelle, datevBelegIdZuNr, datevBerichtNummern } from './regel/datev-lesen.js'; // W3 DATEV: Belege nur für das Exportjahr lesen
 import { DATEV_KASSE_KONTEN, KASSE_UMSATZ_STEUERFAELLE, KASSE_DURCHLAUF_KONTO, KASSE_ERLOES_0_KONTO, KASSE_MEHRZWECK_KONTO, kassenKontoWahl, istKasseTagesbeleg, kasseBelegPlan, kasseBewegungBuchung, kasseBewegungOhneBuchung, kasseGeldtransitGegenbein, kasseTagesPosten, istSumupBarbeleg, sumupKasseWahl } from './regel/datev-kasse.js'; // Kassenbuch P1b-5: DATEV-Kassenzweig
 import { datevBelegfeldBereinigen, datevFeldGequotet, datevNummerPruefen, datevKontoVierstellig, datevGeldkontoImBereich, datevKuKonto, RC_EINGANG_KONTEN, RC_AUSGANG_KONTEN, datevRcLage, datevUstId, GWG_KONTEN, AFA_KATEGORIE, GWG_KATEGORIE, FA_EST_ART, UST_KATEGORIEN, datevWarnHeader, KURSDIFFERENZ_KONTEN, FREMD_NICHT_EXPORTIERBAR, datevKursdifferenzEinnahme, datevKursdifferenzErstattung } from './regel/datev-export-regeln.js'; // DATEV-Gesamtcheck 21.11.2026: Belegfeld 1, § 13b, GWG, Konten
 import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLesen, kiFeatureStandKonto, kiLandAbgleichen, kiKassenberichtText, kiKasseText } from './regel/prompts.js'; // BP-22B; KX-EC: kiLandAbgleichen (P4); Kassen-P0: kiKassenberichtText
@@ -5350,6 +5350,7 @@ async function handleDatevExport(body, env, cors = {}) {
     // auf null (Steuerkern.berichtStornoPaarIds, dieselbe Paarbildung); auch der Stapel nimmt beide heraus, sonst bliebe die Gebühr stehen und die Korrekturlogik unten meldete einen Storno ohne
     // Rückzahlung. Ohne beleg_pbs_ (fast immer) bleibt die Liste unverändert. Das Paar liegt am selben Tag, also im selben Lesebereich.
     let berichtPaarIdSet = new Set();
+    const berichtNummern = datevBerichtNummern(vorabDocs || dokDocs, firestoreValue); // Phase 2 W5: vor dem Herausnehmen des Paars (ein v1-Storno auf einen zurückgezogenen Berichtbeleg bleibt erkannt)
     if (dokDocs.some((d) => datevDokId(d).startsWith('beleg_pbs_'))) {
       // wie der Kern: alle Korrekturbelege zählen (eine lebende Korrektur auf Original oder Storno lässt das Paar stehen); gelöscht oder storniert ist wirkungslos (Drift, statusUebernehmen), außer der bezahlten, stornierten Ausgangsrechnung
       const paarKandidaten = [];
@@ -5358,7 +5359,8 @@ async function handleDatevExport(body, env, cors = {}) {
         const steuer = f.steuer ? datevDekodiereFelder({ steuer: f.steuer }).steuer : null;
         if (!steuer || typeof steuer !== 'object') continue;
         if (!/^beleg_pbs?_/.test(id) && !['korrektur', 'storno', 'gutschrift_erteilt', 'gutschrift_erhalten'].includes(steuer.beleg_art)) continue;
-        const weg = firestoreValue(f.deleted) === true || firestoreValue(f.storniert) === true;
+        // Phase 2 W5 (P0-Messung M1, Befund 3): ein Berichtbeleg wird nur über den Rückzug aufgehoben; die Marken des v1-Altwegs (storniert/deleted) lösen das Paar nicht auf
+        const weg = !/^beleg_pbs?_/.test(id) && (firestoreValue(f.deleted) === true || firestoreValue(f.storniert) === true);
         const stornoBezahlt = firestoreValue(f.storniert) === true && firestoreValue(f.bezahlt) === true && firestoreValue(f.typ) === 'rechnung_ausgehend';
         paarKandidaten.push({ schema_version: 2, id, steuer: weg && !stornoBezahlt ? { ...steuer, wirkungslos: true } : steuer });
       }
@@ -5550,7 +5552,8 @@ async function handleDatevExport(body, env, cors = {}) {
     }
     // G3-N3: Storno nach voller Gutschrift (Rest 0) bekommt keinen Steuerteil (Altform: typ storno + storniert_rechnungsnr), das Original muss trotzdem wirksam
     // bleiben, wenn zu ihm schon ein v2-Korrekturbeleg (die Gutschrift) existiert.
-    const belegIdZuNr = datevBelegIdZuNr(vorabDocs || dokDocs, firestoreValue); // W3 DATEV: Zeitraum-Modus aus dem Vorab-Lesen aller Belege
+    const belegIdZuNr = datevBelegIdZuNr(vorabDocs || dokDocs, firestoreValue, { ohneBericht: true }); // W3 DATEV: Zeitraum-Modus aus dem Vorab-Lesen aller Belege; Phase 2 W5: ohne Berichtbelege
+    const berichtStornoAus = [];
     const hatV2Korrektur = new Set([...korrekturSteuer.values()].map((st) => String(st.bezug.storniert_beleg_id || st.bezug.korrigiert_beleg_id)));
     for (const d of dokDocs) {
       const f = d.fields || {};
@@ -5777,6 +5780,11 @@ async function handleDatevExport(body, env, cors = {}) {
       }
       if (wirksamGeloescht) wirksamGeloeschtAnzahl++;
       if (firestoreValue(fields.deleted) === true && !wirksamGeloescht) continue;
+      // Phase 2 W5 (P0-Messung M1, Befund 4): v1-Storno (Altweg, ohne Steuerteil v2) auf die Rechnungsnummer eines Berichtbelegs: nie als eigene Zeile (der Kern rechnet ihn nicht), Warnung mit Weg
+      if (firestoreValue(fields.typ) === 'storno' && !korrekturSteuer.has(docId) && berichtNummern.has(String(firestoreValue(fields.storniert_rechnungsnr) || ''))) {
+        berichtStornoAus.push(datevBelegNr(fields, docId, null));
+        continue;
+      }
       // Kassenbuch P1b-5: Tagesabschluss, Mehrzweck-Verkauf, Kassendifferenz und Kassen-Storno (vor dem allgemeinen Pfad und vor dem Korrekturzweig darunter)
       if (firestoreValue(fields.quelle) === 'kasse' && firestoreValue(fields.kassentag_id)) {
         const kd = datevDekodiereFelder(fields);
@@ -6268,6 +6276,9 @@ async function handleDatevExport(body, env, cors = {}) {
     }
     if (mischsatzAutomatik > 0) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${mischsatzAutomatik} Ausgabe(n) mit mehreren Steuersätzen stehen ohne sichere Aufteilung auf einem Automatikkonto (DATEV rechnet dort selbst Vorsteuer, Buchungstext mit [Konto/Steuersatz prüfen]). Bitte beim Berater auf ein Konto ohne Automatik umbuchen und die Vorsteuer je Steuersatz von Hand buchen.`;
+    }
+    if (berichtStornoAus.length > 0) {
+      datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${berichtStornoAus.length} Storno-Beleg(e) zu einem Plattform-Bericht stehen nicht im Stapel: ${nummern(berichtStornoAus)}. Ein Bericht-Import wird nicht storniert: Zieh den Tag im Bericht-Import über „Zurückziehen“ zurück und lösche danach den Storno-Beleg.`;
     }
     if (ossStorniert.length > 0) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${ossStorniert.length} stornierte(r) Verkauf/Verkäufe ins Ausland (OSS) stehen nicht im Stapel: ${nummern(ossStorniert)}. Bitte nenne sie deinem Steuerberater, er bucht Verkauf und Rückzahlung zusammen von Hand.`;

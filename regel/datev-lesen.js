@@ -92,12 +92,26 @@ export function datevSatzJeQuelle(docs, fv, quellen) {
 }
 
 // Rechnungsnummer -> Dokument-ID (Rechnungen ein- und ausgehend; bei gleicher Nummer gewinnt das Dokument, das in der Namensreihenfolge zuletzt kommt)
-export function datevBelegIdZuNr(docs, fv) {
+// Phase 2 W5 (P0-Messung M1, Befund 3): ohneBericht: Berichtbelege (beleg_pb_/beleg_pbs_) zählen nicht. Ein Bericht-Import wird nur über den Rückzug aufgehoben, nie über einen
+// v1-Storno auf seine Rechnungsnummer; sonst macht ein solcher Storno ein zurückgezogenes Paar im Stapel wieder wirksam.
+export const DATEV_BERICHT_ID = /^beleg_pbs?_/;
+export function datevBelegIdZuNr(docs, fv, { ohneBericht = false } = {}) {
   const m = new Map();
   for (const d of docs) {
     const f = d.fields || {};
     const nr0 = fv(f.rechnungsnr) || fv(f.rechnungsnummer);
+    if (ohneBericht && DATEV_BERICHT_ID.test(datevDokId(d))) continue;
     if (nr0 && (fv(f.typ) === 'rechnung_ausgehend' || fv(f.typ) === 'rechnung_eingehend')) m.set(String(nr0), datevDokId(d));
   }
   return m;
+}
+// Phase 2 W5 (Befund 4): Rechnungsnummern der Berichtbelege. Ein v1-Storno (typ storno ohne Steuerteil v2) auf eine dieser Nummern steht nicht im Stapel.
+export function datevBerichtNummern(docs, fv) {
+  const s = new Set();
+  for (const d of docs) {
+    const f = d.fields || {};
+    const nr0 = fv(f.rechnungsnr) || fv(f.rechnungsnummer);
+    if (nr0 && DATEV_BERICHT_ID.test(datevDokId(d)) && (fv(f.typ) === 'rechnung_ausgehend' || fv(f.typ) === 'rechnung_eingehend')) s.add(String(nr0));
+  }
+  return s;
 }

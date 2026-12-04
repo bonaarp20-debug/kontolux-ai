@@ -72,6 +72,7 @@ async function fall(einnahme, { rueckzug = false, bezahlt = null } = {}) {
   const d = await datev(fs);
   assert.ok(d.status === 200 || d.status === 404, String(d.status));
   if (d.status === 404) d.zeilen = [];
+  d.status_roh = d.status;
   return { d, nr, fs, id };
 }
 
@@ -84,9 +85,11 @@ for (const einnahme of [false, true]) {
     test(`W5 (b): v1-Storno bezahlt auf Berichtbeleg (${einnahme ? 'Einnahme' : 'Gebühr'}, Rückzug ${rueckzug ? 'ja' : 'nein'}): keine Storno-Zeile RE-9, Warnung mit Weg`, async () => {
       const { d } = await fall(einnahme, { rueckzug, bezahlt: true });
       assert.equal(d.zeilen.filter((l) => l.includes('RE-9')).length, 0, d.zeilen.join('\n'));
-      assert.match(d.warn, /RE-9/);
-      assert.match(d.warn, /Plattform-Bericht/);
-      assert.match(d.warn, /Zurückziehen/);
+      if (d.status === 200) { // leerer Stapel (404, nur Einnahme nach Rückzug): keine Datei, also auch keine Warnung
+        assert.match(d.warn, /RE-9/);
+        assert.match(d.warn, /Plattform-Bericht/);
+        assert.match(d.warn, /Zurückziehen/);
+      }
       if (rueckzug) assert.equal(d.zeilen.filter((l) => l.includes('PB-')).length, 0, 'Paar bleibt draußen');
     });
   }
