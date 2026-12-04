@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { featureAktiv, configBereinigen, configFuerKonto, FEATURES_KONTEN_NAMEN, FEATURES_PHASE2 } from '../regel/gemeinsam.js';
 
-const L2_SCHALTER = ['steuerfrei_spende', 'reise_firmenwagen', 'p5b_einzelruecknahme', 'p5b_tip', 'k3_hinweis']; // PHASE2-L2 (docs/phase2/stand-l2.md)
+const L2_SCHALTER = ['steuerfrei_spende', 'reise_firmenwagen', 'p5b_einzelruecknahme', 'p5b_tip', 'k3_hinweis', 'sitzland_hand']; // PHASE2-L2 (docs/phase2/stand-l2.md)
 const SCHALTER_30 = ['reise_nachbuchen', 'korrektur_gefuehrt', 'ku_firmenkunde', 'erstattung_altfaelle', 'erstattung_anteilig', 'k3_null_teil', 'ausland_ware', 'tageskurs_antrag', 'global_e', ...L2_SCHALTER];
 
 test('Phase-2-Schalter: Liste, fehlt = aus, an nur ausdrücklich, Kontenliste', () => {
