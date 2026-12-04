@@ -120,3 +120,11 @@ test('W9 Festschreibung: Zeitraum festgeschrieben → nichts geschrieben', async
   assert.deepEqual([r.status, r.json.fehler[0].code], [409, 'GESPERRT'], JSON.stringify(r.json));
   assert.deepEqual(w.fs.lies(P('b1')), BELEG());
 });
+
+test('CU H-5: eigene USt-IdNr. muss deutsch sein, Kunden-USt-IdNr. passt zum Land (Griechenland: EL)', async () => {
+  const w = welt();
+  assert.equal((await w.klaeren(IG({ eigene_ust_id: 'AT123456789' }), BEST_IG)).json.grund, 'ausland_ware_eigene_ust_id_nicht_deutsch');
+  assert.equal((await w.klaeren(IG({ kunde_ust_id: 'IT12345678901' }), BEST_IG)).json.grund, 'ausland_ware_ust_id_land');
+  assert.equal((await w.klaeren(IG({ land: 'GR', kunde_ust_id: 'GR123456789' }), BEST_IG)).json.grund, 'ausland_ware_ust_id_land');
+  assert.equal((await w.klaeren(IG({ land: 'GR', kunde_ust_id: 'EL123456789' }), BEST_IG)).status, 200);
+});
