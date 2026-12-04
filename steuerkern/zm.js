@@ -10,8 +10,8 @@
 //   null = ungültige Eingabe. Nur vollständige ig. Lieferungen (wirkung.js auslandWareFehlt), ohne Korrekturbelege (die rechnet der Kern nicht, sie sind ausgeschlossen).
 //   Meldezeitraum je Lieferung (§ 18a Abs. 8 S. 1, docs/quellen/ustg-18a.md Z. 74): Monat der Rechnung, spätestens der auf die Lieferung folgende Monat.
 //   Sonstige Leistungen (art 'S', § 18a Abs. 2) rechnet die Liste nicht: A_NICHT_STEUERBAR_EU_B2B_DL bleibt beim bisherigen Weg (Zahlenliste der App).
-import { istDatum, addiereMonate, monatsende, quartalVon } from './daten.js';
-import { auslandWareFehlt } from './wirkung.js';
+import { quartalVon } from './daten.js';
+import { auslandWareFehlt, igLieferungTag } from './wirkung.js';
 import { KORREKTUR_ARTEN } from './beleg.js';
 
 const istObjekt = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -25,8 +25,7 @@ export function zmZahlenliste(belege, zeitraum, profil = null) {
     const s = istObjekt(b) ? b.steuer : null;
     if (!istObjekt(s) || s.wirkungslos === true || s.steuerfall !== 'A_IG_LIEFERUNG' || KORREKTUR_ARTEN.includes(s.beleg_art)) continue;
     if (auslandWareFehlt(b, s, profil, !istObjekt(profil)) !== null) continue;
-    const spaetestens = monatsende(addiereMonate(s.leistung.bis, 1));
-    const tag = istDatum(s.rechnungsdatum) && s.rechnungsdatum < spaetestens ? s.rechnungsdatum : spaetestens;
+    const tag = igLieferungTag(s); // derselbe Tag wie Kz 41 (wirkung.js, § 18b S. 2)
     if ((quartal ? quartalVon(tag) : tag.slice(0, 7)) !== zeitraum) continue;
     const gp = s.gegenpartei;
     const land = gp.land.trim().toUpperCase();
