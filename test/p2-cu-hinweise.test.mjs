@@ -17,4 +17,7 @@ test('CU H-3: Erstattung zu einer Global-e-Bestellung mit geändertem Betrag (ja
   const ohne = await lauf(orig({}));
   assert.notEqual(ohne.grund, 'original_satz_unklar', 'Gegenprobe: ohne Global-e kein original_satz_unklar ' + JSON.stringify(ohne).slice(0, 200));
   for (const status of ['ja', 'ausland_ware']) assert.equal((await lauf(orig({ global_e: { status, betrag_cent: 4500 } }))).grund, 'original_satz_unklar', status);
+  // Weg: von Hand (erstattung_zuordnen) geht es, die Obergrenze ist der gebuchte Betrag
+  const hand = await korrekturBauen({ fs: { runQuery: async () => [], batchGet: async () => new Map(), list: async () => ({ dokumente: [] }) }, uid: 'u', profil: PROFIL, docId: 'e1', tag: '2026-10-20', cent: 1000, art: 'erstattung', orig: orig({ global_e: { status: 'ja', betrag_cent: 4500 } }), erst: {}, felder: {}, zeit: '2026-10-20T10:00:00.000Z', vonHand: true }).catch((e) => ({ fehler: String(e) }));
+  assert.deepEqual(hand.grund, ohne.grund, 'von Hand wie ohne Global-e');
 });

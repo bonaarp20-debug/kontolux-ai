@@ -172,7 +172,8 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
         if (duplikatModus === 'bestaetigt' && ein) uebergangen = ein;
       }
     } catch (err) { if (err instanceof BudgetFehler) throw err; return fehlerAntwort(503, 'LESEFEHLER', cors); }
-    const r = await korrekturBauen({
+    const r = await korrekturBauen({ vonHand: true, // CU H-3: von Hand zugeordnet (Global-e-Original mit geändertem Betrag: Obergrenze bleibt der gebuchte Betrag)
+     
       fs, uid, profil, docId: body.erstattung_id, tag, cent, art, bezugRef: typeof o.plattform_ref === 'string' ? o.plattform_ref : null,
       orig: { id: body.ursprung_id, daten: o }, erst: { betrag: e.betrag, quelle: e.quelle, createdAt: e.createdAt, buchungstext: e.buchungstext, name: e.name, absender: e.absender },
       felder: kodiereFelder(e), zeit, basis, optionen, fremdErst, duplikatModus, ...(anteiligAn ? { anteilig: { aufteilung: istObjekt(body.aufteilung) ? body.aufteilung : null } } : {}),
