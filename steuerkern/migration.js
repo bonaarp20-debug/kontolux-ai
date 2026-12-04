@@ -307,7 +307,11 @@ export function migrationsPlan(docsV1, profil, optionen) {
           if (beleg.steuer.steuerfall === 'A_KU') beleg.steuer.migration.hinweise.push('WEBHOOK_SATZ_BEI_KU_IGNORIERT');
         }
         if (storno && beleg.steuer.migration.flags.includes('storno_nach_festschreibung')) bericht.storno_nach_festschreibung++;
-        if (erstUnklar) {
+        // PHASE2-K2.3 (R3, CF 2.6; nur mit Kern-Option plattform_erstattung, ohne Option byte-gleich wie -29): Kleinunternehmer am Tag der Erstattung, Erstattung ohne
+        // eindeutigen Verkauf: normalisiereAlt rechnet sie schon richtig als E_INLAND_OHNE_VORSTEUER (EÜR Zeile 61/Kz 183, Gewinn gleich; keine USt-Berichtigung,
+        // § 19 Abs. 1 UStG, Q:ustg-19.md). Dann nicht auf UNBEKANNT setzen: die Umstellung verschlechtert Kleinunternehmer-Konten nicht.
+        const kuRichtig = erstUnklar && regelAn(opt, 'plattform_erstattung') && beleg.steuer.steuerfall === 'E_INLAND_OHNE_VORSTEUER' && istDatum(doc.datum) && statusAm(effProfil, doc.datum).status === 'ku';
+        if (erstUnklar && !kuRichtig) {
           beleg.steuer.steuerfall = 'UNBEKANNT';
           beleg.steuer.unbekannt_grund = 'steuerfall_nicht_gewaehlt';
           beleg.steuer.unbekannt_detail = 'erstattung_ohne_bezug';

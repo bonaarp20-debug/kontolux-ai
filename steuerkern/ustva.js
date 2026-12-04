@@ -120,6 +120,17 @@ export function kz48Cent(wirkungen, periode) {
 // eingetragen wird (RUNDUNG_BASIS, Cent abgeschnitten) und Kz 65 in Cent, kann Kz 83 zwischen A und B je Zeile um weniger als Satz mal 1 Euro abweichen
 // (K5-Beispiel: A 190,00, B 189,84; Test test-steuerkern-ke-funde.mjs: höchstens 0,19 EUR bei 19 %). Anzahlungen im selben Kalenderjahr
 // (unterjähriger Wechsel) sind kein Fall von Kz 65 (UStAE 19.7 Abs. 1 S. 4): sie stehen in nicht_einschlaegig, das volle Entgelt bleibt in Kz 81.
+// KERN-30 (K1.3): Kz 69 aus Steuerausweisen als Kleinunternehmer (rolle 'ku_14c', status 'information', wirkung.js ku14cWirkungen). zeitraum: Periode ('2026-Q4', '2026-10')
+// oder Jahr ('2026'). Ändert keine Voranmeldung (Kz 69 bleibt dort Eingabe); für Anzeige und Jahreswerte.
+export function kz69Ku14cCent(wirkungen, zeitraum) {
+  let summe = 0;
+  for (const w of Array.isArray(wirkungen) ? wirkungen : []) {
+    if (!w || w.welt !== 'ust' || w.rolle !== 'ku_14c' || w.kz !== 69 || typeof w.periode !== 'string' || !Number.isSafeInteger(w.betrag_cent)) continue;
+    if (w.periode === zeitraum || w.periode.startsWith(`${zeitraum}-`)) summe += w.betrag_cent;
+  }
+  return summe;
+}
+
 export function kz65Vorschlag(wirkungen, periode) {
   const { ok } = pruefeWirkungen(wirkungen);
   const belege = [];
@@ -349,6 +360,10 @@ export function ustvaFuer(wirkungen, profil, periode, optionen) {
   let b45 = 0;
   for (const w of kz45) b45 = addSicher(b45, w.netto_cent);
   const hat45 = kz45.length > 0;
+  // --- KERN-30 (K1.4): Z.19 Kz 41 (ig. Lieferungen an Abnehmer mit USt-IdNr.) und Z.22 Kz 43 (Ausfuhrlieferungen), netto, volle Euro, keine Steuer
+  const kzBasis = (kz) => { const l = berechnet.filter((w) => UMSATZ_ROLLEN.includes(w.rolle) && w.kz === kz); let b = 0; for (const w of l) b = addSicher(b, w.netto_cent); return { l, b, hat: l.length > 0 }; };
+  const k41 = kzBasis(41);
+  const k43 = kzBasis(43);
   let z49 = 0;
   const va = voranmeldungAm(profil, periodenEnde(periode));
   // KERN-B (BP-04b): Kz 39 im letzten Voranmeldungszeitraum mit Dauerfrist (Dezember; mit Kern-Option kz39_verzicht auch der letzte Monat vor dem
@@ -424,6 +439,8 @@ export function ustvaFuer(wirkungen, profil, periode, optionen) {
   if (z12) zeilen.push(z12);
   zeilen.push(zeile13, zeile14);
   if (zeile15.basis_cent !== 0) zeilen.push(zeile15);
+  if (k41.hat) zeilen.push(zeile(tabelle, 19, { kz_basis: 41, basis_cent: k41.b, basis_euro: basisInEuro(k41.b, mod), steuer_cent: 0, belege: belege(k41.l) }));
+  if (k43.hat) zeilen.push(zeile(tabelle, 22, { kz_basis: 43, basis_cent: k43.b, basis_euro: basisInEuro(k43.b, mod), steuer_cent: 0, belege: belege(k43.l) }));
   if (kz48Cent_ !== null) zeilen.push(zeile(tabelle, 23, { kz_basis: 48, basis_cent: kz48Cent_, basis_euro: basisInEuro(kz48Cent_, mod), steuer_cent: 0, belege: k48.belege, wechseljahr: true, offen: k48.offen, zwischenwert: k48.offen > 0 }));
   if (hatRc && rc46.anzahl) zeilen.push(zeile(tabelle, 30, { kz_basis: 46, kz_steuer: 47, basis_cent: rc46.basis, basis_euro: basisInEuro(rc46.basis, mod), steuer_cent: rc46.steuer, belege: rc46.belege }));
   if (hatRc && rc84.anzahl) zeilen.push(zeile(tabelle, 32, { kz_basis: 84, kz_steuer: 85, basis_cent: rc84.basis, basis_euro: basisInEuro(rc84.basis, mod), steuer_cent: rc84.steuer, belege: rc84.belege }));
@@ -451,6 +468,8 @@ export function ustvaFuer(wirkungen, profil, periode, optionen) {
   if (hatRc) { kennzahlen['46'] = rc46.basis; kennzahlen['47'] = rc46.steuer; kennzahlen['84'] = rc84.basis; kennzahlen['85'] = rc84.steuer; kennzahlen['67'] = rc67.steuer; }
   if (hatUnein) { if (kz50 > 0) kennzahlen['50'] = kz50; if (kz37 > 0) kennzahlen['37'] = kz37; }
   if (hat45) kennzahlen['45'] = b45;
+  if (k41.hat) kennzahlen['41'] = k41.b;
+  if (k43.hat) kennzahlen['43'] = k43.b;
 
   return {
     periode, jahr, zeilen, kennzahlen,

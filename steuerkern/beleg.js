@@ -24,7 +24,7 @@ const satzGueltig = (x) => Number.isSafeInteger(x) && x >= 0 && x <= 10000;
 const SAETZE_ZULAESSIG = Object.freeze(STEUERSAETZE.map((x) => x.bp)); // 1900, 700, 0 (tabellen.js)
 
 export const SATZ_ID = Object.freeze({ inland_19: SATZ_REGEL_BP, inland_7: SATZ_ERMAESSIGT_BP, inland_0_pv: SATZ_NULL_BP });
-const AUSLANDS_STEUERFAELLE = Object.freeze(['E_13B_EU_DL', 'E_13B_DRITTLAND_DL', 'A_NICHT_STEUERBAR_EU_B2B_DL', 'A_NICHT_STEUERBAR_DRITTLAND_B2B_DL']);
+const AUSLANDS_STEUERFAELLE = Object.freeze(['E_13B_EU_DL', 'E_13B_DRITTLAND_DL', 'A_NICHT_STEUERBAR_EU_B2B_DL', 'A_NICHT_STEUERBAR_DRITTLAND_B2B_DL', 'A_IG_LIEFERUNG', 'A_AUSFUHR']);
 const EU_PRAEFIXE_HILFSLISTE = Object.freeze(['AT', 'BE', 'BG', 'CY', 'CZ', 'DK', 'EE', 'EL', 'GR', 'ES', 'FI', 'FR', 'HR', 'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PL', 'PT', 'RO', 'SE', 'SI', 'SK']);
 export const KORREKTUR_ARTEN = Object.freeze(['korrektur', 'storno', 'gutschrift_erteilt', 'gutschrift_erhalten']);
 export const KLEINBETRAG_GRENZE_CENT = GRENZEN.KLEINBETRAG.wert_cent; // § 33 UStDV: Gesamtbetrag bis 250 EUR (ustdv-33.md), Wert aus tabellen.js
@@ -178,13 +178,22 @@ function summiere(positionen) {
   return { netto_cent: netto, ust_cent: ust, brutto_cent: netto + ust };
 }
 
+// PHASE2-K2.1: Bestätigung des Mehrzweck-Gutscheins (Feld am Dokument, nicht in steuer): { datum: 'JJJJ-MM-TT', text_version: Text }. Gleiche Prüfung in wirkung.js.
+export function mehrzweckBestaetigt(b) {
+  return istObjekt(b) && istDatum(b.datum) && nichtLeer(b.text_version);
+}
+
 function baueZahlungen(e, belegId, leistungBis, richtung, vorschlaege, unsicherheiten, belegArt) {
   const roh = Array.isArray(e.zahlungen) ? e.zahlungen : (istObjekt(e.zahlung) ? [e.zahlung] : []);
   const out = [];
   roh.forEach((z, i) => {
     if (!istObjekt(z)) return;
     // O2 N2: 'gutschein_mehrzweck' gilt nur am Tagesabschluss (sonst verlöre eine Rechnung still ihre EÜR-Einnahme)
-    const kanalBekannt = z.kanal === undefined || z.kanal === null || z.kanal === '' || (KANAELE.includes(z.kanal) && (z.kanal !== 'gutschein_mehrzweck' || belegArt === 'tagesabschluss'));
+    // PHASE2-K2.1 (K3-E, BP 3.10): 'gutschein_einloesung' (tabellen.js KANAL_GUTSCHEIN_EINLOESUNG) = Teil einer Rechnung/Quittung, den der Kunde mit einem schon als
+    // Mehrzweck-Verkauf gebuchten Gutschein bezahlt hat (Nutzerangabe, nie geraten). Umsatzsteuer wie eine Zahlung, kein Zufluss in der EÜR (wirkung.js; § 3 Abs. 15
+    // UStG, Q:ustg-3-abs-13-15.md; § 11 Abs. 1 EStG). Nur am Ausgang einer Rechnung oder Quittung, nie an Korrektur oder Kassenbeleg.
+    const einloesung = z.kanal === 'gutschein_einloesung' && richtung === 'ausgang' && (belegArt === 'rechnung' || belegArt === 'quittung');
+    const kanalBekannt = z.kanal === undefined || z.kanal === null || z.kanal === '' || einloesung || (KANAELE.includes(z.kanal) && (z.kanal !== 'gutschein_mehrzweck' || belegArt === 'tagesabschluss'));
     if (!kanalBekannt && Array.isArray(unsicherheiten)) unsicherheiten.push(hin('KANAL_UNBEKANNT', `zahlungen[${i}].kanal`, String(z.kanal).slice(0, 40)));
     const art = z.art || (istDatum(z.datum) && leistungBis && z.datum < leistungBis && richtung === 'ausgang' ? 'anzahlung' : 'zahlung');
     if (!z.art && art === 'anzahlung') vorschlaege.push({ feld: `zahlungen[${i}].art`, wert: 'anzahlung', grund: 'Zahlung vor Ende der Leistung (R-ZP-04)' });
@@ -317,7 +326,16 @@ export function fremdKursMonat(steuer, profil) {
   return null;
 }
 // K4: ein gültiges fremd wird als eingefrorene Kopie an den Kern-Beleg gehängt (nur Daten, keine Zahlenänderung); ohne gültiges Feld bleibt der Beleg wie er ist
+// KERN-30 (K1.3, K1.4): Daten am Dokument (oberste Ebene, nie in steuer; docs/phase2/kern30-schnittstelle.md Abschnitt 0). Nur übernommen, wenn vorhanden (Rückfall byte-gleich).
+// CS M-1 (W-4): auch die K2-Felder bestaetigung_mehrzweck und klaerung_gruppe (sonst rechnen App über belegFuerKern und Worker mit rohen Daten verschieden)
+const DOK_FELDER_30 = Object.freeze(['bestaetigung', 'ausgewiesene_steuer_cent', 'berichtigung_14c', 'eigene_ust_id', 'bestaetigung_mehrzweck', 'klaerung_gruppe']);
+export function mitDokFeldern(beleg, dok) {
+  if (istObjekt(beleg) && istObjekt(dok)) for (const f of DOK_FELDER_30) if (Object.hasOwn(dok, f) && dok[f] !== undefined) beleg[f] = frierTief(JSON.parse(JSON.stringify(dok[f])));
+  return beleg;
+}
+function frierTief(x) { if (istObjekt(x) || Array.isArray(x)) { for (const v of Object.values(x)) frierTief(v); Object.freeze(x); } return x; }
 export function mitFremd(beleg, dok) {
+  mitDokFeldern(beleg, dok);
   if (!istObjekt(beleg) || !istObjekt(dok) || !fremdGueltig(dok.fremd)) return beleg;
   const kopie = JSON.parse(JSON.stringify(dok.fremd));
   if (istObjekt(kopie.plattform)) Object.freeze(kopie.plattform);
@@ -634,9 +652,12 @@ export function normalisiereEingabe(eingabe, kontext) {
     if (oe.hinweis) unsicherheiten.push(hin(oe.hinweis, 'gegenpartei.land', 'Land des Kunden fehlt'));
     satzBp = null;
     herkunft = herkunft === 'nutzer' ? 'beleg' : herkunft;
-  } else if (wahl === 'gutschein_mehrzweck' && richtung === 'ausgang' && belegArt === 'tagesabschluss') {
-    // KERN-26 (Kassenbuch, SB-3): Verkauf eines Mehrzweck-Gutscheins, nicht steuerbar (§ 3 Abs. 15 UStG), unabhängig vom Status; nur am Kassenbeleg
+  } else if (wahl === 'gutschein_mehrzweck' && richtung === 'ausgang' && (belegArt === 'tagesabschluss'
+    || ((belegArt === 'rechnung' || belegArt === 'quittung') && herkunft === 'nutzer' && e.herkunft !== 'ki' && mehrzweckBestaetigt(e.bestaetigung_mehrzweck)))) {
+    // KERN-26 (Kassenbuch, SB-3): Verkauf eines Mehrzweck-Gutscheins, nicht steuerbar (§ 3 Abs. 15 UStG), unabhängig vom Status; am Kassenbeleg
     // (O2 N2: an einer gewöhnlichen Rechnung bleibt die Wahl unbekannt, Steuerfall UNBEKANNT)
+    // PHASE2-K2.1 (K3-K, BP 3.1): an Rechnung/Quittung nur mit ausdrücklicher Bestätigung des Nutzers am Dokument (bestaetigung_mehrzweck { datum, text_version });
+    // eine KI oder eine Plattform-Einstellung wählt den Fall nie still. wirkung.js prüft die Bestätigung am Dokument noch einmal (fail-closed).
     steuerfall = 'A_GUTSCHEIN_MEHRZWECK';
     satzBp = null;
   } else if (!istKorrektur && status === 'unbekannt') {
@@ -665,6 +686,10 @@ export function normalisiereEingabe(eingabe, kontext) {
           sperrgrund = 'ust_ausgewiesen_ku_14c';
           unsicherheiten.push(hin('W_14C_STEUERAUSWEIS_KU', 'steuerwahl', 'USt-Ausweis bei Kleinunternehmer-Status'));
         } else steuerfall = 'A_KU';
+      } else if (!istKorrektur && (wahl === 'ig_lieferung' || wahl === 'ausfuhr')) {
+        // KERN-30 (K1.4): Warenlieferung an ein Unternehmen im EU-Ausland bzw. ins Drittland, steuerfrei; gerechnet nur mit Pflichtangaben (wirkung.js)
+        steuerfall = wahl === 'ig_lieferung' ? 'A_IG_LIEFERUNG' : 'A_AUSFUHR';
+        satzBp = SATZ_NULL_BP;
       } else if (w === 'inland_19') steuerfall = 'A_INLAND_19';
       else if (w === 'inland_7') steuerfall = 'A_INLAND_7';
       else if (w === 'inland_0_pv') {
@@ -704,7 +729,7 @@ export function normalisiereEingabe(eingabe, kontext) {
     herkunft = herkunft === 'nutzer' ? 'beleg' : herkunft;
   }
   if (AUSLANDS_STEUERFAELLE.includes(steuerfall)) {
-    const euFall = steuerfall === 'E_13B_EU_DL' || steuerfall === 'A_NICHT_STEUERBAR_EU_B2B_DL';
+    const euFall = steuerfall === 'E_13B_EU_DL' || steuerfall === 'A_NICHT_STEUERBAR_EU_B2B_DL' || steuerfall === 'A_IG_LIEFERUNG';
     // KERN-B2 F-1: Lage aus Land und Gebiet (Monaco = FR, Sondergebiete); ohne gültigen Code bleibt die Hilfsliste maßgeblich
     const lageGp = gpLand ? anbieterLage(gpLand, gp.gebiet) : null;
     if (!gpLand) unsicherheiten.push(hin('W_GEGENPARTEI_LAND_FEHLT', 'gegenpartei.land', 'Land der Gegenpartei fehlt (Pflichtfeld des Steuerfalls)'));

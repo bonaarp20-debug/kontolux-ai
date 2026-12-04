@@ -17,7 +17,7 @@
 // K-F (TR5-kern-004, 15.11.2026): zusatzfelderPassen prüft symmetrisch (gesetzt, geändert, gelöscht) und im Zweifel 'veraltet'. Seit D2 schreiben
 // Worker und App-Kopien v2 (Kern-Exporte); v1-Hashes stehen nur noch an Dokumenten, die vor D2 geschrieben wurden.
 
-import { normalisiereAlt, tagVonZeit, mitFremd } from './beleg.js';
+import { normalisiereAlt, tagVonZeit, mitFremd, mitDokFeldern } from './beleg.js';
 import { istDatum } from './daten.js';
 import { istCent } from './geld.js';
 
@@ -265,9 +265,22 @@ const nichtLeerText = (x) => typeof x === 'string' && x.trim() !== '';
 // STEUER_VERALTET); v1 in-memory über normalisiereAlt. Bei altem v1-Hash ('neu_pruefen') entscheidet zusatzfelderPassen; das Ergebnis trägt dann
 // neu_pruefen: true (der nächste Kern-Schreibweg legt einen v2-Hash ab). N10: nur Zahlung/Storno geändert -> 'v2_zahlung' (statusUebernehmen).
 // Ergebnis { beleg, quelle: 'v2' | 'v2_zahlung' | 'v2_veraltet' | 'v1' | 'ungueltig', veraltet, neu_pruefen? }. Nie eine Ausnahme.
-export function belegFuerKern(dok, profil, optionen) {
-  if (!istObjekt(dok)) return { beleg: null, quelle: 'ungueltig', veraltet: false };
+// KERN-30 (K1.2, Messung M1): Ein Berichtbeleg (ID beleg_pb_, herkunft.weg plattformbericht...) wird nur über den Rückzug zurückgenommen (Paar mit beleg_pbs_, wirkung.js).
+// Kein Schreibweg des Workers setzt storniert/deleted an ihm. Setzt eine alte App-Fassung sie (v1-Storno über die Rechnungsnummer, Löschen), würde der Kern den Bericht
+// rückwirkend fallen lassen. Darum zählen diese zwei Marken am Berichtbeleg nicht; der Altstorno selbst ist UNBEKANNT mit Hinweis (wirkung.js altStornoAufBerichtbeleg).
+function ohneAltwegMarken(dok) {
+  const s = dok.steuer;
+  const h = istObjekt(s) ? s.herkunft : null;
+  const bericht = typeof dok.id === 'string' && /^beleg_pbs?_/.test(dok.id) && // CS M-4: auch der Gegenbeleg des Rückzugs
+    istObjekt(h) && typeof h.weg === 'string' && (h.weg === 'plattformbericht' || h.weg.startsWith('plattformbericht_'));
+  if (!bericht || (dok.storniert !== true && dok.deleted !== true)) return dok;
+  const { storniert, deleted, ...rest } = dok; // eslint-disable-line no-unused-vars
+  return rest;
+}
+export function belegFuerKern(dok0, profil, optionen) {
+  if (!istObjekt(dok0)) return { beleg: null, quelle: 'ungueltig', veraltet: false };
   try {
+    const dok = dok0.schema_version === 2 ? ohneAltwegMarken(dok0) : dok0;
     if (dok.schema_version === 2 && istObjekt(dok.steuer)) {
       const st = driftStatus(dok);
       const np = st === 'neu_pruefen';
@@ -280,7 +293,7 @@ export function belegFuerKern(dok, profil, optionen) {
         const b = statusUebernehmen(dok);
         if (b) return { beleg: mitFremd(b, dok), quelle: 'v2_zahlung', veraltet: false };
       }
-      const b = normalisiereAlt(dok, profil, optionen);
+      const b = mitDokFeldern(normalisiereAlt(dok, profil, optionen), dok); // CS M-1: Dokumentfelder (Gruppe, Bestätigungen) auch beim veralteten Steuerteil
       b.steuer.migration.hinweise.push('STEUER_VERALTET');
       const r = { beleg: b, quelle: 'v2_veraltet', veraltet: true };
       if (np) r.neu_pruefen = true;

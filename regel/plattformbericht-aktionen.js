@@ -110,7 +110,9 @@ export const ZURUECKZIEHEN_NICHT_MOEGLICH_MELDUNG = 'Dieser Import lässt sich n
 export function gegenprobeRueckzug({ originale, stornos, profil, kernOpt, weitere = [] }) {
   try {
     const paar = [...originale, ...stornos];
-    const ids = new Set(paar.map((b) => b.id));
+    // KERN-30 (K1.1): der Kern lässt das Paar nicht mehr stehen, wenn eine Korrektur darauf zeigt, sondern macht die Korrektur UNBEKANNT. Damit eine Korrektur VOR dem
+    // Rückzug weiter 409 korrektur_vorhanden auslöst, zählen auch die Wirkungen der weiteren Belege (gelöschte/stornierte haben keine).
+    const ids = new Set([...paar.map((b) => b.id), ...weitere.map((w) => w.id)]);
     const belege = paar.map((b) => ({ schema_version: 2, id: b.id, steuer: b.daten.steuer }));
     if (weitere.length) belege.push(...Steuerkern.belegeFuerKern(weitere.map((w) => ({ id: w.id, ...w.daten })), profil, kernOpt).belege);
     const ws = Steuerkern.alleWirkungen(belege, profil, kernOpt).filter((w) => ids.has(w.beleg_id));
