@@ -27,6 +27,7 @@ import { istFremdwaehrungstext } from './erstattung-korrektur.js';
 import { plattformDatenDesBelegs } from './plattform-signatur.js';
 import { berichtSammelbelegPruefen, sammelbelegAktiv, sammelbelegDoppelt, istBerichtPraefix, GESPERRT_GRUENDE, DOPPELT_HINWEIS } from './klaerung-bericht.js';
 import { STEUERARTEN, ANBIETER_LAND } from './plattformbericht-plan.js';
+import { FEATURE_GLOBAL_E, GLOBAL_E_JA_TEXT, ohneGlobalEHinweis } from './global-e.js'; // Phase 2 Global-e
 const PROFIL_VON_PLATTFORM = Object.freeze({ stripe: 'stripe_payout_itemized', paypal: 'paypal_aktivitaet' }); // Sitz des Anbieters je Plattform (Daten des Plans)
 
 export const BELEG_KLAEREN_AKTION = 'beleg_klaeren';
@@ -514,7 +515,7 @@ export function ruecknahmeBauen(uid, id, dok, kontext) {
   if (gSteuer && festPerioden.length && wirkPerioden({ ...geschwister.daten, id: sid }, profil, kernOptionen).some((p) => festPerioden.includes(p))) return nein('zeitraum_festgeschrieben', { gesperrt: true });
   const felder = {};
   const mitKategorie = Object.prototype.hasOwnProperty.call(lv, 'kategorie'); // nur Klärungen mit gewählter Kategorie (P3) stellen sie wieder her; ältere Marken lassen sie unberührt
-  const w6Felder = ['betrag', 'klaerung_gruppe', 'bestaetigung_mehrzweck'].filter((f) => Object.hasOwn(lv, f)); // W6: nur Klärungen mit 0-%-Teil
+  const w6Felder = ['betrag', 'klaerung_gruppe', 'bestaetigung_mehrzweck', 'global_e', 'fremd'].filter((f) => Object.hasOwn(lv, f)); // W6: nur Klärungen mit 0-%-Teil; Global-e: Betrag, Marke, fremd
   const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'buchungstext', 'ust_unklar', ...(mitKategorie ? ['kategorie'] : []), ...(k.bericht_sammelbeleg === true ? ['bericht_zahlungsrefs', 'bericht_zahlungsnetz'] : []), ...w6Felder]; // Felder ohne Wert in 'felder' werden gelöscht
   for (const f of ['mwst_satz', 'betrag_netto', 'datum', 'buchungstext', 'ust_unklar', ...(mitKategorie ? ['kategorie'] : []), ...w6Felder]) if (lv[f] !== null && lv[f] !== undefined) felder[f] = lv[f];
   if (vorher) felder.steuer = vorher;
@@ -668,4 +669,139 @@ export async function regelBelegKlaeren(body, env, cors = {}, deps = {}) {
     await fs.commit([e.write, ...(e.geschwisterWrite ? [e.geschwisterWrite] : []), ...audit.writes]); // W6: Original, Geschwister und Audit in einem Commit
     return antwort({ ok: true, code: 'geklaert', beleg_id: id, steuerfall: e.steuerfall, abweichungen: e.abweichungenListe, ...(e.hinweisAusland ? { hinweis_ausland_ungeprueft: true } : {}), ...(e.ku ? { warnung_14c: e.warnung14 } : {}), ...(versand ? { versand_vorschlag: versand } : {}), ...(e.geschwister_id ? { geschwister_id: e.geschwister_id, geschwister_steuerfall: e.geschwister_steuerfall } : {}) }, 200, cors);
   } catch (err) { return fehlerBehandlung(err, 'beleg_klaeren', cors); }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 2 Global-e (CR Variante K, Schalter global_e, fehlt = aus): POST /migration { aktion: 'global_e_entscheiden', anfrage_id, beleg_id, update_time?, entscheidung: 'kein' | 'ja',
+// betrag_cent? (nur 'ja': was Global-e dir zahlt; vorbelegt mit dem Shopify-Betrag), bestaetigt: true }. Nur an Belegen mit Marke global_e.status 'verdacht' (regel/global-e.js).
+// 'kein': normaler Weg wie ohne Erkennung (Hinweis und offen-Marke weg; ein v2-Steuerteil wird aus den Altfeldern neu gebildet wie bei der Umstellung).
+// 'ja': vorsichtig in Deutschland versteuert (19 %, 7 % nur bei Ware zu 7 %; Kleinunternehmer ohne USt), Betrag = Zahlung von Global-e; Rücknahme über beleg_klaerung_zuruecknehmen.
+// Steuerfrei (Ausfuhr, EU-Lieferung) nur mit Nachweis über den Klärungsweg „Ware ins Ausland“ (W9/A7), nie hier.
+// ---------------------------------------------------------------------------------------------
+export const GLOBAL_E_AKTION = 'global_e_entscheiden';
+export function globalEEingabeFehler(body) {
+  if (body.aktion !== GLOBAL_E_AKTION) return 'AKTION_UNBEKANNT';
+  if (!nurSchluessel(body, ['userId', 'aktion', 'anfrage_id', 'beleg_id', 'update_time', 'entscheidung', 'betrag_cent', 'bestaetigt', 'token'])) return 'SCHLUESSEL_UNBEKANNT';
+  if (!ANFRAGE_ID_MUSTER.test(String(body.anfrage_id || ''))) return 'ANFRAGE_ID_UNGUELTIG';
+  if (typeof body.beleg_id !== 'string' || !DOK_ID_MUSTER.test(body.beleg_id)) return 'BELEG_ID_UNGUELTIG';
+  if (body.update_time !== undefined && (typeof body.update_time !== 'string' || body.update_time.length > 40)) return 'UPDATE_TIME_UNGUELTIG';
+  if (body.bestaetigt !== true) return 'BESTAETIGUNG_FEHLT';
+  if (body.entscheidung !== 'kein' && body.entscheidung !== 'ja') return 'ENTSCHEIDUNG_UNGUELTIG';
+  if (body.betrag_cent !== undefined && (body.entscheidung !== 'ja' || !ganz(body.betrag_cent, 1, CENT_MAX))) return 'BETRAG_UNGUELTIG';
+  return null;
+}
+export function globalEBauen(uid, id, dok, body, kontext) {
+  const { profil, zeit, festPerioden = [], updateTimeErwartet = null } = kontext;
+  if (!dok || !istObjekt(dok.daten)) return { code: 'fehlt' };
+  const d = dok.daten;
+  const ge = istObjekt(d.global_e) ? d.global_e : null;
+  if (!ge || ge.status !== 'verdacht') return nein('kein_global_e_verdacht');
+  if (updateTimeErwartet && updateTimeErwartet !== dok.updateTime) return nein('beleg_geaendert');
+  if (d.deleted === true || d.storniert === true || d.typ !== 'rechnung_ausgehend') return nein('beleg_geloescht');
+  if (d.gesperrt === true || (istObjekt(d.steuer) && d.steuer.gesperrt === true)) return nein('beleg_gesperrt', { gesperrt: true });
+  const g = klaerungsGrundlage(id, d, profil);
+  if (g.code) return nein('kern_fehler');
+  const s = g.steuer;
+  const heute = berlinTag(zeit);
+  const text = ohneGlobalEHinweis(d.buchungstext);
+  if (body.entscheidung === 'kein') {
+    const neuLegacy = { global_e: { ...ge, status: 'nein' }, buchungstext: text, ...(ge.ust_unklar_vorher === true ? { ust_unklar: true } : {}) };
+    const dNeu = { ...d, ...neuLegacy };
+    if (ge.ust_unklar_vorher !== true) delete dNeu.ust_unklar;
+    const felder = { ...neuLegacy };
+    const maske = ['global_e', 'buchungstext', 'ust_unklar'];
+    if (d.schema_version === 2) {
+      // Steuerteil aus den neuen Altfeldern wie bei der Umstellung (Kern migrationsPlan); passt er nicht, bleibt der Beleg ohne Steuerteil (v1, der Kern liest die Altfelder)
+      let st = null;
+      try {
+        const { steuer: _alt, schema_version: _sv, ...ohne } = dNeu; // eslint-disable-line no-unused-vars
+        const e = Steuerkern.migrationsPlan([{ ...ohne, id }], profil, { kern_version: Steuerkern.KERN_VERSION }).plan.eintraege[0];
+        if (e && e.aktion === 'schreiben' && e.schreibe && istObjekt(e.schreibe.steuer)) st = { ...e.schreibe.steuer, migration: { ...(istObjekt(e.schreibe.steuer.migration) ? e.schreibe.steuer.migration : { flags: [], hinweise: [] }), legacy_hash: legacyHash(ohne) } };
+        if (st && Steuerkern.driftStatus({ ...ohne, schema_version: 2, steuer: st, id }) !== 'ok') st = null;
+      } catch { st = null; }
+      if (st) { felder.steuer = st; felder.schema_version = 2; }
+      maske.push('steuer', 'schema_version');
+    }
+    if (festPerioden.length) {
+      const ps = [...wirkPerioden({ steuer: s }, profil), ...(felder.steuer ? wirkPerioden({ schema_version: 2, steuer: felder.steuer }, profil) : [])];
+      if (ps.some((p) => festPerioden.includes(p))) return nein('zeitraum_festgeschrieben', { gesperrt: true });
+    }
+    let write;
+    try { write = schreibe.aendern(dokPfad(uid, id), felder, maske, { updateTime: dok.updateTime }); } catch { return nein('kern_fehler'); }
+    return { code: 'entschieden', write, entscheidung: 'kein', steuerfall: felder.steuer ? felder.steuer.steuerfall : null };
+  }
+  // 'ja': vorsichtig in Deutschland
+  const tag = TAG.test(String(d.bezahlt_am || '')) ? d.bezahlt_am : (TAG.test(String(s.rechnungsdatum || '')) ? s.rechnungsdatum : null);
+  if (!tag || !Steuerkern.istDatum(tag) || tag > heute) return nein('datum_ungueltig');
+  let status = null;
+  try { status = Steuerkern.statusAm(profil, tag).status; } catch { status = null; }
+  if (status !== 'regel' && status !== 'ku') return nein('status_nicht_regel');
+  const ku = status === 'ku';
+  const sieben = !ku && String(d.mwst_satz) === '7';
+  const betrag = body.betrag_cent !== undefined ? body.betrag_cent : (Number.isSafeInteger(ge.betrag_shop_cent) && ge.betrag_shop_cent > 0 ? ge.betrag_shop_cent : Steuerkern.euroZuCent(Number(d.betrag)));
+  if (!Number.isSafeInteger(betrag) || betrag <= 0) return nein('brutto_unklar');
+  const steuerwahl = ku ? 'ku' : sieben ? 'inland_7' : 'inland_19';
+  const erwartet = ku ? 'A_KU' : sieben ? 'A_INLAND_7' : 'A_INLAND_19';
+  let neu;
+  try {
+    const ein = { ...klaerungEingabe(id, s, steuerwahl), rechnungsdatum: tag, leistungsdatum: tag, betrag: { cent: betrag, art: 'brutto' }, zahlungen: d.bezahlt === true ? [{ datum: tag, betrag_cent: betrag, art: 'zahlung', kanal: 'plattform' }] : [] };
+    delete ein.leistung;
+    const r = Steuerkern.normalisiereEingabe(ein, { profil, stichtag: heute });
+    neu = r && r.beleg;
+    if (!neu || !istObjekt(neu.steuer) || neu.steuer.steuerfall !== erwartet || (r.pflichtfeld_fehler || []).length || neu.steuer.summe.brutto_cent !== betrag) return nein('kern_ungueltig');
+    const v = Steuerkern.validiereBeleg(neu, { modus: 'streng', stichtag: heute });
+    if (((v && v.blocker) || []).length) return nein('kern_ungueltig');
+  } catch { return nein('kern_fehler'); }
+  if (festPerioden.length && [...wirkPerioden({ steuer: s }, profil), ...wirkPerioden(neu, profil)].some((p) => festPerioden.includes(p))) return nein('zeitraum_festgeschrieben', { gesperrt: true });
+  const steuerOhne = { ...neu.steuer, steuerfall_herkunft: 'nutzer', herkunft: { ...(istObjekt(neu.steuer.herkunft) ? neu.steuer.herkunft : {}), weg: 'klaerungsdialog', kern_version: Steuerkern.KERN_VERSION } };
+  const alt = Steuerkern.kassenbelegAltfelder(steuerOhne);
+  const buchungstext = [text, `${GLOBAL_E_JA_TEXT} (${datumText(heute)})`].filter(Boolean).join(' · ');
+  const neuLegacy = { mwst_satz: alt.mwst_satz, betrag_netto: alt.betrag_netto, datum: tag, betrag: betrag / 100, global_e: { ...ge, status: 'ja', betrag_cent: betrag } };
+  const dNeu = { ...d, ...neuLegacy, buchungstext };
+  delete dNeu.ust_unklar; delete dNeu.fremd; delete dNeu.steuer; delete dNeu.schema_version;
+  const vorherWert = (f) => (d[f] === undefined ? null : d[f]);
+  const felderVorher = ['mwst_satz', 'betrag_netto', 'datum', 'ust_unklar', 'buchungstext', 'betrag', 'global_e', ...(d.fremd !== undefined ? ['fremd'] : [])];
+  const klaerung = { art: KLAERUNG_ART, steuerwahl: erwartet, global_e: true, am: zeit, vorher: s.unbekannt_grund || null, anfrage_id: body.anfrage_id || null, quelle: g.quelle, bestaetigt_von_nutzer: true,
+    legacy_vorher: Object.fromEntries(felderVorher.map((f) => [f, vorherWert(f)])), vorher_schema_version: d.schema_version === 2 ? 2 : 1, ...(istObjekt(d.steuer) ? { vorher_steuer: d.steuer } : {}) };
+  const steuer = { ...steuerOhne, migration: { flags: [], hinweise: [], legacy_hash: legacyHash(dNeu), klaerung } };
+  try {
+    const probe = { ...dNeu, schema_version: 2, steuer, id };
+    if (Steuerkern.driftStatus(probe) !== 'ok') return nein('drift_gegenprobe');
+    const gl = Steuerkern.belegFuerKern(probe, profil);
+    if (!gl || gl.quelle !== 'v2' || !gl.beleg || gl.beleg.steuer.steuerfall !== erwartet) return nein('drift_gegenprobe');
+  } catch { return nein('drift_gegenprobe'); }
+  const felder = { steuer, schema_version: 2, ...neuLegacy, buchungstext };
+  const maske = ['steuer', 'schema_version', 'mwst_satz', 'betrag_netto', 'datum', 'betrag', 'global_e', 'buchungstext', 'ust_unklar', ...(d.fremd !== undefined ? ['fremd'] : [])];
+  let write;
+  try { write = schreibe.aendern(dokPfad(uid, id), felder, maske, { updateTime: dok.updateTime }); } catch { return nein('kern_fehler'); }
+  return { code: 'entschieden', write, entscheidung: 'ja', steuerfall: erwartet };
+}
+export async function regelGlobalEEntscheiden(body, env, cors = {}, deps = {}) {
+  const gp = grundpruefung(body, { anfrageIdPflicht: true });
+  if (gp) return fehlerAntwort(gp === 'NICHT_ANGEMELDET' ? 401 : 400, gp, cors);
+  const fehler = globalEEingabeFehler(body);
+  if (fehler) return fehlerAntwort(400, fehler, cors);
+  const uid = body.userId;
+  const id = body.beleg_id;
+  const zeit = jetztIso(deps);
+  try {
+    const l = await gemeinsamLesen(body, deps, cors, false);
+    if (l.antwort) return l.antwort;
+    if (featureAktiv(configFuerKonto(configBereinigen(l.docs.get(CONFIG_PFAD)?.daten), uid), FEATURE_GLOBAL_E) !== true) return featureAusAntwort(cors);
+    const kontext = { profil: l.profil, zeit, festPerioden: [], updateTimeErwartet: typeof body.update_time === 'string' ? body.update_time : null };
+    let e = globalEBauen(uid, id, l.dok, body, kontext);
+    if (e.code === 'entschieden') {
+      const sp = await sperrenLaden(l.fs, uid);
+      kontext.festPerioden = sp.festPerioden;
+      if (sp.festPerioden.length) e = globalEBauen(uid, id, l.dok, body, kontext);
+      if (e.code === 'entschieden' && !altGesperrt({ code: 'geklaert', write: e.write }, id, l.dok, sp.altFest)) e = nein('zeitraum_festgeschrieben', { gesperrt: true });
+    }
+    if (e.code !== 'entschieden') return abgelehntAntwort(e, cors);
+    const audit = await auditSchreibvorgaenge(uid, l.docs.get(kopfPfad(uid)), {
+      aktion: GLOBAL_E_AKTION, ziel: body.anfrage_id, vorher: { steuer: istObjekt(l.dok.daten.steuer) ? l.dok.daten.steuer : null, global_e: l.dok.daten.global_e ?? null }, nachher: { beleg_id: id }, zeit,
+      details: { weg: GLOBAL_E_AKTION, beleg_id: id, entscheidung: e.entscheidung, steuerfall: e.steuerfall },
+    });
+    await l.fs.commit([e.write, ...audit.writes]);
+    return antwort({ ok: true, code: 'entschieden', beleg_id: id, entscheidung: e.entscheidung, steuerfall: e.steuerfall }, 200, cors);
+  } catch (err) { return fehlerBehandlung(err, GLOBAL_E_AKTION, cors); }
 }

@@ -1,0 +1,22 @@
+// regel/global-e.js: Phase 2, Global-e (CR-global-e-zweitpruefung.md, Variante K; Entscheidung Jona 04.12.2026). Schalter global_e (fehlt = aus, nur global wie erstattung_altfall).
+// Läuft eine Shopify-Bestellung über Global-e, ist Global-e der Käufer, nicht der Endkunde. Kontolux bucht dann nichts automatisch: der Beleg bleibt offen (ust_unklar) mit eigenem Hinweis,
+// Marke global_e { status 'verdacht', quelle, betrag_shop_cent, ust_unklar_vorher? } am Dokument (nie im Steuerteil). Ausweg: Aktion global_e_entscheiden (regel/beleg-klaeren.js):
+// „Kein Global-e“ (normaler Weg) oder „Ja, Global-e“ (vorsichtig in Deutschland versteuert). Erkennung: regel/fremd-feld.js istManagedMarkets (Kennungen laut Shopify, im Zweifel nicht erkannt).
+import { istObjekt } from './gemeinsam.js';
+
+export const FEATURE_GLOBAL_E = 'global_e';
+export const GLOBAL_E_HINWEIS = 'Diese Bestellung lief vermutlich über Global-e. Dann ist Global-e dein Käufer, nicht der Endkunde. Bitte bestätige „Kein Global-e“ oder „Ja, Global-e“.';
+export const GLOBAL_E_JA_TEXT = 'Von dir bestätigt: Verkauf an Global-e, in Deutschland versteuert. Steuerfrei geht nur mit Nachweis (Ausfuhr oder Lieferung in die EU); dann änderst du den Beleg.';
+
+const cent = (x) => { const n = Math.round(Number(x) * 100); return Number.isSafeInteger(n) ? n : null; };
+export function globalEAnwenden(belegData) {
+  if (!istObjekt(belegData)) return;
+  const vorher = belegData.ust_unklar === true;
+  belegData.globalE = { status: 'verdacht', quelle: 'shopify', betrag_shop_cent: cent(belegData.betrag), ...(vorher ? { ust_unklar_vorher: true } : {}) };
+  belegData.ust_unklar = true;
+  belegData.buchungstext = [belegData.buchungstext, GLOBAL_E_HINWEIS].filter(Boolean).join(' · ');
+}
+// Buchungstext ohne den Global-e-Hinweis (Teile durch ' · ' getrennt)
+export function ohneGlobalEHinweis(text) {
+  return String(text || '').split(' · ').filter((t) => t !== '' && t !== GLOBAL_E_HINWEIS).join(' · ');
+}
