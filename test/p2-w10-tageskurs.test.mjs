@@ -139,3 +139,16 @@ test('CU M-2: Nachtrag beachtet alte festgeschriebene Monatsabschlüsse (monatsa
   assert.deepEqual([g.status, g.json.nachgetragen, g.json.gesperrt], [200, [], ['b1']]);
   assert.equal(w.fs.lies(P('b1')).fremd.gestattung, undefined);
 });
+
+test('CU M-3: Währung mit BMF-Monatskurs: solange die Gestattung wartet, kein Tageskurs (tageskurs_erst_mit_gestattung, Weg Monatskurs); mit Gestattung geht der Tageskurs', async () => {
+  const usd = () => ({ ...BELEG('tr_9'), buchungstext: 'tr_9 · Fremdwährung: 59,50 USD, nicht in Euro umgerechnet, bitte prüfen.', fremd: { ...BELEG().fremd, waehrung: 'USD', status: 'vorlaeufig_kurs_fehlt' } });
+  const w = welt({ belege: { b1: usd() } });
+  await w.antrag({ ...BEANTRAGT, waehrung: 'USD' });
+  const r = await w.klaeren(ANG({ kurs: '1.1' }), BEST);
+  assert.deepEqual([r.status, r.json.grund], [409, 'tageskurs_erst_mit_gestattung']);
+  assert.equal(w.fs.lies(P('b1')).steuer, undefined);
+  assert.equal((await w.antrag({ schritt: 'gestattet', waehrung: 'USD', gestattet_am: '2026-11-25' })).status, 200);
+  const r2 = await w.klaeren(ANG({ kurs: '1.1' }), BEST);
+  assert.equal(r2.status, 200, JSON.stringify(r2.json));
+  assert.deepEqual(w.fs.lies(P('b1')).fremd.gestattung, { datum: '2026-11-25', nachweis_beleg_id: 'bank1' });
+});
