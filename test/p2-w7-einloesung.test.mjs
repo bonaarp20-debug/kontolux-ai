@@ -58,3 +58,17 @@ test('W7: Einlösung über dem Betrag → einloesung_zu_hoch; nur null_teil mit 
   assert.equal((await w.klaeren(ANG(7380))).status, 200);
   assert.deepEqual(w.fs.lies(P('b1')).steuer.zahlungen.map((z) => [z.betrag_cent, z.kanal]), [[7380, 'gutschein_einloesung']]);
 });
+
+test('W7 drift.js: ein schon umgestellter Beleg (herkunft migration) mit Einlösung bleibt für den Drift-Wächter gültig (Zahlungstage-Fingerabdruck gilt nur für Legacy-Wege)', async () => {
+  const w = welt();
+  const plan = K.migrationsPlan([{ ...BELEG(), id: 'b1' }], PROFIL, { kern_version: K.KERN_VERSION });
+  const e = plan.plan.eintraege[0];
+  assert.equal(e.aktion, 'schreiben');
+  w.fs.setze(P('b1'), { ...BELEG(), ...e.schreibe });
+  assert.equal(w.fs.lies(P('b1')).steuer.herkunft.weg, 'migration');
+  const r = await w.klaeren(ANG(5000));
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const d = w.fs.lies(P('b1'));
+  assert.equal(K.driftStatus({ ...d, id: 'b1' }), 'ok', 'Wächter gültig');
+  assert.equal(d.steuer.herkunft.weg, 'klaerungsdialog');
+});

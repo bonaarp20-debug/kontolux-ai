@@ -38,6 +38,7 @@ const SCHLUESSEL = ['userId', 'aktion', 'anfrage_id', 'beleg_id', 'update_time',
 const ANGABEN_SCHLUESSEL = ['rechnungsdatum', 'leistungsdatum', 'positionen', 'ku_einnahme', 'kategorie', 'gebuehr_steuerart'];
 // Phase 2 W6 (K3-W, BP-k3 4.1, Schalter k3_null_teil, fehlt = aus): 0-%-Teil einer Bestellung als eigener Beleg <id>_n0 (Mehrzweck-Gutschein § 3 Abs. 15 UStG oder § 12 Abs. 3 UStG)
 const K3_SCHLUESSEL = ['mehrzweck_bestaetigt', 'paragraf_12_3_bestaetigt'];
+const KANAL_EINLOESUNG = 'gutschein_einloesung'; // Kern K2.1 (tabellen.js KANAL_GUTSCHEIN_EINLOESUNG)
 const NULL_ARTEN = Object.freeze({ gutschein_mehrzweck: { steuerwahl: 'gutschein_mehrzweck', steuerfall: 'A_GUTSCHEIN_MEHRZWECK', text: 'Gutschein-Verkauf (Mehrzweck)' }, paragraf_12_3: { steuerwahl: 'inland_0_pv', steuerfall: 'A_INLAND_0_PV', text: 'Verkauf mit 0 % nach § 12 Abs. 3 UStG' } });
 export const MEHRZWECK_TEXT_VERSION = 'k3-1'; // Fassung des Bestätigungstextes im Dialog (A5); steht mit dem Datum am Dokument (bestaetigung_mehrzweck, Kern K2.1)
 export const geschwisterId = (id) => `${id}_n0`;
@@ -121,7 +122,8 @@ export function eingabeFehler(body, { k3 = false } = {}) {
   if (!vorschau && body.bestaetigt !== true) return 'BESTAETIGUNG_FEHLT';
   for (const kf of ['nur_nutzerwerte', 'ku_warnung_bestaetigt', 'abweichung_bestaetigt', 'datum_abweichung_bestaetigt', 'land_unbekannt_bestaetigt', 'einzelbelege_ok', 'doppelt_anderer_verkauf_bestaetigt', 'anbieter_ausland_bestaetigt', ...(k3 ? K3_SCHLUESSEL : [])]) if (body[kf] !== undefined && typeof body[kf] !== 'boolean') return 'ANGABEN_UNGUELTIG';
   const a = body.angaben;
-  if (!istObjekt(a) || !nurSchluessel(a, k3 ? [...ANGABEN_SCHLUESSEL, 'null_teil'] : ANGABEN_SCHLUESSEL)) return 'ANGABEN_UNGUELTIG';
+  if (!istObjekt(a) || !nurSchluessel(a, k3 ? [...ANGABEN_SCHLUESSEL, 'null_teil', 'einloesung_cent'] : ANGABEN_SCHLUESSEL)) return 'ANGABEN_UNGUELTIG';
+  if (a.einloesung_cent !== undefined && (!ganz(a.einloesung_cent, 1, CENT_MAX) || a.gebuehr_steuerart !== undefined)) return 'ANGABEN_UNGUELTIG'; // W7
   const nt = a.null_teil;
   if (nt !== undefined && (!istObjekt(nt) || !nurSchluessel(nt, ['art', 'brutto_cent']) || typeof nt.art !== 'string' || nt.art.length > 40 || !ganz(nt.brutto_cent, 1, CENT_MAX) || a.ku_einnahme !== undefined || a.gebuehr_steuerart !== undefined)) return 'ANGABEN_UNGUELTIG';
   if (a.ku_einnahme !== undefined && (a.ku_einnahme !== true || a.positionen !== undefined)) return 'ANGABEN_UNGUELTIG'; // K2: Kleinunternehmer-Einnahme hat keine Sätze
@@ -251,6 +253,12 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   if (nt && !vorschau && nt.art === 'gutschein_mehrzweck' && mehrzweckBestaetigt !== true) return nein('mehrzweck_bestaetigung_fehlt');
   if (nt && !vorschau && nt.art === 'paragraf_12_3' && p123Bestaetigt !== true) return nein('paragraf_12_3_bestaetigung_fehlt');
   if (nt && !nurNull && geschwister) return nein('geschwister_vorhanden');
+  // Phase 2 W7 (K3-E, BP-k3 3.10): Teil der Bestellung, den der Kunde mit einem schon als Mehrzweck-Verkauf gebuchten Gutschein bezahlt hat (Angabe des Nutzers, nie geraten).
+  // Zahlung mit Kanal gutschein_einloesung (Kern K2.1): Umsatzsteuer wie eine Zahlung, kein zweiter EÜR-Zufluss (§ 3 Abs. 15 UStG; § 11 Abs. 1 EStG).
+  const einl = angaben.einloesung_cent !== undefined ? angaben.einloesung_cent : null;
+  if (einl !== null && !k3) return nein('einloesung_unzulaessig');
+  if (einl !== null && nurNull) return nein('einloesung_unzulaessig');
+  if (einl !== null && einl > restBrutto) return nein('einloesung_zu_hoch');
   const keinePos = ku || geb || nurNull;
   const pos = keinePos ? [] : angaben.positionen;
   const kernPos = [];
@@ -295,6 +303,11 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
     delete ein.leistung;
     if (!keinePos) { ein.positionen = kernPos; delete ein.betrag; }
     if (nt && !nurNull) { const z = zahlungenFuerTeil(ein.zahlungen, brutto, restBrutto); if (!z) throw new Error('zahlungen'); ein.zahlungen = z; }
+    if (einl !== null) {
+      const z = Array.isArray(ein.zahlungen) && ein.zahlungen.length === 1 ? ein.zahlungen[0] : null;
+      if (!z || z.betrag_cent !== restBrutto) throw new Error('zahlungen');
+      ein.zahlungen = [...(restBrutto - einl > 0 ? [{ ...z, betrag_cent: restBrutto - einl }] : []), { ...z, betrag_cent: einl, kanal: KANAL_EINLOESUNG }];
+    }
     if (nurNull) Object.assign(ein, nullBestaetigung);
     return Steuerkern.normalisiereEingabe(ein, { profil, stichtag: heute });
   };
@@ -367,6 +380,7 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   }
   if (vorschau) return { code: 'vorschau', vorschau: { steuerfall: neu.steuer.steuerfall, positionen: ergebnisPos, summe: neu.steuer.summe, rechnungsdatum: re, leistungsdatum: le, abweichungen_zur_plattform: abweichungen, quelle_vorbelegung: plattformPos.length ? 'plattform' : null, nur_nutzerwerte: !!pdGrund, ...(kat !== undefined ? { kategorie: kat } : {}),
     abweichung_bestaetigung_noetig: ustNiedriger, datum_abweichung_bestaetigung_noetig: datumAbweichung, ...(anbieterAusland ? { anbieter_land: anbieterLand, anbieter_ausland_bestaetigung_noetig: true } : {}), ...(doppeltAktiv && doppeltNetz ? { doppelt_bestaetigung_noetig: true } : {}), ...(einnahmeOk && bericht.netzNoetig ? { einzelbelege_bestaetigung_noetig: true } : {}), ...(einnahmeOk ? { bericht: { tag: bericht.tag, land: bericht.land, zahlungen: bericht.zahlungen, land_bestaetigung_noetig: landUnbekannt } } : {}), ...(datumAbweichung ? { referenz_datum: referenz } : {}), ...(hinweisAusland ? { hinweis_ausland_ungeprueft: true } : {}), ...(geb ? { gebuehr_steuerart: angaben.gebuehr_steuerart } : {}), ...(ku ? { ku_einnahme: true, warnung_14c: warn14 } : {}),
+    ...(einl !== null ? { einloesung_cent: einl } : {}),
     ...(nt ? { null_teil: { steuerfall: ntArt.steuerfall, brutto_cent: nt.brutto_cent, wirkung: nt.art === 'gutschein_mehrzweck' ? 'keine_voranmeldung' : 'kz_87', geschwister: !nurNull } } : {}) } };
   if (landUnbekannt && landBestaetigt !== true) return nein('land_bestaetigung_fehlt');
   if (anbieterAusland && anbieterBestaetigt !== true) return nein('anbieter_ausland_bestaetigung_fehlt', { anbieter_land: anbieterLand });
@@ -379,12 +393,12 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   const steuerOhne = {
     ...neu.steuer,
     steuerfall_herkunft: 'nutzer',
-    herkunft: { ...(istObjekt(s.herkunft) ? s.herkunft : {}), weg: g.migriert ? 'migration' : (g.quelle === 'v2' && istObjekt(d.steuer.herkunft) && nichtLeer(d.steuer.herkunft.weg) ? d.steuer.herkunft.weg : 'klaerungsdialog'), kern_version: Steuerkern.KERN_VERSION },
+    herkunft: { ...(istObjekt(s.herkunft) ? s.herkunft : {}), weg: einl !== null ? 'klaerungsdialog' : g.migriert ? 'migration' : (g.quelle === 'v2' && istObjekt(d.steuer.herkunft) && nichtLeer(d.steuer.herkunft.weg) ? d.steuer.herkunft.weg : 'klaerungsdialog'), kern_version: Steuerkern.KERN_VERSION },
   };
   let alt;
   if (geb) { const lf = Steuerkern.legacyFelder({ schema_version: 2, id, steuer: steuerOhne }); alt = { mwst_satz: lf.mwst_satz, betrag_netto: lf.betrag_netto }; } // Gebühr: einzelner Eingangsbeleg wie im Bericht-Plan
   else alt = Steuerkern.kassenbelegAltfelder(steuerOhne);
-  const buchungstext = [...textOhneOffenHinweis(d.buchungstext), ku ? `Von dir bestätigt am ${datumText(heute)}: als Kleinunternehmer-Einnahme gebucht. ${warn14}` : geb ? `Von dir bestätigt am ${datumText(heute)}: Gebühren ${angaben.gebuehr_steuerart === 'DE_UST_AUSGEWIESEN' ? 'mit deutscher Umsatzsteuer (19 %)' : 'ohne Umsatzsteuer (steuerfrei laut Anbieter)'}` : (nurNull ? `Von dir bestätigt am ${datumText(heute)}: ${ntArt.text}` : vermerk(heute, ergebnisPos)), ...(nt && !nurNull ? [`0-%-Teil ${euro(nt.brutto_cent)} als eigener Beleg`] : []), ...(abweichungen.length ? ['abweichend von den Angaben der Plattform'] : []), ...(pdGrund ? ['Beträge von dir eingegeben'] : [])].join(' · ');
+  const buchungstext = [...textOhneOffenHinweis(d.buchungstext), ku ? `Von dir bestätigt am ${datumText(heute)}: als Kleinunternehmer-Einnahme gebucht. ${warn14}` : geb ? `Von dir bestätigt am ${datumText(heute)}: Gebühren ${angaben.gebuehr_steuerart === 'DE_UST_AUSGEWIESEN' ? 'mit deutscher Umsatzsteuer (19 %)' : 'ohne Umsatzsteuer (steuerfrei laut Anbieter)'}` : (nurNull ? `Von dir bestätigt am ${datumText(heute)}: ${ntArt.text}` : vermerk(heute, ergebnisPos)), ...(nt && !nurNull ? [`0-%-Teil ${euro(nt.brutto_cent)} als eigener Beleg`] : []), ...(einl !== null ? [`davon ${euro(einl)} mit einem schon gebuchten Gutschein bezahlt`] : []), ...(abweichungen.length ? ['abweichend von den Angaben der Plattform'] : []), ...(pdGrund ? ['Beträge von dir eingegeben'] : [])].join(' · ');
   // W6: Original gekürzt auf den Rest (betrag ist Altfeld im Fingerabdruck), Gruppe und Bestätigung als Daten am Dokument (nie im Steuerteil)
   const dokNeu = { ...(gruppe ? { betrag: restBrutto / 100, klaerung_gruppe: { ...gruppe, rolle: 'rest' } } : {}), ...(nurNull ? nullBestaetigungDok(nullBestaetigung) : {}) };
   const neuLegacy = { mwst_satz: alt.mwst_satz, betrag_netto: alt.betrag_netto, datum: re, ...(kat !== undefined ? { kategorie: kat } : {}), ...dokNeu };
