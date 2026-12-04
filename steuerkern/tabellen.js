@@ -546,6 +546,17 @@ function sf(code, richtung, stufe, ust, euer, pflichtfelder, norm, bem) {
   return { code, richtung, stufe, ust, euer, pflichtfelder, norm, bemerkung: bem || null, quelle: 'Konzept 3.3 (docs/regelbesteuerung/04-konzept.md); die Normen je Eintrag stehen im Feld norm', konfidenz: 'B' };
 }
 
+// KERN-30 (K1.4, K7-Kern, CK L2): Warenlieferungen ins Ausland an Unternehmen bzw. ins Drittland, nur Regelbesteuerung, nur mit Pflichtangaben (wirkung.js auslandWareFehlt).
+const K7_IG = sf('A_IG_LIEFERUNG', 'ausgang', '3b', { basis_kz: 41, steuer_zeile: null }, { netto_kz: 103 },
+  ['gegenpartei.land', 'gegenpartei.ust_id', 'eigene_ust_id', 'bestaetigung.gelangensnachweis'], '§ 4 Nr. 1 Buchst. b, § 6a, § 18a UStG; §§ 17a, 17b, 17d UStDV',
+  'Ware an ein Unternehmen in einem anderen EU-Land (nicht DE), beide mit USt-IdNr.; ZM-Zeile (zm.js); Kleinunternehmer nie (§ 19 Abs. 1 S. 2 UStG)');
+const K7_AUS = sf('A_AUSFUHR', 'ausgang', '3b', { basis_kz: 43, steuer_zeile: null }, { netto_kz: 103 },
+  ['gegenpartei.land', 'bestaetigung.ausfuhrnachweis'], '§ 4 Nr. 1 Buchst. a, § 6 UStG; §§ 8 bis 10, 13 UStDV',
+  'Ware in ein Land außerhalb der EU; Kleinunternehmer nie');
+const K7_QUELLE = { A_IG_LIEFERUNG: 'docs/quellen/ustg-6a.md (Abs. 1, 3), ustg-4.md (Nr. 1 Buchst. b), ustdv-17a.md, ustdv-17b.md, ustdv-17d.md, ustg-18a.md; Kz 41: elster-hilfe-ustva-2026.md Z. 131-134 (CK L2, Stufe A)',
+  A_AUSFUHR: 'docs/quellen/ustg-6.md (Abs. 4), ustdv-8.md, ustdv-9.md, ustdv-10.md, ustdv-13.md; Kz 43: elster-hilfe-ustva-2026.md Z. 151-153 (CK L2, Stufe A)' };
+const k7 = (e) => ({ ...e, quelle: K7_QUELLE[e.code], konfidenz: 'A', freigeschaltet: true });
+
 export const STEUERFAELLE = frieren({
   A_INLAND_19: sf('A_INLAND_19', 'ausgang', '1', { basis_kz: 81, steuer_zeile: 13 }, { netto_kz: 112, ust_kz: 140 }, ['leistung'], '§ 12 Abs. 1 UStG'),
   A_INLAND_7: sf('A_INLAND_7', 'ausgang', '1', { basis_kz: 86, steuer_zeile: 14 }, { netto_kz: 112, ust_kz: 140 }, ['leistung'], '§ 12 Abs. 2 UStG', 'Warnung: Kontolux prüft nicht, ob der ermäßigte Satz für die Leistung gilt'),
@@ -557,7 +568,7 @@ export const STEUERFAELLE = frieren({
   // KERN-26 (Kassenbuch, 12-steuer-vertiefung SB-3): Verkauf eines Mehrzweck-Gutscheins (§ 3 Abs. 15 UStG): nicht steuerbar, keine UStVA-Kennzahl; EÜR beim
   // Zufluss (§ 11 Abs. 1 EStG) Zeile 16 Kz 103, beim Kleinunternehmer Zeile 12 Kz 111 und nachrichtlich Zeile 13 Kz 119 (Anlage EÜR 2026). Zählt nicht zum
   // Gesamtumsatz nach § 19 Abs. 2 UStG. Die Umsatzsteuer entsteht erst bei der Einlösung (Zahlung kanal 'gutschein_mehrzweck' im Tagesabschluss).
-  A_GUTSCHEIN_MEHRZWECK: sf('A_GUTSCHEIN_MEHRZWECK', 'ausgang', '1', { basis_kz: null, steuer_zeile: null }, { netto_kz: 103, ku_brutto_kz: 111, ku_vermerk_kz: 119 }, [], '§ 3 Abs. 15 UStG; § 11 Abs. 1 EStG', 'Verkauf eines Mehrzweck-Gutscheins (Kassenbuch): nicht steuerbar, Einnahme beim Zufluss; Umsatzsteuer erst bei der Einlösung'),
+  A_GUTSCHEIN_MEHRZWECK: sf('A_GUTSCHEIN_MEHRZWECK', 'ausgang', '1', { basis_kz: null, steuer_zeile: null }, { netto_kz: 103, ku_brutto_kz: 111, ku_vermerk_kz: 119 }, [], '§ 3 Abs. 15 UStG; § 11 Abs. 1 EStG', 'Verkauf eines Mehrzweck-Gutscheins (Kassenbuch oder Rechnung/Quittung mit Bestätigung am Dokument): nicht steuerbar, Einnahme beim Zufluss; Umsatzsteuer erst bei der Einlösung'),
   E_INLAND_VORSTEUER: sf('E_INLAND_VORSTEUER', 'eingang', '1', { vorsteuer_kz: 66, vorsteuer_zeile: 38 }, { ausgabe: 'netto', vorsteuer_kz: 185 }, ['rechnungsdatum'], '§ 15 Abs. 1 Nr. 1 UStG'),
   E_INLAND_OHNE_VORSTEUER: sf('E_INLAND_OHNE_VORSTEUER', 'eingang', '1', { vorsteuer_kz: null }, { ausgabe: 'brutto' }, [], '§ 15 Abs. 2 UStG', 'Bankgebühren (§ 4 Nr. 8), Versicherung, Kleinunternehmer-Lieferant, Reisepauschalen'),
   E_VORSTEUER_NICHT_ABZIEHBAR: sf('E_VORSTEUER_NICHT_ABZIEHBAR', 'eingang', '2', { vorsteuer_kz: null }, { ausgabe: 'brutto', geschenk_kz: 164 }, ['ausschluss.grund'], '§ 15 Abs. 1a, Abs. 1 S. 2 UStG; ausländische USt'),
@@ -573,12 +584,15 @@ export const STEUERFAELLE = frieren({
   PRIVAT: sf('PRIVAT', null, null, { }, { }, [], 'Privatvorgänge bleiben in privatvorgaenge', 'keine Wirkung'),
   SPERRE_STUFE4: sf('SPERRE_STUFE4', 'beide', '4', { }, { }, ['sperrgrund'], 'Konzept 1.5 L7', 'keine Wirkung in Summen; Beleg bleibt im Archiv; Schlusssumme nur als Zwischenwert'),
   UNBEKANNT: sf('UNBEKANNT', 'beide', null, { }, { ausgabe_oder_einnahme: 'brutto_unsicher' }, ['unbekannt_grund'], 'Entscheidung 3.3-a', 'nicht in USt-Summen; EÜR-Betrag getrennt als unsicher'),
+  // KERN-30 K1.4
+  A_IG_LIEFERUNG: k7(K7_IG),
+  A_AUSFUHR: k7(K7_AUS),
 });
 
 export const SPERRGRUENDE = Object.freeze(['ig_lieferung', 'ausfuhr', 'dreieck', 'ig_erwerb', 'einfuhr', '13b_inland', 'oss_b2c', 'differenzbesteuerung', 'landwirt_24', 'steuerfrei_nr_8_29', 'option_9', 'mischnutzung', 'gebaeude_15_1b', 'ust_ausgewiesen_ku_14c', 'ausland_vorsteuer', 'fremdwaehrung_ohne_kurs', 'nicht_eur', 'leistungsort_sonderregeln', 'lager_ausland', 'ioss_einfuhr']);
 
 export const UNBEKANNT_GRUENDE = Object.freeze(['satz_fehlt', 'mwst_keine_mehrdeutig', 'reverse_charge_herkunft', 'auslandskunde', 'datum_fehlt', 'netto_fehlt', 'steuerfall_nicht_gewaehlt', 'land_widerspruch', 'b2b_status_unklar',
-  'bezug_auf_zurueckgezogenen_bericht', 'alt_storno_auf_berichtbeleg']); // KERN-30 K1.1, K1.2 (freigeschaltet aus UNBEKANNT_GRUENDE_KERN30)
+  'bezug_auf_zurueckgezogenen_bericht', 'alt_storno_auf_berichtbeleg', 'gruppe_unvollstaendig', 'gruppe_summe_abweichend']); // KERN-30 K1.1, K1.2 (freigeschaltet aus UNBEKANNT_GRUENDE_KERN30)
 
 // ---------------------------------------------------------------------------------------------
 // PHASE2-P0 (Kern-Schnittstelle -30, docs/integrationen-analyse/CI-phase2-ausfuehrungsplan.md 3.3; Beschreibung docs/phase2/kern30-schnittstelle.md).
@@ -595,12 +609,8 @@ function sf30(code, ust, euer, pflichtfelder, norm, bem, lFrage) {
   return { ...sf(code, 'ausgang', '3b', ust, euer, pflichtfelder, norm, bem), quelle: L_OFFEN(lFrage), konfidenz: 'C', freigeschaltet: false };
 }
 export const STEUERFAELLE_KERN30 = frieren({
-  A_IG_LIEFERUNG: sf30('A_IG_LIEFERUNG', { basis_kz: 41, steuer_zeile: null }, { netto_kz: 103 },
-    ['gegenpartei.land', 'gegenpartei.ust_id', 'eigene_ust_id', 'bestaetigung.gelangensnachweis'], '§ 4 Nr. 1 Buchst. b, § 6a, § 18a UStG',
-    'Ware an ein Unternehmen in einem anderen EU-Land (nicht DE), beide mit USt-IdNr.; ZM-Zeile; Kleinunternehmer nie (K7)', 'L2'),
-  A_AUSFUHR: sf30('A_AUSFUHR', { basis_kz: 43, steuer_zeile: null }, { netto_kz: 103 },
-    ['gegenpartei.land', 'bestaetigung.ausfuhrnachweis'], '§ 4 Nr. 1 Buchst. a, § 6 UStG',
-    'Ware in ein Land außerhalb der EU; Kleinunternehmer nie (K7)', 'L2'),
+  A_IG_LIEFERUNG: k7(K7_IG), // K1.4: freigeschaltet (steht auch in STEUERFAELLE)
+  A_AUSFUHR: k7(K7_AUS),
   A_STEUERFREI_4_8_29: sf30('A_STEUERFREI_4_8_29', { basis_kz: 48, steuer_zeile: null }, { netto_kz: 103 },
     ['nummer'], '§ 4 Nr. 8 bis 29 UStG',
     'nummer: Nummer der Befreiung (8 bis 29, als Text wie "11b"); Vorsteuerfolgen offen (K2.4)', 'L5'),

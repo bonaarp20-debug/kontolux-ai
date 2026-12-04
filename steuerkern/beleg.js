@@ -24,7 +24,7 @@ const satzGueltig = (x) => Number.isSafeInteger(x) && x >= 0 && x <= 10000;
 const SAETZE_ZULAESSIG = Object.freeze(STEUERSAETZE.map((x) => x.bp)); // 1900, 700, 0 (tabellen.js)
 
 export const SATZ_ID = Object.freeze({ inland_19: SATZ_REGEL_BP, inland_7: SATZ_ERMAESSIGT_BP, inland_0_pv: SATZ_NULL_BP });
-const AUSLANDS_STEUERFAELLE = Object.freeze(['E_13B_EU_DL', 'E_13B_DRITTLAND_DL', 'A_NICHT_STEUERBAR_EU_B2B_DL', 'A_NICHT_STEUERBAR_DRITTLAND_B2B_DL']);
+const AUSLANDS_STEUERFAELLE = Object.freeze(['E_13B_EU_DL', 'E_13B_DRITTLAND_DL', 'A_NICHT_STEUERBAR_EU_B2B_DL', 'A_NICHT_STEUERBAR_DRITTLAND_B2B_DL', 'A_IG_LIEFERUNG', 'A_AUSFUHR']);
 const EU_PRAEFIXE_HILFSLISTE = Object.freeze(['AT', 'BE', 'BG', 'CY', 'CZ', 'DK', 'EE', 'EL', 'GR', 'ES', 'FI', 'FR', 'HR', 'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PL', 'PT', 'RO', 'SE', 'SI', 'SK']);
 export const KORREKTUR_ARTEN = Object.freeze(['korrektur', 'storno', 'gutschrift_erteilt', 'gutschrift_erhalten']);
 export const KLEINBETRAG_GRENZE_CENT = GRENZEN.KLEINBETRAG.wert_cent; // § 33 UStDV: Gesamtbetrag bis 250 EUR (ustdv-33.md), Wert aus tabellen.js
@@ -681,6 +681,10 @@ export function normalisiereEingabe(eingabe, kontext) {
           sperrgrund = 'ust_ausgewiesen_ku_14c';
           unsicherheiten.push(hin('W_14C_STEUERAUSWEIS_KU', 'steuerwahl', 'USt-Ausweis bei Kleinunternehmer-Status'));
         } else steuerfall = 'A_KU';
+      } else if (!istKorrektur && (wahl === 'ig_lieferung' || wahl === 'ausfuhr')) {
+        // KERN-30 (K1.4): Warenlieferung an ein Unternehmen im EU-Ausland bzw. ins Drittland, steuerfrei; gerechnet nur mit Pflichtangaben (wirkung.js)
+        steuerfall = wahl === 'ig_lieferung' ? 'A_IG_LIEFERUNG' : 'A_AUSFUHR';
+        satzBp = SATZ_NULL_BP;
       } else if (w === 'inland_19') steuerfall = 'A_INLAND_19';
       else if (w === 'inland_7') steuerfall = 'A_INLAND_7';
       else if (w === 'inland_0_pv') {
@@ -720,7 +724,7 @@ export function normalisiereEingabe(eingabe, kontext) {
     herkunft = herkunft === 'nutzer' ? 'beleg' : herkunft;
   }
   if (AUSLANDS_STEUERFAELLE.includes(steuerfall)) {
-    const euFall = steuerfall === 'E_13B_EU_DL' || steuerfall === 'A_NICHT_STEUERBAR_EU_B2B_DL';
+    const euFall = steuerfall === 'E_13B_EU_DL' || steuerfall === 'A_NICHT_STEUERBAR_EU_B2B_DL' || steuerfall === 'A_IG_LIEFERUNG';
     // KERN-B2 F-1: Lage aus Land und Gebiet (Monaco = FR, Sondergebiete); ohne gültigen Code bleibt die Hilfsliste maßgeblich
     const lageGp = gpLand ? anbieterLage(gpLand, gp.gebiet) : null;
     if (!gpLand) unsicherheiten.push(hin('W_GEGENPARTEI_LAND_FEHLT', 'gegenpartei.land', 'Land der Gegenpartei fehlt (Pflichtfeld des Steuerfalls)'));

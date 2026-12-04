@@ -76,9 +76,9 @@ test('W6 Listen gegen den Kern: jede Kern-Option mit Feature 2b-II hat ihren Wor
 });
 
 test('W6 Kern-Version der Kopie: -29 (Bericht-Storno), Manifest und VERSION stimmen', () => {
-  assert.equal(Steuerkern.KERN_VERSION, '2026.11.28-29');
+  assert.equal(Steuerkern.KERN_VERSION, '2026.12.11-30'); // Freeze -30 (K1.6)
   const m = JSON.parse(readFileSync(new URL('../steuerkern/MANIFEST.json', import.meta.url), 'utf8'));
-  assert.equal(m.kern_version ?? m.version, '2026.11.28-29');
+  assert.equal(m.kern_version ?? m.version, '2026.12.11-30'); // Freeze -30 (K1.6)
 });
 
 // ── W6: Sammelklärung und Festschreibung ─────────────────────────────────────────────────────────────────
