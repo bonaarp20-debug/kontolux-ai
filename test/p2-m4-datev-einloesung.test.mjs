@@ -61,7 +61,7 @@ async function geklaert(angaben, extra = {}) {
 }
 
 test('CU M-4 (a): Einlösung 50,00 von 73,80: 23,80 gegen die Bank, 50,00 als Umbuchung von 8200 auf 8400 (SKR03) bzw. 4200 auf 4400 (SKR04); Warnung mit Weg', async () => {
-  const docs = await geklaert({ rechnungsdatum: '2026-10-26', positionen: [{ satz_bp: 1900, brutto_cent: 7380 }], einloesung_cent: 5000 });
+  const docs = await geklaert({ rechnungsdatum: '2026-10-26', positionen: [{ satz_bp: 1900, brutto_cent: 7380 }], einloesung_cent: 5000 }, { einloesung_ueber_verkauf_bestaetigt: true }); // Integration CS S-7: ohne gebuchten Verkauf in dieser Welt
   for (const [skr, bank, mz, erl] of [['SKR03', '1200', '8200', '8400'], ['SKR04', '1800', '4200', '4400']]) {
     const z = await exportiere(docs, { skr });
     assert.equal(z.status, 200);
