@@ -1254,9 +1254,10 @@ const FREMD_SATZ = Object.freeze({ A_INLAND_19: SATZ_REGEL_BP, A_INLAND_7: SATZ_
 // ist es da, muss es gültig sein und darf nicht nach dem Kursmonat liegen (sonst tageskurs_vor_gestattung).
 const gestattungOk = (g) => istObjekt(g) && istDatum(g.datum) && typeof g.nachweis_beleg_id === 'string' && g.nachweis_beleg_id.trim() !== ''
   && (g.gilt_ab === undefined || (typeof g.gilt_ab === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(g.gilt_ab)));
-// PHASE2-L2 Punkt 7 (W-9, Entscheidung 04.12., vorsichtig): Währung ohne BMF-Monatskurs, Tageskurs abgelehnt: der Umsatz darf nicht aus der Meldung fallen. Mit der Marke
+// PHASE2-L2 Punkt 7 (W-9, Entscheidung 04.12.): Währung ohne BMF-Monatskurs, Tageskurs abgelehnt: der Umsatz darf nicht aus der Meldung fallen. Mit der Marke
 // fremd.ohne_gestattung { datum, nachweis_beleg_id } (setzt nur der Worker, Schalter tageskurs_abgelehnt) rechnet der Kern mit dem belegten Tageskurs und markiert (HN_KURS_OHNE_GESTATTUNG).
-// Ein gesetzlicher Kurs für diesen Fall fehlt (§ 16 Abs. 6 S. 1 bis 3 UStG; CK 3.1: Auslegung, [unbelegt]). Ohne Marke: byte-gleich.
+// Ein gesetzlicher Kurs für diesen Fall fehlt (§ 16 Abs. 6 S. 1 bis 3 UStG; CK 3.1: Auslegung, [unbelegt]). Keine Zusicherung (CY M-1): der Kurs aus dem Nachweis kann niedriger
+// liegen als ein Kurs, den das Finanzamt ansetzt; ob es ihn anerkennt, ist offen. Ohne Marke: byte-gleich.
 const ohneGestattungOk = (x) => istObjekt(x) && istDatum(x.datum) && typeof x.nachweis_beleg_id === 'string' && x.nachweis_beleg_id.trim() !== '';
 function fremdPruefung(f, s, profil) {
   const tageskurs = fremdGueltig(f) && f.kurs_quelle === 'tageskurs_gestattet';
