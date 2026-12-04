@@ -32,10 +32,7 @@ function welt(features = { klaerungsdialog: 'an', k3_null_teil: 'an' }, fest = [
 
 // W6 (K3-W) ist gebaut: test/p2-w6-null-teil.test.mjs
 
-// ── W7 K3-E (wartet auf K2.1: Kanal gutschein_einloesung) ──────────────────────────────────────────────────────────
-test('W7: Shopify-Bestellung, teils mit vorher gebuchtem Mehrzweck-Gutschein bezahlt: Zahlung des Gutschein-Teils mit Kanal gutschein_einloesung, EÜR zählt nur den Rest', async () => {
-  assert.ok(K.KANAELE.includes('gutschein_einloesung'), 'wartet auf K2.1');
-});
+// W7 (K3-E) ist gebaut: test/p2-w7-einloesung.test.mjs
 
 // W8 (Buchung je Satz) ist gebaut: test/p2-w8-buchung.test.mjs, test/p2-w8-datev.test.mjs
 
