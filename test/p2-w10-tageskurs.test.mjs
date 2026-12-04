@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as K from '../steuerkern/index.js';
 import { regelBelegFremdKlaeren, regelBelegFremdKlaerungZuruecknehmen, FREMD_KLAEREN_AKTION, FREMD_ZURUECK_AKTION } from '../regel/fremd-klaeren.js';
-import { regelTageskursGestattung, TAGESKURS_AKTION } from '../regel/tageskurs.js';
+import { regelTageskursGestattung, TAGESKURS_AKTION, TAGESKURS_GRENZEN } from '../regel/tageskurs.js';
 import { fakeFirestore } from './regel-fake-firestore.mjs';
 import { signiert, TEST_ENV } from './plattform-signatur-hilfe.mjs';
 
@@ -151,4 +151,23 @@ test('CU M-3: Währung mit BMF-Monatskurs: solange die Gestattung wartet, kein T
   const r2 = await w.klaeren(ANG({ kurs: '1.1' }), BEST);
   assert.equal(r2.status, 200, JSON.stringify(r2.json));
   assert.deepEqual(w.fs.lies(P('b1')).fremd.gestattung, { datum: '2026-11-25', nachweis_beleg_id: 'bank1' });
+});
+
+test('CU S-2: mehr wartende Belege als ein Aufruf schafft: seitenweise gelesen, unvollstaendig mit Weg, erneutes „gestattet“ trägt den Rest nach', async () => {
+  const w = welt();
+  await w.antrag(BEANTRAGT);
+  assert.equal((await w.klaeren(ANG(), BEST)).status, 200);
+  const d = w.fs.lies(P('b1'));
+  for (const id of ['b2', 'b3', 'b4', 'b5']) w.fs.setze(P(id), d);
+  const alt = { ...TAGESKURS_GRENZEN };
+  Object.assign(TAGESKURS_GRENZEN, { nachtrag: 2, seite: 2 });
+  try {
+    const g1 = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25' });
+    assert.deepEqual([g1.json.nachgetragen.length, g1.json.unvollstaendig], [2, true]);
+    assert.match(g1.json.weg, /erneut/);
+    const g2 = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25' });
+    const g3 = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25' });
+    assert.deepEqual([g2.json.nachgetragen.length, g3.json.nachgetragen.length, g3.json.unvollstaendig], [2, 1, undefined]);
+    assert.ok(['b1', 'b2', 'b3', 'b4', 'b5'].every((id) => w.fs.lies(P(id)).fremd.gestattung));
+  } finally { Object.assign(TAGESKURS_GRENZEN, alt); }
 });
