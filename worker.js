@@ -41,7 +41,7 @@ import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibun
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
 import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse)
 import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattungKorrektur, istWebhookErstattungKorrektur, fremdwaehrungSperreAn, fremdwaehrungSperren, mischsatzAn } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
-import { mischsatzBEntscheiden, mischsatzBEingabe, mischsatzBAnwenden, mischsatzBBereit, mischsatzBSchalterAn, mischsatzBKuAnwenden, kuSteuerAusgewiesen, MISCHSATZ_B_HINWEIS, freigabeGueltig as mischsatzBFreigabeGueltig, mischsatzKartenBlock, MISCHSATZ_B_FREIGABE_VERSION } from './regel/mischsatz-b.js'; // Mischsatz B: Shopify-Mischbestellung aufgeteilt buchen (Schalter mischsatz_b, Freigabe der Integration)
+import { mischsatzBEntscheiden, mischsatzBEingabe, mischsatzBAnwenden, mischsatzBBereit, mischsatzBSchalterAn, mischsatzBKuAnwenden, kuSteuerAusgewiesen, kuE7SchalterStand, MISCHSATZ_B_HINWEIS, freigabeGueltig as mischsatzBFreigabeGueltig, mischsatzKartenBlock, MISCHSATZ_B_FREIGABE_VERSION } from './regel/mischsatz-b.js'; // Mischsatz B: Shopify-Mischbestellung aufgeteilt buchen (Schalter mischsatz_b, Freigabe der Integration)
 import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
 import { plattformAuswerten, plattformFeatureAn, versandFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
@@ -8235,6 +8235,8 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
     for (const k of ['datum', 'steuer', 'schema_version', 'nach_festschreibung']) delete metadata.fields[k];
     console.warn('mischsatz_b_zurueck ' + JSON.stringify({ grund: v2 && v2.steuer ? 'steuerfall' : 'kein_steuerteil' }));
   }
+  // Phase 2 W1 (Schalter ku_firmenkunde): ausgewiesene Steuer am Dokument (Schnittstelle -30, nie in steuer); nach dem Kern, damit legacy_hash unverändert bleibt
+  if (belegData.kuFirma14c && Number.isSafeInteger(belegData.kuFirma14c.ausgewiesene_steuer_cent) && belegData.kuFirma14c.ausgewiesene_steuer_cent > 0) metadata.fields.ausgewiesene_steuer_cent = { integerValue: String(belegData.kuFirma14c.ausgewiesene_steuer_cent) };
   // BP-21a-W: Steuerdaten der Plattform (nur bei Feature 'plattform' an gesetzt; nach dem Kern, damit legacy_hash unverändert bleibt)
   if (plattformDaten) {
     Object.assign(metadata.fields, plattformDatenFeld(plattformDaten));
@@ -12112,11 +12114,13 @@ async function handleShopifyWebhook(request, url, env, cors) {
         const eb = mischsatzBEntscheiden({ payload, daten: belegData.plattform_daten, bezahltAm: belegData.bezahlt_am });
         if (eb.b && await mischsatzBBereit({ env, token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) { mischsatzBAnwenden(belegData, eb, { aHinweis: MISCHSATZ_HINWEIS }); kategorie = null; }
       }
+      let e7Schalter = null;
       // E7 (BN3): Kleinunternehmer, dem Shopify Steuer ausweist: Hinweis; bei erkennbarem Firmenkunden bleibt der Beleg offen. Nur mit Schalter mischsatz_b.
       if (topic === 'orders/paid' && shopSetting === 'keine' && !fremdwaehrungCode(payload.currency) && belegData.mwst_satz === 'keine'
           && !(belegData.plattform_daten && belegData.plattform_daten.fall === 'auslandskunde') && kuSteuerAusgewiesen(payload)
-          && await mischsatzBSchalterAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) {
-        if (mischsatzBKuAnwenden(belegData, payload).offen) kategorie = null;
+          && (e7Schalter = await kuE7SchalterStand({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })).b) {
+        // Phase 2 W1 (Schalter ku_firmenkunde, fehlt = aus): Firmenkunde als Kleinunternehmer-Einnahme mit roter Warnung (§ 14c Abs. 1) statt offen
+        if (mischsatzBKuAnwenden(belegData, payload, { firmaBuchen: e7Schalter.kuFirma }).offen) kategorie = null;
       }
       try {
         const profilDoc = await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken);
