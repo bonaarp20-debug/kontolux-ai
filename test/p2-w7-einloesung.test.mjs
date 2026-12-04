@@ -116,6 +116,15 @@ test('CX H-2: Saldo-Abfragen lesen nur die nötigen Felder (select), nicht die v
   const f0 = w.fs.fetchFn; w.fs.fetchFn = async (u, i) => { if (String(u).includes(':runQuery') && i && i.body) koerper.push(JSON.parse(i.body).structuredQuery); return f0(u, i); };
   await w.klaeren(ANG(5000));
   const saldo = koerper.filter((q) => JSON.stringify(q.where).includes('A_GUTSCHEIN_MEHRZWECK') || JSON.stringify(q.where).includes('gutschein_einloesung') || JSON.stringify(q.where).includes('"kasse"'));
-  assert.equal(saldo.length, 3);
+  assert.equal(saldo.length, 4); // CY S-1: Kasse nur Tagesabschlüsse und Stornos, nicht alle Kassenbelege
+  for (const q of saldo.filter((x) => JSON.stringify(x.where).includes('"kasse"'))) assert.match(JSON.stringify(q.where), /"tagesabschluss"|"storno"/);
   for (const q of saldo) assert.ok(q.select && q.select.fields.length > 0 && !q.select.fields.some((f) => ['buchungstext', 'plattform_daten'].includes(f.fieldPath)), JSON.stringify(q.select));
+});
+
+test('CY S-1: Saldo nicht bestimmbar (zu viele Treffer oder Lesefehler) → nie still: Rückfrage mit saldo_unbekannt, mit Bestätigung 200', async () => {
+  const w = welt();
+  const f0 = w.fs.fetchFn; w.fs.fetchFn = async (u, i) => { if (String(u).includes(':runQuery') && i && i.body && JSON.stringify(JSON.parse(i.body).structuredQuery.where).includes('"kasse"')) throw new Error('Lesefehler'); return f0(u, i); };
+  const r = await w.klaeren(ANG(5000));
+  assert.deepEqual([r.status, r.json.grund, r.json.saldo_unbekannt], [409, 'einloesung_ueber_verkauf', true], JSON.stringify(r.json));
+  assert.equal((await w.klaeren(ANG(5000), { einloesung_ueber_verkauf_bestaetigt: true })).status, 200);
 });
