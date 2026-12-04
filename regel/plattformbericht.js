@@ -185,6 +185,12 @@ async function altbestandDesTages(fs, uid, tag) {
   return { liste, vollstaendig: false };
 }
 
+// Phase 2 W6 (K3, BP 3.9): Das gekürzte Original einer aufgeteilten Bestellung (klaerung_gruppe.rolle 'rest') deckt die Verkaufszeile mit dem Gesamtbetrag gesamt_cent (Euro). Sonst das Altfeld betrag.
+function deckungsBetrag(d) {
+  const g = istObjekt(d) ? d.klaerung_gruppe : null;
+  if (istObjekt(g) && g.rolle === 'rest' && Number.isSafeInteger(g.gesamt_cent) && g.gesamt_cent > 0) return g.gesamt_cent / 100;
+  return d ? d.betrag : undefined;
+}
 // Deckung (Vertrag 9.1): gebündelt, nie je Zeile. Ergebnis Map z -> { ergebnis, quelle, beleg_id?, paket_id? }
 async function deckungErmitteln(c, bedarf, zeilenMap, ix) {
   const { fs, uid, body: a } = c; const plattform = a.plattform;
@@ -197,7 +203,7 @@ async function deckungErmitteln(c, bedarf, zeilenMap, ix) {
   const offen = []; // Verkaufszeilen ohne Treffer in Weg 1 und 2
   for (const z of verkauf) {
     const w1 = z.bezug_ref ? nachRef(`${plattform}:${z.bezug_ref}`, (d) => d.typ === 'rechnung_ausgehend') : [];
-    if (w1.length === 1) { deckung[z.z] = gleicherBetrag(w1[0].daten.betrag, z.brutto_cent) ? { ergebnis: 'gedeckt', quelle: 'beleg', beleg_id: idVon(w1[0]) } : { ergebnis: 'betrag_weicht_ab', quelle: 'beleg', beleg_id: idVon(w1[0]) }; continue; }
+    if (w1.length === 1) { deckung[z.z] = gleicherBetrag(deckungsBetrag(w1[0].daten), z.brutto_cent) ? { ergebnis: 'gedeckt', quelle: 'beleg', beleg_id: idVon(w1[0]) } : { ergebnis: 'betrag_weicht_ab', quelle: 'beleg', beleg_id: idVon(w1[0]) }; continue; }
     if (w1.length > 1) { deckung[z.z] = { ergebnis: 'moeglicherweise_gedeckt', quelle: 'beleg' }; continue; }
     const m = /^(\d+):/.exec(ix.zeilen[z.z.slice(0, 16)] || '');
     const paket = m ? ix.pakete[Number(m[1])] : null;
@@ -214,7 +220,8 @@ async function deckungErmitteln(c, bedarf, zeilenMap, ix) {
       webhookDa = Boolean(wd && istObjekt(wd.daten) && wd.daten.enabled === true)
         || alt.liste.some((d) => istObjekt(d.daten) && nichtGeloescht(d.daten) && d.daten.typ === 'rechnung_ausgehend' && typeof d.daten.plattform_ref === 'string' && d.daten.plattform_ref.startsWith(`${plattform}:`) && !String(d.daten.quelle || '').startsWith('plattformbericht_'));
     }
-    const kandidaten = alt.liste.filter((d) => istObjekt(d.daten) && nichtGeloescht(d.daten) && d.daten.typ === 'rechnung_ausgehend' && !d.daten.plattform_ref && !String(d.daten.quelle || '').startsWith('plattformbericht_'));
+    const kandidaten = alt.liste.filter((d) => istObjekt(d.daten) && nichtGeloescht(d.daten) && d.daten.typ === 'rechnung_ausgehend' && !d.daten.plattform_ref && !String(d.daten.quelle || '').startsWith('plattformbericht_')
+      && !Object.hasOwn(d.daten, 'klaerung_gruppe')); // Phase 2 W6 (BP 3.9): ein Teil einer aufgeteilten Bestellung ist kein Kandidat ohne Referenz
     for (const z of offen) {
       const nah = kandidaten.some((d) => (plattform === 'stripe' && z.bezug_ref && String(d.daten.buchungstext || '').includes(z.bezug_ref)) || (z.waehrung === 'EUR' && gleicherBetrag(d.daten.betrag, z.brutto_cent)));
       deckung[z.z] = nah || !alt.vollstaendig || webhookDa ? { ergebnis: 'moeglicherweise_gedeckt', quelle: 'altbestand' } : { ergebnis: 'nicht_gedeckt', quelle: null };

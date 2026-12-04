@@ -316,6 +316,9 @@ export async function kontoKern({ token, fetchFn, uid, fs: schicht = null }) {
 // steuer.rueckzahlung.abfluss_cent = Abfluss laut Plattform (fehlt er: gleich dem Ursprungsanteil), Altfeld betrag = Abfluss (Y 2.3); overrides trägt die geänderten Altfelder.
 export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, bezugRef, orig, erst, felder, zeit, basis, optionen = {}, fremdErst = null, duplikatModus = 'hart' }) {
   const od = orig.daten;
+  // Phase 2 W6 (K3, BP 3.6, E-K3-4 b): ein Teil einer aufgeteilten Bestellung (klaerung_gruppe, jeder Wert) wird nicht automatisch gemindert, bis P4 die Zuordnung je Teil kann.
+  // Sonst träfe eine Teilerstattung des Gutschein-Teils die 19-%-Ware (zu niedrige Umsatzsteuer). Die Erstattung bleibt ohne Bezug (Umsatzsteuer zu hoch, nie zu niedrig).
+  if (istObjekt(od) && Object.hasOwn(od, 'klaerung_gruppe')) return { grund: 'original_satz_unklar' };
   const opt = istObjekt(optionen) ? optionen : {};
   const kuErlaubt = istObjekt(opt.regeln) && opt.regeln.plattform_erstattung === true;
   if (od.bezahlt !== true) return { grund: 'original_nicht_bezahlt' };
