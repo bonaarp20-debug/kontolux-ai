@@ -42,7 +42,7 @@ export const ersteFestePeriode = (liste) => { const l = [...liste].filter((x) =>
 // Gründe der Markierung 'ohne_bezug' (Wert erstattung_grund)
 export const ERSTATTUNG_GRUENDE = Object.freeze(['daten_unvollstaendig', 'fremdwaehrung', 'kein_bezug', 'profil_fehlt', 'status_nicht_regel', 'nicht_gefunden', 'mehrdeutig',
   'original_nicht_bezahlt', 'original_nach_erstattung', 'original_satz_unklar', 'ueber_ursprungsentgelt', 'kern_summe', 'zeitraum_festgeschrieben', 'kern_lehnt_ab', 'drift', 'lesefehler', 'duplikat_erstattung', 'moegliches_duplikat',
-  'aufteilung_offen', 'aufteilung_ungueltig']); // Phase 2 W8 (nur mit Schalter erstattung_anteilig)
+  'aufteilung_offen', 'aufteilung_ungueltig', 'original_rabattzeile']); // Phase 2 W8 (nur mit Schalter erstattung_anteilig)
 
 const TAG = /^\d{4}-\d{2}-\d{2}$/;
 const istTag = (x) => typeof x === 'string' && TAG.test(x) && Steuerkern.istDatum(x);
@@ -329,6 +329,17 @@ export function mehrsatzOriginal(od, origId, profil, opt) {
     return new Set(ks.positionen.map((p) => p.satz_bp)).size > 1 ? ks : null;
   } catch { return null; }
 }
+// Integration (Kern-Hinweis CS H-2): Original mit 19 und 7 % und einer negativen Position (Rabattzeile). Der Kern teilt dann nicht auf (korrekturVorschlag null);
+// statt „keinen Steuersatz“ eigener Grund original_rabattzeile mit Weg (selbst erfassen, App-Text). Nur mit Schalter erstattung_anteilig.
+export function mehrsatzMitRabatt(od, origId, profil, opt) {
+  try {
+    if (!istObjekt(od) || (istObjekt(od.fremd) && Steuerkern.fremdGueltig(od.fremd))) return false;
+    const ks = Steuerkern.belegFuerKern({ ...od, id: origId }, profil, opt).beleg?.steuer;
+    if (!istObjekt(ks) || !['A_INLAND_19', 'A_INLAND_7'].includes(ks.steuerfall) || !Array.isArray(ks.positionen)) return false;
+    const ps = ks.positionen.filter(istObjekt);
+    return new Set(ps.map((p) => p.satz_bp)).size > 1 && ps.some((p) => (Number.isSafeInteger(p.netto_cent) && p.netto_cent < 0) || (Number.isSafeInteger(p.ust_cent) && p.ust_cent < 0));
+  } catch { return false; }
+}
 // Aufteilung aus der Bestätigung des Nutzers: { verteilung: 'brutto_anteil' } oder { verteilung: 'positionen', positionen: [{ satz_bp, brutto_cent }] } (Satz statt Index: der erste Posten des Satzes)
 function vorschlagAusAufteilung(ks, cent, a, fruehere) {
   if (a.verteilung === 'brutto_anteil') return Steuerkern.korrekturVorschlag(ks, cent, { verteilung: 'brutto_anteil', fruehere });
@@ -354,6 +365,7 @@ export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, b
   const kuErlaubt = istObjekt(opt.regeln) && opt.regeln.plattform_erstattung === true;
   // W8: nur mit Schalter (anteilig gesetzt) und nur bei einem Original mit mehreren Sätzen; sonst der bisherige Weg unverändert
   const mehr = istObjekt(anteilig) && !fremdErst ? mehrsatzOriginal(od, orig.id, profil, opt) : null;
+  if (istObjekt(anteilig) && !fremdErst && !mehr && mehrsatzMitRabatt(od, orig.id, profil, opt)) return { grund: 'original_rabattzeile' }; // CS H-2
   if (od.bezahlt !== true) return { grund: 'original_nicht_bezahlt' };
   const origTag = tagVon(od);
   if (!istTag(origTag) || origTag > tag) return { grund: 'original_nach_erstattung' };
@@ -548,7 +560,7 @@ export async function erstattungKorrekturFelder({ uid, token, fetchFn, belegData
     let r = await korrekturBauen(bau);
     // Phase 2 W8 (Schalter erstattung_anteilig, fehlt = aus): Original mit 19 und 7 %: volle Rest-Erstattung je Satz buchen; Teilerstattung ohne Bezug (aufteilung_offen),
     // dazu der Vorschlag der Plattform am Dokument (nur bei Summe auf den Cent; die App zeigt ihn zur Bestätigung, K5). Ohne Schalter: keine weitere Lesung, Ergebnis wie bisher.
-    if (r.grund === 'original_satz_unklar' && mehrsatzOriginal(o.daten, o.id, profil, optionen) && await phase2SchalterAn(FEATURE_ERSTATTUNG_ANTEILIG, { token, fetchFn, uid })) {
+    if (r.grund === 'original_satz_unklar' && (mehrsatzOriginal(o.daten, o.id, profil, optionen) || mehrsatzMitRabatt(o.daten, o.id, profil, optionen)) && await phase2SchalterAn(FEATURE_ERSTATTUNG_ANTEILIG, { token, fetchFn, uid })) {
       r = await korrekturBauen({ ...bau, anteilig: { aufteilung: null } });
       if (r.grund === 'aufteilung_offen') {
         const vb = istObjekt(info.vorbelegung) && info.vorbelegung.summe_cent === cent && Array.isArray(info.vorbelegung.positionen) ? info.vorbelegung : null;

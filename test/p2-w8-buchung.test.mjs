@@ -137,3 +137,19 @@ test('W8 Webhook: volle Erstattung einer 19/7-Bestellung wird mit Schalter je Sa
   ({ r, d } = await lauf(34.49, true, vb));
   assert.equal(d.erstattung_vorschlag, undefined, 'Vorschlag nur, wenn die Summe auf den Cent passt');
 });
+
+test('Integration CS H-2: Original 19/7 mit Rabattzeile (negative Position): eigener Grund original_rabattzeile statt „kein Steuersatz“, nichts geschrieben', async () => {
+  const basis = ORIG();
+  const st = structuredClone(basis.steuer); delete st.migration;
+  st.positionen.push({ ...st.positionen[0], bez: 'Rabatt', netto_cent: -1000, ust_cent: -190 });
+  st.summe = { ...st.summe, netto_cent: st.summe.netto_cent - 1000, ust_cent: st.summe.ust_cent - 190, brutto_cent: st.summe.brutto_cent - 1190 };
+  st.zahlungen = st.zahlungen.map((z) => ({ ...z, betrag_cent: 16060 }));
+  const { steuer: _s, schema_version: _v, ...alt } = basis; // eslint-disable-line no-unused-vars
+  const legacy = { ...alt, betrag: 160.6, betrag_netto: 140 };
+  const o1 = { ...legacy, schema_version: 2, steuer: { ...st, migration: { flags: [], hinweise: [], legacy_hash: K.legacyHash(legacy) } } };
+  assert.equal(K.driftStatus({ ...o1, id: 'o1' }), 'ok');
+  const { rufe, fs } = umgebung({ o1, e1: ERST(50) });
+  const r = await rufe('e1', 'o1');
+  assert.deepEqual([r.status, r.json.grund], [409, 'original_rabattzeile']);
+  assert.equal(fs.lies(P('e1')).steuer, undefined);
+});
