@@ -40,7 +40,7 @@ const ANGABEN_SCHLUESSEL = ['rechnungsdatum', 'leistungsdatum', 'positionen', 'k
 // Phase 2 W6 (K3-W, BP-k3 4.1, Schalter k3_null_teil, fehlt = aus): 0-%-Teil einer Bestellung als eigener Beleg <id>_n0 (Mehrzweck-Gutschein § 3 Abs. 15 UStG oder § 12 Abs. 3 UStG)
 const K3_SCHLUESSEL = ['mehrzweck_bestaetigt', 'paragraf_12_3_bestaetigt'];
 // Phase 2 W9 (K7, CK L2, Kern -30 K1.4, Schalter ausland_ware, fehlt = aus): „Ware ins Ausland“ (ig. Lieferung Kz 41, Ausfuhr Kz 43), nur Regelbesteuerung, mit Pflichtbestätigungen
-const AW_SCHLUESSEL = ['nachweis_bestaetigt', 'zm_bestaetigt'];
+const AW_SCHLUESSEL = ['nachweis_bestaetigt', 'zm_bestaetigt', 'global_e_bestaetigt']; // CU S-1: global_e_bestaetigt nur an Belegen mit Global-e-Marke verdacht
 const AW_ANGABEN = ['art', 'land', 'kunde_ust_id', 'eigene_ust_id', 'betrag_cent'];
 export const FEATURE_AUSLAND_WARE = 'ausland_ware';
 const AW_ARTEN = Object.freeze({
@@ -187,7 +187,7 @@ function zahlungenFuerTeil(zahlungen, brutto, teil) {
 // ---------------------------------------------------------------------------------------------
 export function klaerungBauen(uid, id, dok, angaben, kontext) {
   const { k3 = false, mehrzweckBestaetigt = false, p123Bestaetigt = false, geschwister = null } = kontext; // Phase 2 W6
-  const { awAn = false, awNachweis = false, awZm = false } = kontext; // Phase 2 W9
+  const { awAn = false, awNachweis = false, awZm = false, awGlobalE = false } = kontext; // Phase 2 W9; CU S-1
   const aw = angaben.ausland_ware !== undefined ? angaben.ausland_ware : null;
   const awArt = aw ? AW_ARTEN[aw.art] : null;
   const { profil, zeit, anfrage_id: anfrageId, festPerioden = [], kernOptionen, pdGrund = null, updateTimeErwartet = null, vorschau = false, nurNutzerwerte = false, kuBestaetigt = false, abweichungBestaetigt = false, datumAbweichungBestaetigt = false, landBestaetigt = false, bericht: berichtPruefung = null, doppelt = null, doppeltAnderer = false, anbieterBestaetigt = false } = kontext;
@@ -429,10 +429,13 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   if (vorschau) return { code: 'vorschau', vorschau: { steuerfall: neu.steuer.steuerfall, positionen: ergebnisPos, summe: neu.steuer.summe, rechnungsdatum: re, leistungsdatum: le, abweichungen_zur_plattform: abweichungen, quelle_vorbelegung: plattformPos.length ? 'plattform' : null, nur_nutzerwerte: !!pdGrund, ...(kat !== undefined ? { kategorie: kat } : {}),
     abweichung_bestaetigung_noetig: ustNiedriger, datum_abweichung_bestaetigung_noetig: datumAbweichung, ...(anbieterAusland ? { anbieter_land: anbieterLand, anbieter_ausland_bestaetigung_noetig: true } : {}), ...(doppeltAktiv && doppeltNetz ? { doppelt_bestaetigung_noetig: true } : {}), ...(einnahmeOk && bericht.netzNoetig ? { einzelbelege_bestaetigung_noetig: true } : {}), ...(einnahmeOk ? { bericht: { tag: bericht.tag, land: bericht.land, zahlungen: bericht.zahlungen, land_bestaetigung_noetig: landUnbekannt } } : {}), ...(datumAbweichung ? { referenz_datum: referenz } : {}), ...(hinweisAusland ? { hinweis_ausland_ungeprueft: true } : {}), ...(geb ? { gebuehr_steuerart: angaben.gebuehr_steuerart } : {}), ...(ku ? { ku_einnahme: true, warnung_14c: warn14 } : {}),
     ...(einl !== null ? { einloesung_cent: einl } : {}),
-    ...(aw ? { ausland_ware: { art: aw.art, kz: awArt.kz, bestaetigungen_noetig: awArt.lage === 'eu' ? ['nachweis_bestaetigt', 'zm_bestaetigt'] : ['nachweis_bestaetigt'], ...(geVerdacht ? { global_e: true, betrag_cent: brutto } : {}) } } : {}),
+    ...(aw ? { ausland_ware: { art: aw.art, kz: awArt.kz, bestaetigungen_noetig: [...(awArt.lage === 'eu' ? ['nachweis_bestaetigt', 'zm_bestaetigt'] : ['nachweis_bestaetigt']), ...(geVerdacht ? ['global_e_bestaetigt'] : [])], ...(geVerdacht ? { global_e: true, betrag_cent: brutto } : {}) } } : {}),
     ...(nt ? { null_teil: { steuerfall: ntArt.steuerfall, brutto_cent: nt.brutto_cent, wirkung: nt.art === 'gutschein_mehrzweck' ? 'keine_voranmeldung' : 'kz_87', geschwister: !nurNull } } : {}) } };
   if (aw && awNachweis !== true) return nein('nachweis_bestaetigung_fehlt'); // W9: Gelangens- bzw. Ausfuhrnachweis (§ 6a Abs. 3, § 6 Abs. 4 UStG)
   if (aw && awArt.lage === 'eu' && awZm !== true) return nein('zm_bestaetigung_fehlt'); // W9: ohne ZM entfällt die Steuerfreiheit (§ 4 Nr. 1 Buchst. b UStG)
+  // CU S-1 (Entscheidung Hauptsitzung 04.12., CK 5 Stufe C, CR Variante K): an Global-e steuerfrei nur von Hand mit Nachweis und ausdrücklicher Bestätigung, dass laut Vertrag Global-e
+  // der Käufer ist, du selbst versendest (Nachweis auf deinen Namen) und bei einer EU-Lieferung die USt-IdNr. die von Global-e aus einem anderen EU-Land ist; nie aus dem „Ja“ heraus
+  if (aw && geVerdacht && awGlobalE !== true) return nein('global_e_bestaetigung_fehlt');
   if (landUnbekannt && landBestaetigt !== true) return nein('land_bestaetigung_fehlt');
   if (anbieterAusland && anbieterBestaetigt !== true) return nein('anbieter_ausland_bestaetigung_fehlt', { anbieter_land: anbieterLand });
   if (ustNiedriger && abweichungBestaetigt !== true) return nein('abweichung_bestaetigung_fehlt', { abweichungen });
@@ -703,7 +706,7 @@ export async function regelBelegKlaeren(body, env, cors = {}, deps = {}) {
     const kontext = { profil, zeit, anfrage_id: body.anfrage_id, festPerioden: [], kernOptionen: undefined, pdGrund, updateTimeErwartet: typeof body.update_time === 'string' ? body.update_time : null, vorschau,
       nurNutzerwerte: body.nur_nutzerwerte === true, kuBestaetigt: body.ku_warnung_bestaetigt === true, abweichungBestaetigt: body.abweichung_bestaetigt === true, datumAbweichungBestaetigt: body.datum_abweichung_bestaetigt === true, landBestaetigt: body.land_unbekannt_bestaetigt === true, bericht, doppelt, marke, doppeltAnderer: body.doppelt_anderer_verkauf_bestaetigt === true, anbieterBestaetigt: body.anbieter_ausland_bestaetigt === true,
       k3, mehrzweckBestaetigt: k3 && body.mehrzweck_bestaetigt === true, p123Bestaetigt: k3 && body.paragraf_12_3_bestaetigt === true, geschwister,
-      awAn, awNachweis: awAn && body.nachweis_bestaetigt === true, awZm: awAn && body.zm_bestaetigt === true };
+      awAn, awNachweis: awAn && body.nachweis_bestaetigt === true, awZm: awAn && body.zm_bestaetigt === true, awGlobalE: awAn && body.global_e_bestaetigt === true };
     let e = klaerungBauen(uid, id, dok, body.angaben, kontext);
     let versand = body.versand ? versandVorschlag({ versand_brutto_cent: body.versand.brutto_cent, ware: body.versand.ware }) : null;
     // K1 (P3): ohne Zutun des Aufrufers aus den signierten Plattformdaten (nur Vorschau, nur ein Vorschlag, nie gebucht)
