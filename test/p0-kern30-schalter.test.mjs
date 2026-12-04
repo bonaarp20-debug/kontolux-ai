@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { featureAktiv, configBereinigen, configFuerKonto, FEATURES_KONTEN_NAMEN, FEATURES_PHASE2 } from '../regel/gemeinsam.js';
 
-const SCHALTER_30 = ['reise_nachbuchen', 'korrektur_gefuehrt', 'ku_firmenkunde', 'erstattung_altfaelle', 'erstattung_anteilig', 'k3_null_teil', 'ausland_ware', 'tageskurs_antrag'];
+const SCHALTER_30 = ['reise_nachbuchen', 'korrektur_gefuehrt', 'ku_firmenkunde', 'erstattung_altfaelle', 'erstattung_anteilig', 'k3_null_teil', 'ausland_ware', 'tageskurs_antrag', 'global_e'];
 
 test('Phase-2-Schalter: Liste, fehlt = aus, an nur ausdrücklich, Kontenliste', () => {
   assert.deepEqual([...FEATURES_PHASE2], SCHALTER_30);
