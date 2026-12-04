@@ -11895,8 +11895,10 @@ async function steuerfallFuerPlattformBeleg(plattform, belegData, payload, { env
   // Klärungsweg P3 (K1): Versandanteil je Satz nur für Shopify-Bestellungen und nur bei Schalter klaerungsdialog (sonst Dokument byte-gleich)
   const mitVersand = plattform === 'shopify' && !ohneSteuer && !bezugRef && Array.isArray(payload && payload.shipping_lines) && payload.shipping_lines.length > 0
     && await versandFeatureAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId });
+  // PHASE2-L2 Punkt 5 (K3-H): Gutschein-Hinweis nur bei Schalter k3_hinweis, nur Bestellungen (keine Erstattung)
+  const k3Hinweis = (plattform === 'shopify' || plattform === 'mollie') && !ohneSteuer && !bezugRef && await phase2SchalterAn('k3_hinweis', { token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId });
   const r = plattformAuswerten(plattform, payload, {
-    mitVersand, extra, ref, bezug: bezugRef ? { ref: bezugRef, beleg_id: (orig && orig.beleg_id) || null } : null, original: (orig && orig.gegenpartei) || null,
+    mitVersand, k3Hinweis, extra, ref, bezug: bezugRef ? { ref: bezugRef, beleg_id: (orig && orig.beleg_id) || null } : null, original: (orig && orig.gegenpartei) || null,
     waehrung, waehrungKunde, leistungDatum: belegData.bezahlt_am, leistungHerkunft, hinweise: hw, ohneSteuer,
   });
   let kategorie = null;

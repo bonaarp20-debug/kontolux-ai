@@ -29,7 +29,7 @@ export const FAELLE = Object.freeze(['auslandskunde', 'inland', 'land_fehlt', 'r
 export const PLATTFORM_DATEN_SCHLUESSEL = Object.freeze(['version', 'plattform', 'ref', 'fall', 'gegenpartei', 'versand_von', 'plattform_steuer',
   'waehrung', 'waehrung_kunde', 'leistung', 'bezug', 'hinweise']);
 export const GEGENPARTEI_SCHLUESSEL = Object.freeze(['land', 'land_rechnung', 'land_karte', 'land_quelle', 'ust_id', 'unternehmer']);
-export const PLATTFORM_STEUER_SCHLUESSEL = Object.freeze(['quelle', 'taxes_included', 'steuer_cent', 'saetze', 'zeilen', 'positionen', 'versand', 'channel_liable', 'summe_passt']);
+export const PLATTFORM_STEUER_SCHLUESSEL = Object.freeze(['quelle', 'taxes_included', 'steuer_cent', 'saetze', 'zeilen', 'positionen', 'versand', 'channel_liable', 'summe_passt', 'gutschein_hinweis']); // gutschein_hinweis: PHASE2-L2 Punkt 5 (K3-H)
 export const ZEILE_SCHLUESSEL = Object.freeze(['satz_bp', 'steuer_cent', 'titel', 'channel_liable']);
 export const POSITION_SCHLUESSEL = Object.freeze(['satz_bp', 'brutto_cent', 'netto_cent', 'ust_cent']);
 // Klärungsweg P3 (K1): Versandanteil je Satz (aus shipping_lines, nur Zahlen), gleiche Felder wie eine Position; nur bei Schalter klaerungsdialog geschrieben
@@ -227,7 +227,12 @@ export function plattformSteuerAusEvent(plattform, payload, extra = {}, opts = {
       const summePasst = gesamt !== null && positionen.length > 0 && Math.abs(summe - gesamt) <= positionen.length;
       if (!summePasst) positionen = [];
       const cl = zeilen.map((z) => z.channel_liable);
+      // PHASE2-L2 Punkt 5 (K3-H, BP-k3, Schalter k3_hinweis): Positionen, die Shopify als Geschenkgutschein führt (line_items[].gift_card === true), nur als Hinweis für die Vorbelegung
+      // der Art im Klärungsdialog (Betrag brutto); die Art wählt und bestätigt immer der Nutzer. Ohne opts.k3Hinweis: Ergebnis byte-gleich.
+      const gs = opts && opts.k3Hinweis === true ? (Array.isArray(p.line_items) ? p.line_items : []).filter((li) => istObjekt(li) && li.gift_card === true).map((li) => shopifyZeile(li, inkl)).filter(Boolean) : [];
+      const gsCent = gs.reduce((a, x) => a + x.brutto_cent, 0);
       return {
+        ...(gsCent > 0 ? { gutschein_hinweis: { quelle: 'shopify_gift_card', brutto_cent: gsCent } } : {}),
         quelle: 'shopify', taxes_included: inkl, steuer_cent: zuCent(p.total_tax),
         saetze: zeilen.map((z) => z.satz_bp).filter((x) => x > 0), zeilen, positionen,
         ...(summePasst && versand.length ? { versand } : {}),
@@ -249,7 +254,9 @@ export function plattformSteuerAusEvent(plattform, payload, extra = {}, opts = {
         const brutto = zuCent(l.totalAmount?.value) ?? 0; const ust = zuCent(l.vatAmount?.value) ?? 0;
         return { satz_bp: bpAusProzent(l.vatRate), brutto_cent: brutto, netto_cent: brutto - ust, ust_cent: ust };
       }));
-      return { quelle: 'mollie', steuer_cent: pos.reduce((a, x) => a + x.ust_cent, 0), saetze: pos.map((x) => x.satz_bp).filter((x) => x > 0), positionen: pos };
+      // PHASE2-L2 Punkt 5 (K3-H): Mollie-Zeilen mit type 'gift_card' (nur Hinweis, nur mit opts.k3Hinweis)
+      const gsM = opts && opts.k3Hinweis === true ? lines.filter((l) => l.type === 'gift_card').reduce((a, l) => a + (zuCent(l.totalAmount?.value) ?? 0), 0) : 0;
+      return { ...(gsM > 0 ? { gutschein_hinweis: { quelle: 'mollie_gift_card', brutto_cent: gsM } } : {}), quelle: 'mollie', steuer_cent: pos.reduce((a, x) => a + x.ust_cent, 0), saetze: pos.map((x) => x.satz_bp).filter((x) => x > 0), positionen: pos };
     }
     if (plattform === 'paypal') {
       // Orders v2 (developer.paypal.com/api/orders/v2/definitions/purchase_unit): Item hat name, unit_amount, tax (Betrag je Stück), quantity usw., KEIN tax_rate.
@@ -307,6 +314,7 @@ export function plattformDatenBauen({ plattform, ref = null, kunde = null, steue
       versand: Array.isArray(steuer.versand) ? steuer.versand.slice(0, 5).map((x) => ({ satz_bp: x.satz_bp, brutto_cent: x.brutto_cent, netto_cent: x.netto_cent, ust_cent: x.ust_cent })) : null,
       channel_liable: typeof steuer.channel_liable === 'boolean' ? steuer.channel_liable : null,
       summe_passt: typeof steuer.summe_passt === 'boolean' ? steuer.summe_passt : null,
+      gutschein_hinweis: istObjekt(steuer.gutschein_hinweis) && Number.isSafeInteger(steuer.gutschein_hinweis.brutto_cent) && steuer.gutschein_hinweis.brutto_cent > 0 && ['shopify_gift_card', 'mollie_gift_card'].includes(steuer.gutschein_hinweis.quelle) ? { quelle: steuer.gutschein_hinweis.quelle, brutto_cent: steuer.gutschein_hinweis.brutto_cent } : null, // PHASE2-L2 Punkt 5
     });
     if (ps.saetze === undefined && Array.isArray(steuer.saetze)) ps.saetze = [];
   }
@@ -338,7 +346,7 @@ export function plattformAuswerten(plattform, payload, opts = {}) {
     kunde = { ...kunde, land: landCode(o.land), land_rechnung: landCode(o.land_rechnung), land_karte: landCode(o.land_karte), land_quelle: o.land ? 'original' : null,
       ust_id: ustIdBereinigen(o.ust_id), unternehmer: UNTERNEHMER_WERTE.includes(o.unternehmer) ? o.unternehmer : kunde.unternehmer };
   }
-  const steuer = opts.ohneSteuer ? null : plattformSteuerAusEvent(plattform, payload, opts.extra || {}, { mitVersand: opts.mitVersand === true });
+  const steuer = opts.ohneSteuer ? null : plattformSteuerAusEvent(plattform, payload, opts.extra || {}, { mitVersand: opts.mitVersand === true, ...(opts.k3Hinweis === true ? { k3Hinweis: true } : {}) });
   const f = plattformFall({ kunde });
   if (steuer && steuer.summe_passt === false && Array.isArray(steuer.zeilen) && steuer.zeilen.length > 1) hinweise.push('positionen_summe_abweichend');
   const wc = waehrungCode(opts.waehrung);
