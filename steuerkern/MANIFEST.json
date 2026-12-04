@@ -20,13 +20,13 @@
     "tabellen.js": "ef95328d26ae7a949362a858934a463b6f35ed64953d0cb62ead6793d46f6320",
     "ustva.js": "a939e72a71c5f1082b703445eb23162c402c3defa1f220c178946e9dc82f6e0a",
     "wirkung.js": "1fc68d5792f2fb58c52755a85a42cb4320bb0f9e5f31b4bb098e8b6d9c468f2f",
-    "zahlenliste.js": "55902742c005fa92ebc190e9ef63b5d823ba4bf0a764f461fabbe7fea23ba792",
+    "zahlenliste.js": "d911d69c045027bcb2cf00640d5f0e95c5f679cb94f8f319c11ad47988e6be5c",
     "zm.js": "2213a87146c90c920a502f051521f2735e51a818432ba9db4713b0c5f137a270",
     "golden/beleg-adapter.json": "2f8d1a83d2a912ed2a952ef428b3380e2c8e1fc64dc0fc8057b81462cea301a7",
     "golden/pruefberichte.json": "84aab5a1cfaf5032df4b8537e98c550a2f7ec7411057b191fd8f6b2e3c02cd01",
     "golden/referenzfaelle.json": "a19db8070e9fbefa70c3f29a3cc234c79c782a8ef49592a3fbb4677d040964c4"
   },
-  "erzeugt": "2026-12-04T23:00:48.837Z",
+  "erzeugt": "2026-12-04T23:01:56.869Z",
   "nur_app": [
     "schatten.js"
   ]

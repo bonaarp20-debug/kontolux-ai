@@ -318,7 +318,7 @@ export function leseZahlenlisteCsv(text) {
 // Die Summe der Zeilen ist die Kennzahl vor der Rundung auf volle Euro; Ausgleichszeilen ohne Beleg nennen ihren Grund (Kleinbetragsrechnungen
 // je Satz aus der Bruttosumme, UStAE 15.4; Anzahlung aus der Kleinunternehmerzeit in Kz 65, Variante B).
 // ---------------------------------------------------------------------------------------------
-const UST_BASIS_KZ = Object.freeze([81, 86, 87]);
+const UST_BASIS_KZ = Object.freeze([81, 86, 87, 41, 43]); // 41/43: KERN-30 K1.4 (Gate 1)
 const UMSATZ_ROLLEN = Object.freeze(['umsatz', 'anzahlung', 'minderung']);
 
 function zeileAus(w, betrag) {
