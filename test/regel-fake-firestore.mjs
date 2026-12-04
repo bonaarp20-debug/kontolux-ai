@@ -208,6 +208,7 @@ export function fakeFirestore() {
       docs.set(pfad, { fields: kodiere(daten), createTime: alt ? alt.createTime : t, updateTime: t });
     },
     lies(pfad) { const d = docs.get(pfad); return d ? dekodiere(d.fields) : null; },
+    loesche(pfad) { docs.delete(pfad); }, // Phase 2 W6: Dokument fehlt (z. B. vom Client gelöscht)
     roheFelder(pfad) { const d = docs.get(pfad); return d ? structuredClone(d.fields) : null; },
     pfade(praefix) { return [...docs.keys()].filter((p) => p.startsWith(praefix)).sort(); },
   };

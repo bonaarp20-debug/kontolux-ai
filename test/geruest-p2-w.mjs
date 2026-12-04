@@ -30,50 +30,7 @@ function welt(features = { klaerungsdialog: 'an', k3_null_teil: 'an' }, fest = [
   return { fs, klaeren, zurueck };
 }
 
-// ── W6 K3-W (wartet auf Z1/K2.1) ───────────────────────────────────────────────────────────────────────────────────
-test('W6 Rückfall: ohne Schalter k3_null_teil wie heute (null_teil: 400 ANGABEN_UNGUELTIG, mit Bestätigungsfeld: 400 SCHLUESSEL_UNBEKANNT)', async () => {
-  const { klaeren } = welt({ klaerungsdialog: 'an' });
-  assert.deepEqual([(await klaeren(ANG())).json.fehler[0].code, (await klaeren(ANG(), { mehrzweck_bestaetigt: true })).json.fehler[0].code], ['ANGABEN_UNGUELTIG', 'SCHLUESSEL_UNBEKANNT']);
-});
-test('W6: Pflichtbestätigung fehlt → 409 mehrzweck_bestaetigung_fehlt / paragraf_12_3_bestaetigung_fehlt, nichts geschrieben', async () => {
-  const { klaeren, fs } = welt();
-  assert.equal((await klaeren(ANG())).json.grund, 'mehrzweck_bestaetigung_fehlt');
-  assert.equal((await klaeren(ANG('paragraf_12_3'))).json.grund, 'paragraf_12_3_bestaetigung_fehlt');
-  assert.equal(fs.lies(P('b1_n0')), undefined);
-});
-test('W6: Erfolg: zwei Dokumente in EINEM Commit (Original gekürzt auf 23,80 mit A_INLAND_19, Geschwister b1_n0 50,00 mit A_GUTSCHEIN_MEHRZWECK), klaerung_gruppe an beiden, Σ = gesamt_cent', async () => {
-  const { klaeren, fs } = welt();
-  fs.log.commits = 0;
-  const r = await klaeren(ANG(), { mehrzweck_bestaetigt: true });
-  assert.equal(r.status, 200, JSON.stringify(r.json));
-  assert.equal(fs.log.commits, 1);
-  const o = fs.lies(P('b1')); const g = fs.lies(P('b1_n0'));
-  assert.deepEqual([o.betrag, o.steuer.steuerfall, o.klaerung_gruppe.rolle, o.klaerung_gruppe.gesamt_cent], [23.8, 'A_INLAND_19', 'rest', 7380]);
-  assert.deepEqual([g.betrag, g.steuer.steuerfall, g.klaerung_gruppe.rolle, g.klaerung_gruppe.id, g.plattform_ref], [50, 'A_GUTSCHEIN_MEHRZWECK', 'null', 'b1', undefined]);
-  assert.equal(r.json.geschwister_id, 'b1_n0');
-  for (const d of [o, g]) assert.equal(K.driftStatus({ ...d, id: 'x' }), 'ok');
-});
-test('W6: Festschreibung eines der Zeiträume (USt Q4 oder EÜR 10) → GESPERRT für beide, nichts geschrieben', async () => {
-  for (const f of ['ust-2026-Q4', 'euer-2026-10']) {
-    const { klaeren, fs } = welt(undefined, [f]);
-    const r = await klaeren(ANG(), { mehrzweck_bestaetigt: true });
-    assert.deepEqual([r.status, r.json.fehler[0].code], [409, 'GESPERRT'], f);
-    assert.equal(fs.lies(P('b1_n0')), undefined);
-  }
-});
-test('W6 Rücknahme: stellt das Original (betrag 73,80) her und löscht das Geschwister in einem Commit; Geschwister verändert → gruppe_veraendert; fehlt → Original trotzdem her (Audit geschwister_fehlt)', async () => {
-  let w = welt(); await w.klaeren(ANG(), { mehrzweck_bestaetigt: true });
-  assert.equal((await w.zurueck()).status, 200);
-  assert.equal(w.fs.lies(P('b1')).betrag, 73.8); assert.equal(w.fs.lies(P('b1_n0')), undefined);
-  w = welt(); await w.klaeren(ANG(), { mehrzweck_bestaetigt: true });
-  w.fs.setze(P('b1_n0'), { ...w.fs.lies(P('b1_n0')), betrag: 49 });
-  assert.equal((await w.zurueck()).json.grund, 'gruppe_veraendert');
-  w = welt(); await w.klaeren(ANG(), { mehrzweck_bestaetigt: true });
-  w.fs.loesche(P('b1_n0'));
-  assert.equal((await w.zurueck()).status, 200);
-  const a = w.fs.pfade(`users/${UID}/audit_v2/`).map((p) => w.fs.lies(p)).find((x) => x.aktion === 'beleg_klaerung_zuruecknehmen');
-  assert.equal(a.details.geschwister_fehlt, true);
-});
+// W6 (K3-W) ist gebaut: test/p2-w6-null-teil.test.mjs
 
 // ── W7 K3-E (wartet auf K2.1: Kanal gutschein_einloesung) ──────────────────────────────────────────────────────────
 test('W7: Shopify-Bestellung, teils mit vorher gebuchtem Mehrzweck-Gutschein bezahlt: Zahlung des Gutschein-Teils mit Kanal gutschein_einloesung, EÜR zählt nur den Rest', async () => {
