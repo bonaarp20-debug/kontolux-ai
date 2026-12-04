@@ -15,7 +15,7 @@
 // und alarmiert, wenn der Vormonat am fünften Werktag noch fehlt. Alarmweg (O5): Log (console.error ust_kurse_alarm) und Admin-Protokoll, keine Mail (deps.alarm).
 import { antwort, fehlerAntwort, featureAusAntwort, grundpruefung, nurSchluessel, CONFIG_PFAD, configBereinigen, featureAktiv, schichtFuer, regelFehler, sha256Hex } from './gemeinsam.js';
 import { schreibe, vorbedingungAus, erzeugeSchicht } from './firestore.js';
-import { istObjekt } from './gemeinsam.js';
+import { istObjekt, configFuerKonto } from './gemeinsam.js'; // Phase-1-Nachtrag H3: Kontenliste für den Endpunkt
 
 export const FEATURE = 'ust_kurse';
 export const LIZENZ = 'DL-DE-BY-2.0';
@@ -291,7 +291,7 @@ export async function regelUstKurs(body, env, cors = {}, deps = {}) {
   try {
     const fs = await schichtFuer({ ...deps, budget: 6 }); // AR N10: Config, Monat und bis zu drei Vormonate der Schätzung (5), eine Reserve
     const cfg = await fs.get(CONFIG_PFAD);
-    if (!featureAktiv(configBereinigen(cfg ? cfg.daten : null), FEATURE)) return featureAusAntwort(cors);
+    if (!featureAktiv(configFuerKonto(configBereinigen(cfg ? cfg.daten : null), body.userId), FEATURE)) return featureAusAntwort(cors); // H3: Kontenliste; der Tageslauf (Tabelle für alle) bleibt global
     const fehler = eingabeFehler(body);
     if (fehler) return fehlerAntwort(400, fehler, cors);
     const { monat, waehrung } = body;

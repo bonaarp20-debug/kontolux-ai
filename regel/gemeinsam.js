@@ -126,6 +126,7 @@ export async function agbZustimmungAb(uid, mindest, { token, fetchFn, fs: schich
 // FIX-EB (G-EB F1/F4): Kern-Optionen eines Kontos an EINER Stelle (Festschreibung und Sperrprüfung beim Schreiben): config/features plus Zustimmung
 // je Konto aus agb_zustimmung (dieselbe Quelle wie der Lader der App). Eine Unteranfrage nur, wenn eine Release-B-Regel global an ist.
 export async function kernOptionenFuerKontoLaden(uid, config, { fs, streng = false, fassungC = AGB_FASSUNG_RELEASE_C } = {}) {
+  config = configFuerKonto(config, uid); // Phase-1-Nachtrag H3: Kontenliste (fremdwaehrung, erstattung_korrektur); ohne Liste dasselbe Objekt, mehrfach angewandt gleich
   if (!(fassungC && regelAn(config, FEATURES_AGB_RELEASE_C))) {
     const zustimmung = kernOptionenBrauchenZustimmung(config, { fassungC: null }) ? await agbZustimmungAb(uid, AGB_FASSUNG_RELEASE_B, { fs, streng }) : false;
     return kernOptionenFuerKonto(config, zustimmung, { fassungC });
@@ -216,7 +217,11 @@ export const FEATURES_BERICHT = Object.freeze(['bericht_import', 'bericht_import
 // Klärungsweg P3 (Opus-Lesung Merge): Kontenliste auch für klaerungsdialog, damit ein Gate mit einem Testkonto nicht 'an für alle Kunden' heißt. Ohne Eintrag unverändert (global an = alle); fehlender Name = aus.
 // Klärungsweg P6: auch klaerung_fremd (Fremdwährung klären) bekommt eine Kontenliste.
 export const FEATURES_KLAERUNG = Object.freeze(['klaerungsdialog', 'klaerung_fremd']); // gleich FEATURE_KLAERUNGSDIALOG und FEATURE_KLAERUNG_FREMD (unten definiert)
-export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG]);
+// Phase-1-Nachtrag H3 (Jona 04.12.2026): Kontenliste auch für alle übrigen Schalter des Drehbuchs, damit jedes Gate erst nur für Testkonten gelten kann. Ohne Eintrag in
+// features_konten unverändert (configFuerKonto gibt dasselbe Objekt zurück); die Liste schaltet nie etwas ein. Die Kern-Optionen eines Kontos folgen ihr (kernOptionenFuerKontoLaden).
+// Gleich der Liste im Lader der App (regel/loader.js FEATURES_KONTEN, Paritätstest scripts/test-p1nachtrag-app.mjs). bericht_lesen liest nur die App.
+export const FEATURES_KONTEN_SCHALTER = Object.freeze(['integrationen_verwalten', 'fremdwaehrung_sperre', 'fremdwaehrung', 'ust_kurse', 'erstattung_korrektur', 'erstattung_altfall', 'mischsatz', 'mischsatz_b', 'bericht_lesen', 'bericht_buchen', 'bericht_zeilen_entscheiden']);
+export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG, ...FEATURES_KONTEN_SCHALTER]);
 // Mindestfassung der Nutzungsbedingungen für den Berichtsimport (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS und Kassenbuch). Datenvertrag 7.1 Schritt 4: FAIL-CLOSED:
 // null (leer) schaltet nichts frei, der Endpunkt antwortet 403 AGB_FASSUNG. Die Paid-Start-Fassung bestimmen Jona und B2 (Frage O5); sie wird hier an EINER Stelle gesetzt.
 export const AGB_MINDESTFASSUNG_BERICHT = null;
