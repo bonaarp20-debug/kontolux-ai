@@ -11,7 +11,7 @@
 import * as Steuerkern from '../steuerkern/index.js';
 import {
   antwort, fehlerAntwort, grundpruefung, istObjekt, nurSchluessel, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, featureAusAntwort, jetztIso, schichtFuer, regelFehler, listeAlle,
-  ANFRAGE_ID_MUSTER, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_ERSTATTUNG_ALTFALL, FEATURE_ERSTATTUNG_ALTFAELLE, kernOptionenFuerKontoLaden,
+  ANFRAGE_ID_MUSTER, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_ERSTATTUNG_ALTFALL, FEATURE_ERSTATTUNG_ALTFAELLE, FEATURE_ERSTATTUNG_ANTEILIG, kernOptionenFuerKontoLaden,
 } from './gemeinsam.js';
 import { schreibe, kodiereFelder, FirestoreFehler, BudgetFehler } from './firestore.js';
 import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
@@ -27,13 +27,24 @@ const istTag = (x) => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && 
 export function eingabeFehler(body) {
   if (body.aktion !== ZUORDNEN_AKTION) return 'AKTION_UNBEKANNT';
   // token setzt der Router bei jedem geschützten Pfad (wie bei klaerung_beleg, vierte Korrekturrunde H-1); es wird hier nicht verwendet
-  if (!nurSchluessel(body, ['aktion', 'anfrage_id', 'erstattung_id', 'ursprung_id', 'altfall_bestaetigt', 'duplikat_bestaetigt', 'userId', 'token'])) return 'SCHLUESSEL_UNBEKANNT';
+  if (!nurSchluessel(body, ['aktion', 'anfrage_id', 'erstattung_id', 'ursprung_id', 'altfall_bestaetigt', 'duplikat_bestaetigt', 'aufteilung', 'userId', 'token'])) return 'SCHLUESSEL_UNBEKANNT';
+  if (Object.hasOwn(body, 'aufteilung') && aufteilungFehler(body.aufteilung)) return 'AUFTEILUNG_UNGUELTIG';
   if (Object.hasOwn(body, 'altfall_bestaetigt') && typeof body.altfall_bestaetigt !== 'boolean' && body.altfall_bestaetigt !== undefined) return 'ALTFALL_BESTAETIGUNG_UNGUELTIG';
   if (Object.hasOwn(body, 'duplikat_bestaetigt') && typeof body.duplikat_bestaetigt !== 'boolean' && body.duplikat_bestaetigt !== undefined) return 'DUPLIKAT_BESTAETIGUNG_UNGUELTIG';
   if (!ANFRAGE_ID_MUSTER.test(String(body.anfrage_id || ''))) return 'ANFRAGE_ID_UNGUELTIG';
   for (const k of ['erstattung_id', 'ursprung_id']) if (typeof body[k] !== 'string' || !DOK_ID_MUSTER.test(body[k])) return 'BELEG_ID_UNGUELTIG';
   if (body.erstattung_id === body.ursprung_id) return 'BELEG_IDS_GLEICH';
   return null;
+}
+
+// Phase 2 W8 (Schalter erstattung_anteilig): bestätigte Aufteilung einer Erstattung zu einer Bestellung mit 19 und 7 % (Dialog A6). Nur die Form; ob sie zum Rest passt, prüft der Kern.
+// { verteilung: 'brutto_anteil' } oder { verteilung: 'positionen', positionen: [{ satz_bp: 1900 | 700, brutto_cent > 0 }] (höchstens 2) }
+function aufteilungFehler(a) {
+  if (!istObjekt(a) || !['brutto_anteil', 'positionen'].includes(a.verteilung)) return true;
+  if (!nurSchluessel(a, ['verteilung', 'positionen'])) return true;
+  if (a.verteilung === 'brutto_anteil') return Object.hasOwn(a, 'positionen');
+  if (!Object.hasOwn(a, 'positionen')) return false; // fehlt: der Kern lehnt ab (aufteilung_ungueltig)
+  return !Array.isArray(a.positionen) || a.positionen.length > 2 || a.positionen.some((p) => !istObjekt(p) || !nurSchluessel(p, ['satz_bp', 'brutto_cent']) || !Number.isSafeInteger(p.satz_bp) || !Number.isSafeInteger(p.brutto_cent) || p.brutto_cent <= 0);
 }
 
 // Gründe der Ablehnung, die im Zeitraum liegen: Antwort GESPERRT statt ZUORDNUNG_ABGELEHNT
@@ -80,6 +91,8 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     const docs = await fs.batchGet([aktuellPfad(uid), CONFIG_PFAD, kopfPfad(uid), dokPfad(uid, body.erstattung_id), dokPfad(uid, body.ursprung_id)]);
     const config = configFuerKonto(configBereinigen(docs.get(CONFIG_PFAD)?.daten), uid);
     if (featureAktiv(config, FEATURE_ERSTATTUNG_KORREKTUR) !== true) return featureAusAntwort(cors);
+    const anteiligAn = featureAktiv(config, FEATURE_ERSTATTUNG_ANTEILIG) === true; // Phase 2 W8, fehlt = aus
+    if (Object.hasOwn(body, 'aufteilung') && !anteiligAn) return fehlerAntwort(400, 'SCHLUESSEL_UNBEKANNT', cors); // ohne Schalter wie bisher
     if (!(await agbZustimmungAb(uid, AGB_FASSUNG_RELEASE_B, { fs, streng: true }))) return featureAusAntwort(cors);
     // Stufe 2b-II (W4): Kern-Optionen des Kontos (plattform_erstattung: Restbetragsregel und Kleinunternehmer, fremdwaehrung: Erstattung in Fremdwährung), dieselben wie beim Webhook
     const optionen = await kernOptionenFuerKontoLaden(uid, config, { fs, streng: true });
@@ -162,8 +175,9 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     const r = await korrekturBauen({
       fs, uid, profil, docId: body.erstattung_id, tag, cent, art, bezugRef: typeof o.plattform_ref === 'string' ? o.plattform_ref : null,
       orig: { id: body.ursprung_id, daten: o }, erst: { betrag: e.betrag, quelle: e.quelle, createdAt: e.createdAt, buchungstext: e.buchungstext, name: e.name, absender: e.absender },
-      felder: kodiereFelder(e), zeit, basis, optionen, fremdErst, duplikatModus,
+      felder: kodiereFelder(e), zeit, basis, optionen, fremdErst, duplikatModus, ...(anteiligAn ? { anteilig: { aufteilung: istObjekt(body.aufteilung) ? body.aufteilung : null } } : {}),
     });
+    if (r.grund === 'aufteilung_offen') return fehlerAntwort(409, 'ZUORDNUNG_ABGELEHNT', cors, { grund: r.grund, rest_je_satz: r.rest_je_satz }); // W8: Ausweg Aufteilung bestätigen
     if (r.grund === GRUND_DUPLIKAT || r.grund === GRUND_MOEGLICHES_DUPLIKAT) return antwortDuplikat(r.grund);
     if (r.grund) return r.grund === 'lesefehler' ? fehlerAntwort(503, 'LESEFEHLER', cors) : abgelehnt(r.grund, r.periode_id || null);
     if (r.duplikat_einstufung) uebergangen = (uebergangen === 'gleiche_ref' || r.duplikat_einstufung === 'gleiche_ref') ? 'gleiche_ref' : (uebergangen || r.duplikat_einstufung);

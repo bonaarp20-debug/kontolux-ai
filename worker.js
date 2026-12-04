@@ -40,6 +40,7 @@ import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLese
 import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren } from './regel/schreibweg-v2.js';
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
 import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse)
+import { shopifyErstattungVorbelegung } from './regel/erstattung-anteilig.js'; // Phase 2 W8
 import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattungKorrektur, istWebhookErstattungKorrektur, fremdwaehrungSperreAn, fremdwaehrungSperren, mischsatzAn } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
 import { phase2SchalterAn, stripeErstattungText } from './regel/phase2-schalter.js'; // Phase 2: Schalter-Leser für Webhooks
 import { mischsatzBEntscheiden, mischsatzBEingabe, mischsatzBAnwenden, mischsatzBBereit, mischsatzBSchalterAn, mischsatzBKuAnwenden, kuSteuerAusgewiesen, kuE7SchalterStand, MISCHSATZ_B_HINWEIS, freigabeGueltig as mischsatzBFreigabeGueltig, mischsatzKartenBlock, MISCHSATZ_B_FREIGABE_VERSION } from './regel/mischsatz-b.js'; // Mischsatz B: Shopify-Mischbestellung aufgeteilt buchen (Schalter mischsatz_b, Freigabe der Integration)
@@ -6261,7 +6262,7 @@ async function handleDatevExport(body, env, cors = {}) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${erstattungOhneBezug.length} Erstattung(en) ohne Bezug zu einem Verkauf stehen ohne Steuerschlüssel im Stapel (Buchungstext mit [Erstattung ohne Bezug], Satz nicht geraten): ${erstattungOhneBezug.slice(0, 10).join(', ')}${erstattungOhneBezug.length > 10 ? ', …' : ''}. Bitte in Kontolux dem Verkauf zuordnen und erneut exportieren, sonst den Steuerschlüssel in DATEV selbst nachtragen.`;
     }
     if (erstattungKorrekturGebucht > 0) {
-      datevWarning = (datevWarning ? datevWarning + ' ' : '') + 'Kontolux weist Erstattungen in der EÜR als Betriebsausgabe (Kz 183) aus, im Stapel als Erlösschmälerung. Der Gewinn ist gleich.';
+      datevWarning = (datevWarning ? datevWarning + ' ' : '') + 'Kontolux weist Erstattungen in der EÜR als Minderung der Einnahmen (Kz 112 und 140) oder als Betriebsausgabe (Kz 183) aus, im Stapel als Erlösschmälerung. Der Gewinn ist gleich.' /* Phase 2 (Kern K2.3 K20-B): Regelbesteuerte mit Option plattform_erstattung mindern Kz 112/140 */;
     }
     if (korrekturOffen.length > 0) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${korrekturOffen.length} Storno-/Gutschrift-Beleg(e) mit Rückzahlung stehen NICHT im Stapel: ${nummern(korrekturOffen)}. Buche die Rückzahlung in DATEV selbst nach oder gib die Liste an die Person weiter, die deine Buchhaltung in DATEV führt.`;
@@ -12061,7 +12062,7 @@ async function handleShopifyWebhook(request, url, env, cors) {
 
     if (topic === 'orders/paid') { belegData.plattformRef = refBereinigen('shopify', payload.id); belegData.plattformRefAlt = refBereinigen('shopify', payload.name || payload.order_number); } // Stufe 2b-I S1: Bestell-ID; P5a Teil 3: zusätzlich die Bestellnummer (der Plattform-Bericht nennt sie, nicht die numerische ID)
     // Stufe 2b-I S2: Original über den Dedup-Schlüssel der Bestellung (shopify_order_paid_<ID>), sonst plattform_ref
-    if (topic === 'refunds/create') belegData.erstattungInfo = { art: 'erstattung', ref: refBereinigen('shopify', `refund_${payload.id}`), bezugRef: refBereinigen('shopify', payload.order_id), abgeleiteteIds: payload.order_id ? [await belegIdAusSchluessel(userId, `shopify_order_paid_${payload.order_id}`)] : [] };
+    if (topic === 'refunds/create') belegData.erstattungInfo = { art: 'erstattung', ref: refBereinigen('shopify', `refund_${payload.id}`), bezugRef: refBereinigen('shopify', payload.order_id), abgeleiteteIds: payload.order_id ? [await belegIdAusSchluessel(userId, `shopify_order_paid_${payload.order_id}`)] : [], vorbelegung: shopifyErstattungVorbelegung(payload) }; // Phase 2 W8: Vorschlag je Satz, nur im Speicher; ans Dokument nur mit Schalter erstattung_anteilig (aufteilung_offen)
     // BP-21a-W: Kundenland, Steuerzeilen, Währung, Erstattung mit Bezug (nur bei Feature 'plattform' an)
     const plattformAn = await plattformFeatureAktiv(adminToken, userId); // KX-EB A6
     let pfKategorie = null;

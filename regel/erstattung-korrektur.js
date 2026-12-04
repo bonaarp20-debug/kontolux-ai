@@ -29,8 +29,9 @@ import { legacyHash, steuerGueltig } from './drift.js';
 import { sha256Hex } from './gemeinsam.js';
 import {
   istObjekt, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, listeAlle, kernOptionenFuerKontoLaden,
-  FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG_SPERRE, FEATURE_MISCHSATZ, FEATURE_FREMDWAEHRUNG, FEATURES_AGB_ERSTATTUNG,
+  FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG_SPERRE, FEATURE_MISCHSATZ, FEATURE_FREMDWAEHRUNG, FEATURES_AGB_ERSTATTUNG, FEATURE_ERSTATTUNG_ANTEILIG,
 } from './gemeinsam.js';
+import { phase2SchalterAn } from './phase2-schalter.js';
 import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
 
 export const ERSTATTUNG_ARTEN = Object.freeze(['erstattung', 'rueckbuchung']);
@@ -40,7 +41,8 @@ export const PLATTFORM_QUELLEN = Object.freeze(['stripe_webhook', 'mollie_webhoo
 export const ersteFestePeriode = (liste) => { const l = [...liste].filter((x) => typeof x === 'string').sort(); return l.find((x) => x.startsWith('ust-')) || l[0] || null; };
 // Gründe der Markierung 'ohne_bezug' (Wert erstattung_grund)
 export const ERSTATTUNG_GRUENDE = Object.freeze(['daten_unvollstaendig', 'fremdwaehrung', 'kein_bezug', 'profil_fehlt', 'status_nicht_regel', 'nicht_gefunden', 'mehrdeutig',
-  'original_nicht_bezahlt', 'original_nach_erstattung', 'original_satz_unklar', 'ueber_ursprungsentgelt', 'kern_summe', 'zeitraum_festgeschrieben', 'kern_lehnt_ab', 'drift', 'lesefehler', 'duplikat_erstattung', 'moegliches_duplikat']);
+  'original_nicht_bezahlt', 'original_nach_erstattung', 'original_satz_unklar', 'ueber_ursprungsentgelt', 'kern_summe', 'zeitraum_festgeschrieben', 'kern_lehnt_ab', 'drift', 'lesefehler', 'duplikat_erstattung', 'moegliches_duplikat',
+  'aufteilung_offen', 'aufteilung_ungueltig']); // Phase 2 W8 (nur mit Schalter erstattung_anteilig)
 
 const TAG = /^\d{4}-\d{2}-\d{2}$/;
 const istTag = (x) => typeof x === 'string' && TAG.test(x) && Steuerkern.istDatum(x);
@@ -315,13 +317,40 @@ export async function kontoKern({ token, fetchFn, uid, fs: schicht = null }) {
 // Mit Option plattform_erstattung: Kleinunternehmer (Original und Rückzahlung im Status ku, Steuerfall A_KU, K10) statt Grund status_nicht_regel.
 // Mit Option fremdwaehrung und fremdErst: Erstattung in Fremdwährung gegen ein Original mit fremd.status 'endgueltig': Minderung = Ursprungsanteil (K8, der letzte Teil nimmt den Rest),
 // steuer.rueckzahlung.abfluss_cent = Abfluss laut Plattform (fehlt er: gleich dem Ursprungsanteil), Altfeld betrag = Abfluss (Y 2.3); overrides trägt die geänderten Altfelder.
-export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, bezugRef, orig, erst, felder, zeit, basis, optionen = {}, fremdErst = null, duplikatModus = 'hart' }) {
+// Phase 2 W8 (P4, Schalter erstattung_anteilig): Original mit 19 und 7 % (Kern-Beleg A_INLAND_19/7, Positionen nur 1900/700, ohne Fremdwährung). Ergebnis: steuer des Kern-Belegs oder null.
+const ANTEIL_SAETZE = [1900, 700];
+export function mehrsatzOriginal(od, origId, profil, opt) {
+  try {
+    if (!istObjekt(od) || (istObjekt(od.fremd) && Steuerkern.fremdGueltig(od.fremd)) || istFremdwaehrungstext(od.buchungstext)) return null;
+    if (!['19', '7', 'gemischt'].includes(String(od.mwst_satz === undefined || od.mwst_satz === null ? '' : od.mwst_satz).trim())) return null;
+    const ks = Steuerkern.belegFuerKern({ ...od, id: origId }, profil, opt).beleg?.steuer;
+    if (!istObjekt(ks) || !['A_INLAND_19', 'A_INLAND_7'].includes(ks.steuerfall) || !Array.isArray(ks.positionen)) return null;
+    if (ks.positionen.some((p) => !istObjekt(p) || !ANTEIL_SAETZE.includes(p.satz_bp) || !Number.isSafeInteger(p.netto_cent) || !Number.isSafeInteger(p.ust_cent) || p.netto_cent < 0 || p.ust_cent < 0)) return null;
+    return new Set(ks.positionen.map((p) => p.satz_bp)).size > 1 ? ks : null;
+  } catch { return null; }
+}
+// Aufteilung aus der Bestätigung des Nutzers: { verteilung: 'brutto_anteil' } oder { verteilung: 'positionen', positionen: [{ satz_bp, brutto_cent }] } (Satz statt Index: der erste Posten des Satzes)
+function vorschlagAusAufteilung(ks, cent, a, fruehere) {
+  if (a.verteilung === 'brutto_anteil') return Steuerkern.korrekturVorschlag(ks, cent, { verteilung: 'brutto_anteil', fruehere });
+  if (a.verteilung !== 'positionen' || !Array.isArray(a.positionen) || !a.positionen.length) return null;
+  const positionen = [];
+  for (const w of a.positionen) {
+    const index = istObjekt(w) ? ks.positionen.findIndex((p) => p.satz_bp === w.satz_bp) : -1;
+    if (index < 0) return null;
+    positionen.push({ index, brutto_cent: w.brutto_cent });
+  }
+  return Steuerkern.korrekturVorschlag(ks, cent, { verteilung: 'positionen', positionen, fruehere });
+}
+
+export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, bezugRef, orig, erst, felder, zeit, basis, optionen = {}, fremdErst = null, duplikatModus = 'hart', anteilig = null }) {
   const od = orig.daten;
   // Phase 2 W6 (K3, BP 3.6, E-K3-4 b): ein Teil einer aufgeteilten Bestellung (klaerung_gruppe, jeder Wert) wird nicht automatisch gemindert, bis P4 die Zuordnung je Teil kann.
   // Sonst träfe eine Teilerstattung des Gutschein-Teils die 19-%-Ware (zu niedrige Umsatzsteuer). Die Erstattung bleibt ohne Bezug (Umsatzsteuer zu hoch, nie zu niedrig).
   if (istObjekt(od) && Object.hasOwn(od, 'klaerung_gruppe')) return { grund: 'original_satz_unklar' };
   const opt = istObjekt(optionen) ? optionen : {};
   const kuErlaubt = istObjekt(opt.regeln) && opt.regeln.plattform_erstattung === true;
+  // W8: nur mit Schalter (anteilig gesetzt) und nur bei einem Original mit mehreren Sätzen; sonst der bisherige Weg unverändert
+  const mehr = istObjekt(anteilig) && !fremdErst ? mehrsatzOriginal(od, orig.id, profil, opt) : null;
   if (od.bezahlt !== true) return { grund: 'original_nicht_bezahlt' };
   const origTag = tagVon(od);
   if (!istTag(origTag) || origTag > tag) return { grund: 'original_nach_erstattung' };
@@ -336,6 +365,8 @@ export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, b
   }
   const satz = String(od.mwst_satz === undefined || od.mwst_satz === null ? '' : od.mwst_satz).trim();
   const ku = satz === 'keine' && kuErlaubt;
+  let ks = mehr;
+  if (!mehr) {
   if (!ku && ((satz !== '19' && satz !== '7') || istFremdwaehrungstext(od.buchungstext))) return { grund: 'original_satz_unklar' };
   if (ku && istFremdwaehrungstext(od.buchungstext)) return { grund: 'original_satz_unklar' };
   // Korrekturrunde N1: mehrere Steuersätze der Plattform am Original (Shopify 19 und 7 %) oder abweichender Kern-Beleg: kein Satz geraten
@@ -343,11 +374,12 @@ export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, b
   if (Array.isArray(ps) && new Set(ps).size > 1) return { grund: 'original_satz_unklar' };
   let kernOrig = null;
   try { kernOrig = Steuerkern.belegFuerKern({ ...od, id: orig.id }, profil, opt).beleg; } catch { kernOrig = null; }
-  const ks = kernOrig && kernOrig.steuer;
+  ks = kernOrig && kernOrig.steuer;
   if (ku) {
     if (!ks || ks.steuerfall !== 'A_KU') return { grund: 'original_satz_unklar' };
   } else if (!ks || !['A_INLAND_19', 'A_INLAND_7'].includes(ks.steuerfall) || (Array.isArray(ks.positionen) && new Set(ks.positionen.map((p) => p.satz_bp)).size > 1)
     || (ks.steuerfall === 'A_INLAND_19') !== (satz === '19')) return { grund: 'original_satz_unklar' };
+  }
   // Status am Tag des Originals und am Tag der Rückzahlung: beide regel oder (mit Option) beide Kleinunternehmer; ein Wechsel dazwischen bleibt Klärung
   const sollStatus = ku ? 'ku' : 'regel';
   if (Steuerkern.statusAm(profil, origTag).status !== sollStatus || Steuerkern.statusAm(profil, tag).status !== sollStatus) return { grund: 'status_nicht_regel' };
@@ -385,20 +417,50 @@ export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, b
     for (const f of fruehere) { const c = eur(f.daten.betrag); if (c !== null) summe += c; }
     if (cent + summe > origCent) return { grund: 'ueber_ursprungsentgelt' };
   }
+  // W8 (P4): Aufteilung je Satz über den Kern (korrekturRest/korrekturVorschlag, Rest je Satz aus den früheren Korrekturbelegen). Bestätigte Aufteilung oder eindeutig
+  // (Erstattung = ganzer Rest: schließt auf den Cent). Sonst ohne Bezug mit Grund aufteilung_offen und dem Rest je Satz (Ausweg: Zuordnen mit Aufteilung, Dialog A6).
+  let anteilTeile = null;
+  let aufteilungDoc = null;
+  if (mehr) {
+    const frSt = fruehere.filter((f) => f.daten.schema_version === 2 && istObjekt(f.daten.steuer) && istObjekt(f.daten.steuer.bezug) && f.daten.steuer.bezug.korrigiert_beleg_id === orig.id).map((f) => f.daten.steuer);
+    const rest = Steuerkern.korrekturRest(ks, frSt);
+    if (!rest) return { grund: 'kern_summe' };
+    const R = rest.reduce((a, r) => a + r.brutto_cent, 0);
+    if (cent > R) return { grund: 'ueber_ursprungsentgelt' };
+    const a = istObjekt(anteilig.aufteilung) ? anteilig.aufteilung : null;
+    let v = null;
+    if (a) {
+      v = vorschlagAusAufteilung(ks, cent, a, frSt);
+      if (!v || !v.teile.length) return { grund: 'aufteilung_ungueltig' };
+      aufteilungDoc = { verteilung: a.verteilung, quelle: 'bestaetigt' };
+    } else if (cent === R) {
+      v = Steuerkern.korrekturVorschlag(ks, cent, { verteilung: 'brutto_anteil', fruehere: frSt });
+      if (!v || !v.schliesst_ab) return { grund: 'kern_lehnt_ab' };
+      aufteilungDoc = { verteilung: 'rest', quelle: 'rest' };
+    } else return { grund: 'aufteilung_offen', rest_je_satz: rest.filter((r) => r.brutto_cent > 0).map((r) => ({ satz_bp: r.satz_bp, brutto_cent: r.brutto_cent })) };
+    anteilTeile = v.teile;
+  }
 
   // Korrekturbeleg über den Kern (wie die Umstellung): Erstattung mit ursprung_id gegen das Original; Altfelder des Originals unverändert
   const erstDoc = {
     id: docId, typ: 'rechnung_eingehend', betrag: fremdErst ? betragCent / 100 : erst.betrag, quelle: erst.quelle, mwst_satz: 'keine', erstattung: true, ursprung_id: orig.id, datum: tag,
     createdAt: erst.createdAt || zeit, bezahlt: true, bezahlt_am: tag, buchungstext: erst.buchungstext || '', name: erst.name || '', absender: erst.absender || '',
   };
-  const plan = Steuerkern.migrationsPlan([erstDoc, { ...od, id: orig.id }], profil, { kern_version: Steuerkern.KERN_VERSION, regeln: { plattform_erstattung: kuErlaubt } });
+  const plan = Steuerkern.migrationsPlan([erstDoc, { ...od, id: orig.id, ...(mehr ? { mwst_satz: mehr.steuerfall === 'A_INLAND_7' ? '7' : '19' } : {}) }], profil, { kern_version: Steuerkern.KERN_VERSION, regeln: { plattform_erstattung: kuErlaubt } });
   const e = plan && plan.plan && plan.plan.eintraege ? plan.plan.eintraege[0] : null;
-  const s = e && e.aktion === 'schreiben' && e.schreibe ? e.schreibe.steuer : null;
+  let s = e && e.aktion === 'schreiben' && e.schreibe ? e.schreibe.steuer : null;
   if (!istObjekt(s) || s.beleg_art !== 'gutschrift_erteilt' || !istObjekt(s.bezug) || s.bezug.korrigiert_beleg_id !== orig.id
     || !istObjekt(s.rueckzahlung) || s.rueckzahlung.betrag_cent !== betragCent || s.rueckzahlung.datum !== tag || !(ku ? ['A_KU'] : ['A_INLAND_19', 'A_INLAND_7']).includes(s.steuerfall)) return { grund: 'kern_lehnt_ab' };
+  if (anteilTeile) {
+    // W8: Positionen je Satz (negativ) statt der einen Position des Satzes, den die Umstellung annimmt; Summe = Rückzahlung
+    const pos = anteilTeile.map((t) => ({ bez: `Erstattung ${t.satz_bp / 100} %`, netto_cent: 0 - t.netto_cent, satz_bp: t.satz_bp, ust_cent: 0 - t.ust_cent }));
+    const nSum = pos.reduce((a, p) => a + p.netto_cent, 0); const uSum = pos.reduce((a, p) => a + p.ust_cent, 0);
+    if (nSum + uSum !== 0 - betragCent) return { grund: 'kern_lehnt_ab' };
+    s = { ...s, steuerfall: mehr.steuerfall, positionen: pos, summe: { netto_cent: nSum, ust_cent: uSum, brutto_cent: nSum + uSum } };
+  }
 
   const fremdFeld = fremdErst ? fremdFeldErstattung(fremdErst, od, s.rueckzahlung) : null;
-  const zusatz = { ...basis, erstattung_status: 'zugeordnet', ursprung_id: orig.id, ...(fremdFeld ? { fremd: fremdFeld } : {}) };
+  const zusatz = { ...basis, erstattung_status: 'zugeordnet', ursprung_id: orig.id, ...(fremdFeld ? { fremd: fremdFeld } : {}), ...(aufteilungDoc ? { erstattung_aufteilung: aufteilungDoc } : {}) };
   // Altfelder der Erstattung in Fremdwährung (Y 2.3): betrag = Abfluss in Euro, Hinweise raus, ust_unklar entfällt; sie gehen in den Fingerabdruck
   const alt = dekodiereFelder(istObjekt(felder) ? felder : {});
   const overrides = fremdErst ? { betrag: abflussCent / 100, betrag_netto: abflussCent / 100, buchungstext: buchungstextErstattungFremd(alt.buchungstext, fremdErst, od, betragCent, abflussCent, abflussGemeldet) } : null;
@@ -457,7 +519,7 @@ export async function erstattungKorrekturFelder({ uid, token, fetchFn, belegData
   // Erstattung in Fremdwährung ohne Zuordnung: Betrag in der Währung und Bezug bleiben am Beleg, damit der Kursnachtrag (Grund kurs_offen) oder die Zuordnung sie später bauen kann
   const bezug = { ...(typeof info.bezugRef === 'string' && info.bezugRef ? { ref: info.bezugRef } : {}), ...(Array.isArray(info.abgeleiteteIds) && info.abgeleiteteIds.length ? { beleg_ids: info.abgeleiteteIds.filter((x) => typeof x === 'string').slice(0, 3) } : {}) };
   const fremdMerken = fremdErst ? { fremd: fremdFeldErstattung(fremdErst), ...(Object.keys(bezug).length ? { erstattung_bezug: bezug } : {}) } : {};
-  const ohne = (grund) => ({ fields: kodiereFelder({ ...basis, ...rb, erstattung_status: 'ohne_bezug', erstattung_grund: grund, ...fremdMerken }), status: 'ohne_bezug', grund });
+  const ohne = (grund, extra = {}) => ({ fields: kodiereFelder({ ...basis, ...rb, erstattung_status: 'ohne_bezug', erstattung_grund: grund, ...fremdMerken, ...extra }), status: 'ohne_bezug', grund });
   try {
     const cent = eur(belegData.betrag);
     if (!tag || cent === null || cent <= 0) return ohne('daten_unvollstaendig');
@@ -479,7 +541,17 @@ export async function erstattungKorrekturFelder({ uid, token, fetchFn, belegData
     const o = await originalFinden(fs, uid, info, quelle, pd ? [pd] : []);
     if (o.grund) return ohne(o.grund);
     const felderNeu = { ...(istObjekt(felder) ? felder : {}), ...kodiereFelder(rb) };
-    const r = await korrekturBauen({ fs, uid, profil, docId, tag, cent, art: info.art, bezugRef: info.bezugRef, orig: o, erst: { betrag: belegData.betrag, quelle, createdAt: zeit, buchungstext: belegData.buchungstext, name: belegData.name, absender: belegData.absender }, felder: felderNeu, zeit, basis, optionen, fremdErst });
+    const bau = { fs, uid, profil, docId, tag, cent, art: info.art, bezugRef: info.bezugRef, orig: o, erst: { betrag: belegData.betrag, quelle, createdAt: zeit, buchungstext: belegData.buchungstext, name: belegData.name, absender: belegData.absender }, felder: felderNeu, zeit, basis, optionen, fremdErst };
+    let r = await korrekturBauen(bau);
+    // Phase 2 W8 (Schalter erstattung_anteilig, fehlt = aus): Original mit 19 und 7 %: volle Rest-Erstattung je Satz buchen; Teilerstattung ohne Bezug (aufteilung_offen),
+    // dazu der Vorschlag der Plattform am Dokument (nur bei Summe auf den Cent; die App zeigt ihn zur Bestätigung, K5). Ohne Schalter: keine weitere Lesung, Ergebnis wie bisher.
+    if (r.grund === 'original_satz_unklar' && mehrsatzOriginal(o.daten, o.id, profil, optionen) && await phase2SchalterAn(FEATURE_ERSTATTUNG_ANTEILIG, { token, fetchFn, uid })) {
+      r = await korrekturBauen({ ...bau, anteilig: { aufteilung: null } });
+      if (r.grund === 'aufteilung_offen') {
+        const vb = istObjekt(info.vorbelegung) && info.vorbelegung.summe_cent === cent && Array.isArray(info.vorbelegung.positionen) ? info.vorbelegung : null;
+        return ohne(r.grund, vb ? { erstattung_vorschlag: { quelle: vb.quelle, verteilung: vb.verteilung, positionen: vb.positionen.map((p) => ({ satz_bp: p.satz_bp, brutto_cent: p.brutto_cent })) } } : {});
+      }
+    }
     if (r.grund) return ohne(r.grund);
     return {
       fields: { ...kodiereFelder(r.zusatz), ...kodiereFelder(rb), ...kodiereFelder({ steuer: r.steuer, schema_version: 2 }), ...(r.overrides ? restOverrides(r.overrides) : {}) },

@@ -80,11 +80,7 @@ test('W7: Shopify-Bestellung, teils mit vorher gebuchtem Mehrzweck-Gutschein bez
   assert.ok(K.KANAELE.includes('gutschein_einloesung'), 'wartet auf K2.1');
 });
 
-// ── W8 P4 Buchung (wartet auf Z2) ───────────────────────────────────────────────────────────────────────────────────
-test('W8: korrekturBauen mit Schalter erstattung_anteilig nimmt ein Original mit 19 und 7 % an (Vorschlag bestätigt), letzte Teilerstattung schließt auf den Cent, nie über das Original', async () => {
-  assert.equal(typeof K.korrekturVorschlag, 'function');
-  assert.notEqual(K.korrekturVorschlag({ positionen: [{ satz_bp: 1900, netto_cent: 2000, ust_cent: 380 }, { satz_bp: 700, netto_cent: 1000, ust_cent: 70 }] }, 1000, { verteilung: 'brutto_anteil' }), null, 'wartet auf Z2');
-});
+// W8 (Buchung je Satz) ist gebaut: test/p2-w8-buchung.test.mjs, test/p2-w8-datev.test.mjs
 
 // ── W9 K7 (wartet auf K1.4, Lieferung 2) ────────────────────────────────────────────────────────────────────────────
 test('W9: beleg_klaeren mit steuerwahl ig_lieferung verlangt USt-IdNr., eigene USt-IdNr. und Gelangensnachweis (Pflichtbestätigungen); Kleinunternehmer nie', async () => {
