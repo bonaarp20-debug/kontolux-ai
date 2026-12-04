@@ -11,10 +11,17 @@ export const GLOBAL_E_JA_TEXT = 'Von dir bestätigt: Verkauf an Global-e, in Deu
 export const GLOBAL_E_JA_TEXT_W9 = 'Von dir bestätigt: Verkauf an Global-e, in Deutschland versteuert. Steuerfrei geht nur mit Nachweis (Ausfuhr oder Lieferung in die EU); dann die Entscheidung zurücknehmen und den Beleg als „Ware ins Ausland“ klären.';
 
 const cent = (x) => { const n = Math.round(Number(x) * 100); return Number.isSafeInteger(n) ? n : null; };
-export function globalEAnwenden(belegData) {
+// CU M-1: In Fremdwährung (Shopwährung nicht EUR, Fremdwährungstext oder vorgemerktes fremdInfo) ist betrag kein Euro-Betrag: kein betrag_shop_cent, Marke fremdwaehrung;
+// „Ja, Global-e“ verlangt dann den Euro-Betrag vom Nutzer (regel/beleg-klaeren.js globalEBauen).
+const FREMD_TEXT = (t) => { const x = String(t || ''); return x.includes('Fremdwährung:') && x.includes('nicht in Euro umgerechnet'); };
+export function globalEFremd(belegData, waehrung = null) {
+  return (typeof waehrung === 'string' && waehrung !== '' && waehrung.toUpperCase() !== 'EUR') || FREMD_TEXT(belegData.buchungstext) || istObjekt(belegData.fremdInfo) || istObjekt(belegData.fremd);
+}
+export function globalEAnwenden(belegData, { waehrung = null } = {}) {
   if (!istObjekt(belegData)) return;
   const vorher = belegData.ust_unklar === true;
-  belegData.globalE = { status: 'verdacht', quelle: 'shopify', betrag_shop_cent: cent(belegData.betrag), ...(vorher ? { ust_unklar_vorher: true } : {}) };
+  const fremd = globalEFremd(belegData, waehrung);
+  belegData.globalE = { status: 'verdacht', quelle: 'shopify', ...(fremd ? { fremdwaehrung: true } : { betrag_shop_cent: cent(belegData.betrag) }), ...(vorher ? { ust_unklar_vorher: true } : {}) };
   belegData.ust_unklar = true;
   belegData.buchungstext = [belegData.buchungstext, GLOBAL_E_HINWEIS].filter(Boolean).join(' · ');
 }

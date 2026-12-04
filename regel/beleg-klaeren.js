@@ -27,7 +27,7 @@ import { istFremdwaehrungstext } from './erstattung-korrektur.js';
 import { plattformDatenDesBelegs } from './plattform-signatur.js';
 import { berichtSammelbelegPruefen, sammelbelegAktiv, sammelbelegDoppelt, istBerichtPraefix, GESPERRT_GRUENDE, DOPPELT_HINWEIS } from './klaerung-bericht.js';
 import { STEUERARTEN, ANBIETER_LAND } from './plattformbericht-plan.js';
-import { FEATURE_GLOBAL_E, GLOBAL_E_JA_TEXT, GLOBAL_E_JA_TEXT_W9, ohneGlobalEHinweis } from './global-e.js'; // Phase 2 Global-e
+import { FEATURE_GLOBAL_E, GLOBAL_E_JA_TEXT, GLOBAL_E_JA_TEXT_W9, ohneGlobalEHinweis, globalEFremd } from './global-e.js'; // Phase 2 Global-e
 const PROFIL_VON_PLATTFORM = Object.freeze({ stripe: 'stripe_payout_itemized', paypal: 'paypal_aktivitaet' }); // Sitz des Anbieters je Plattform (Daten des Plans)
 
 export const BELEG_KLAEREN_AKTION = 'beleg_klaeren';
@@ -763,10 +763,13 @@ export function globalEBauen(uid, id, dok, body, kontext) {
   const s = g.steuer;
   const heute = berlinTag(zeit);
   const text = ohneGlobalEHinweis(d.buchungstext);
+  // CU M-1: Fremdwährung (Marke, Text oder Feld fremd). Die Erkennung läuft vor der Sofortsperre (writeBelegAsAdmin), ust_unklar_vorher fehlt dort: „kein“ lässt ust_unklar dann stehen.
+  const fremd = ge.fremdwaehrung === true || globalEFremd(d);
   if (body.entscheidung === 'kein') {
-    const neuLegacy = { global_e: { ...ge, status: 'nein' }, buchungstext: text, ...(ge.ust_unklar_vorher === true ? { ust_unklar: true } : {}) };
+    const bleibtUnklar = ge.ust_unklar_vorher === true || fremd;
+    const neuLegacy = { global_e: { ...ge, status: 'nein' }, buchungstext: text, ...(bleibtUnklar ? { ust_unklar: true } : {}) };
     const dNeu = { ...d, ...neuLegacy };
-    if (ge.ust_unklar_vorher !== true) delete dNeu.ust_unklar;
+    if (!bleibtUnklar) delete dNeu.ust_unklar;
     const felder = { ...neuLegacy };
     const maske = ['global_e', 'buchungstext', 'ust_unklar'];
     if (d.schema_version === 2) {
@@ -797,6 +800,7 @@ export function globalEBauen(uid, id, dok, body, kontext) {
   if (status !== 'regel' && status !== 'ku') return nein('status_nicht_regel');
   const ku = status === 'ku';
   const sieben = !ku && String(d.mwst_satz) === '7';
+  if (fremd && body.betrag_cent === undefined) return nein('fremdwaehrung_betrag_noetig'); // CU M-1: nie einen Betrag in Fremdwährung als Euro buchen
   const betrag = body.betrag_cent !== undefined ? body.betrag_cent : (Number.isSafeInteger(ge.betrag_shop_cent) && ge.betrag_shop_cent > 0 ? ge.betrag_shop_cent : Steuerkern.euroZuCent(Number(d.betrag)));
   if (!Number.isSafeInteger(betrag) || betrag <= 0) return nein('brutto_unklar');
   const steuerwahl = ku ? 'ku' : sieben ? 'inland_7' : 'inland_19';
@@ -814,7 +818,8 @@ export function globalEBauen(uid, id, dok, body, kontext) {
   if (festPerioden.length && [...wirkPerioden({ steuer: s }, profil), ...wirkPerioden(neu, profil)].some((p) => festPerioden.includes(p))) return nein('zeitraum_festgeschrieben', { gesperrt: true });
   const steuerOhne = { ...neu.steuer, steuerfall_herkunft: 'nutzer', herkunft: { ...(istObjekt(neu.steuer.herkunft) ? neu.steuer.herkunft : {}), weg: 'klaerungsdialog', kern_version: Steuerkern.KERN_VERSION } };
   const alt = Steuerkern.kassenbelegAltfelder(steuerOhne);
-  const buchungstext = [text, `${kontext.awAn === true ? GLOBAL_E_JA_TEXT_W9 : GLOBAL_E_JA_TEXT} (${datumText(heute)})`].filter(Boolean).join(' · ');
+  const textJa = fremd ? text.split(' · ').filter((t) => !(t.includes('nicht in Euro umgerechnet'))).join(' · ') : text; // CU M-1: Fremdwährungshinweise raus (Betrag in Euro vom Nutzer)
+  const buchungstext = [textJa, `${kontext.awAn === true ? GLOBAL_E_JA_TEXT_W9 : GLOBAL_E_JA_TEXT} (${datumText(heute)})`].filter(Boolean).join(' · ');
   const neuLegacy = { mwst_satz: alt.mwst_satz, betrag_netto: alt.betrag_netto, datum: tag, betrag: betrag / 100, global_e: { ...ge, status: 'ja', betrag_cent: betrag } };
   const dNeu = { ...d, ...neuLegacy, buchungstext };
   delete dNeu.ust_unklar; delete dNeu.fremd; delete dNeu.steuer; delete dNeu.schema_version;

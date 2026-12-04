@@ -12204,7 +12204,7 @@ async function handleShopifyWebhook(request, url, env, cors) {
 
     // Phase 2 Global-e (CR Variante K, Schalter global_e, fehlt = aus): Erkennung bei jeder bezahlten Bestellung, unabhängig von Währung und Kundenland; nichts buchen, Beleg offen mit Hinweis.
     // Der Schalter wird nur gelesen, wenn die Bestellung als Global-e erkannt ist (sonst keine zusätzliche Unteranfrage).
-    if (topic === 'orders/paid' && belegData.typ === 'rechnung_ausgehend' && istManagedMarkets(payload) && await featureAnFuerKonto({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId, name: FEATURE_GLOBAL_E })) globalEAnwenden(belegData);
+    if (topic === 'orders/paid' && belegData.typ === 'rechnung_ausgehend' && istManagedMarkets(payload) && await featureAnFuerKonto({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId, name: FEATURE_GLOBAL_E })) globalEAnwenden(belegData, { waehrung: payload.currency || null }); // CU M-1: Shopwährung
     belegData.dedupKey = (fachSchluessel || zustellSchluessel);
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
     // Marker erst NACH dem sicheren Speichern — identische Abwägung wie bei handleStripeWebhook
