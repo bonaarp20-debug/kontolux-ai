@@ -171,3 +171,15 @@ test('CU S-2: mehr wartende Belege als ein Aufruf schafft: seitenweise gelesen, 
     assert.ok(['b1', 'b2', 'b3', 'b4', 'b5'].every((id) => w.fs.lies(P(id)).fremd.gestattung));
   } finally { Object.assign(TAGESKURS_GRENZEN, alt); }
 });
+
+test('CU S-3: Ablehnung bei Währung ohne BMF-Kurs: Antwort nennt den Weg (Belege bleiben markiert, neu beantragen, Nachtrag mit späterer Gestattung) statt nur Rücknahme', async () => {
+  const w = welt();
+  await w.antrag(BEANTRAGT);
+  assert.equal((await w.klaeren(ANG(), BEST)).status, 200);
+  const a = await w.antrag({ schritt: 'abgelehnt', waehrung: 'AED' });
+  assert.deepEqual([a.json.bmf_kurs, a.json.wartende_belege], [false, ['b1']]);
+  assert.match(a.json.weg, /neu beantragen/);
+  assert.equal((await w.antrag({ ...BEANTRAGT, beantragt_am: '2026-11-29' })).status, 200);
+  const g = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-30' });
+  assert.deepEqual(g.json.nachgetragen, ['b1'], 'der markierte Beleg wird mit der späteren Gestattung nachgetragen');
+});
