@@ -94,7 +94,9 @@ test('W9: Kleinunternehmer nie (status_kleinunternehmer); unbekannte Art 400; Fr
 
 test('W9 Global-e: Beleg mit Marke verdacht als Ausfuhr an Global-e klärbar (Betrag, den Global-e zahlt), Marke ausland_ware; Rücknahme stellt verdacht her; „Ja“-Text nennt den Weg', async () => {
   const w = welt({ beleg: GE_BELEG() });
-  const r = await w.klaeren(AUS({ betrag_cent: 9000 }), BEST_AUS);
+  // CU S-1: steuerfrei an Global-e nur mit eigener ausdrücklicher Bestätigung (Vertrag: Käufer Global-e, Versand/Nachweis, bei EU USt-IdNr. von Global-e), nie aus dem Nachweis allein
+  assert.equal((await w.klaeren(AUS({ betrag_cent: 9000 }), BEST_AUS)).json.grund, 'global_e_bestaetigung_fehlt');
+  const r = await w.klaeren(AUS({ betrag_cent: 9000 }), { ...BEST_AUS, global_e_bestaetigt: true });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   let d = w.fs.lies(P('b1'));
   assert.deepEqual([d.steuer.steuerfall, d.betrag, d.global_e.status, d.ust_unklar], ['A_AUSFUHR', 90, 'ausland_ware', undefined]);
@@ -106,6 +108,7 @@ test('W9 Global-e: Beleg mit Marke verdacht als Ausfuhr an Global-e klärbar (Be
   const ja = welt({ beleg: GE_BELEG(), features: { global_e: 'an', ausland_ware: 'an' } });
   assert.equal((await ja.ge({ entscheidung: 'ja' })).status, 200);
   assert.match(ja.fs.lies(P('b1')).buchungstext, /Entscheidung zurücknehmen und den Beleg als „Ware ins Ausland“ klären/);
+  assert.match(ja.fs.lies(P('b1')).buchungstext, /hängt von deinem Vertrag mit Global-e ab/); // CU S-1
   const alt = welt({ beleg: GE_BELEG(), features: { global_e: 'an' } });
   assert.equal((await alt.ge({ entscheidung: 'ja' })).status, 200);
   assert.match(alt.fs.lies(P('b1')).buchungstext, /dann änderst du den Beleg\./);
