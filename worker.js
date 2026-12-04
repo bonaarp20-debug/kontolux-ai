@@ -41,6 +41,7 @@ import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibun
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
 import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse)
 import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattungKorrektur, istWebhookErstattungKorrektur, fremdwaehrungSperreAn, fremdwaehrungSperren, mischsatzAn } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
+import { phase2SchalterAn, stripeErstattungText } from './regel/phase2-schalter.js'; // Phase 2: Schalter-Leser für Webhooks
 import { mischsatzBEntscheiden, mischsatzBEingabe, mischsatzBAnwenden, mischsatzBBereit, mischsatzBSchalterAn, mischsatzBKuAnwenden, kuSteuerAusgewiesen, kuE7SchalterStand, MISCHSATZ_B_HINWEIS, freigabeGueltig as mischsatzBFreigabeGueltig, mischsatzKartenBlock, MISCHSATZ_B_FREIGABE_VERSION } from './regel/mischsatz-b.js'; // Mischsatz B: Shopify-Mischbestellung aufgeteilt buchen (Schalter mischsatz_b, Freigabe der Integration)
 import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
 import { plattformAuswerten, plattformFeatureAn, versandFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
@@ -9604,6 +9605,8 @@ async function handleStripeWebhook(request, url, env, cors) {
     if (event.type === 'payment_intent.succeeded') belegData.plattformRef = refBereinigen('stripe', event.data?.object?.id);
     // Stufe 2b-I S2: Erstattung mit Verweis auf den PaymentIntent der Zahlung (nur dieser ist sicher; ein Verweis allein über die Charge trifft keine Zahlung)
     if (event.type === 'refund.created') belegData.erstattungInfo = { art: 'erstattung', ref: refBereinigen('stripe', event.data?.object?.id), bezugRef: refBereinigen('stripe', event.data?.object?.payment_intent), abgeleiteteIds: [] };
+    // Phase 2 W3 (CF R2, Schalter erstattung_altfaelle, fehlt = aus): „Stripe-Rückerstattung“ im buchungstext, damit die Textregel des Kerns die Erstattung auch ohne Kennzeichen erkennt
+    if (event.type === 'refund.created' && await phase2SchalterAn('erstattung_altfaelle', { token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) belegData.buchungstext = stripeErstattungText(belegData.buchungstext);
     // ── MwSt-Setting + Sachkonto (Phase 2, Aufgabe 1) — nur für Einnahmen ───────────────
     // Ein charge.refunded-Beleg (typ 'rechnung_eingehend') ist keine Einnahme und bekommt
     // bewusst KEINE Einnahmen-Kategorie — die Nutzer-Einstellung "Meine Stripe-EINNAHMEN

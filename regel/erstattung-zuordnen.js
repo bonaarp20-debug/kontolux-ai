@@ -11,7 +11,7 @@
 import * as Steuerkern from '../steuerkern/index.js';
 import {
   antwort, fehlerAntwort, grundpruefung, istObjekt, nurSchluessel, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, featureAusAntwort, jetztIso, schichtFuer, regelFehler, listeAlle,
-  ANFRAGE_ID_MUSTER, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_ERSTATTUNG_ALTFALL, kernOptionenFuerKontoLaden,
+  ANFRAGE_ID_MUSTER, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_ERSTATTUNG_ALTFALL, FEATURE_ERSTATTUNG_ALTFAELLE, kernOptionenFuerKontoLaden,
 } from './gemeinsam.js';
 import { schreibe, kodiereFelder, FirestoreFehler, BudgetFehler } from './firestore.js';
 import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
@@ -45,8 +45,22 @@ const SPERR_GRUENDE = ['zeitraum_festgeschrieben'];
 // jeder Beleg, der schon eine Markierung trägt, sind keine Altfälle im Sinn dieser Öffnung (vorsichtige Variante, Frage im Bericht).
 const RUECKBUCHUNG_TEXT = /chargeback|r(ü|ue)ckbuchung|dispute/i;
 const ALTFALL_TEXTFELDER = ['buchungstext', 'bezeichnung', 'beschreibung', 'verwendungszweck', 'name'];
-function altfallPruefen(e, id) {
+// Phase 2 W3 (CF R2, Schalter erstattung_altfaelle, fehlt = aus): zusätzlich erkannt werden (a) Stripe-Erstattungen aus der Zeit vor dem Text „Stripe-Rückerstattung“ im buchungstext: Quelle
+// stripe_webhook UND (Name „Stripe-Rückerstattung“ ODER Kennung re_… am Anfang des buchungstext, so schreibt der Webhook seit refund.created); (b) Rückbuchungen von Mollie und SumUp
+// (Texte „Mollie-Rückbuchung“, „SumUp-Rückbuchung“ des Webhooks) als 'rueckbuchung_ok' (zuordenbar mit korrektur_art 'rueckbuchung'). Grundbedingungen wie beim Kern: Eingang, Satz 'keine'.
+const STRIPE_ALTFALL_NAME = 'Stripe-Rückerstattung';
+const STRIPE_RE_ANFANG = /^re_[A-Za-z0-9]+(\s|$)/;
+const RUECKBUCHUNG_QUELLE_TEXT = Object.freeze({ mollie_webhook: /^Mollie-R(ü|ue)ckbuchung\b/, sumup_webhook: /^SumUp-R(ü|ue)ckbuchung\b/ });
+function altfallPhase2(e) {
+  if (e.typ !== 'rechnung_eingehend' || String(e.mwst_satz === undefined || e.mwst_satz === null ? '' : e.mwst_satz).trim() !== 'keine') return 'keine';
+  const re = RUECKBUCHUNG_QUELLE_TEXT[e.quelle];
+  if (re && typeof e.buchungstext === 'string' && re.test(e.buchungstext)) return 'rueckbuchung_ok';
+  if (e.quelle === 'stripe_webhook' && (e.name === STRIPE_ALTFALL_NAME || (typeof e.buchungstext === 'string' && STRIPE_RE_ANFANG.test(e.buchungstext)))) return 'ok';
+  return 'keine';
+}
+function altfallPruefen(e, id, { phase2 = false } = {}) {
   if (e.erstattung_status !== undefined || e.erstattung_grund !== undefined || e.korrektur_art !== undefined || e.deleted === true || e.storniert === true) return 'keine';
+  if (phase2) { const p = altfallPhase2(e); if (p !== 'keine') return p; }
   let k = null;
   try { k = Steuerkern.kontextSchluessel({ ...e, id, steuer: undefined, schema_version: undefined }, null); } catch { k = null; }
   if (!k || k.art !== 'erstattung') return 'keine';
@@ -78,14 +92,15 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     const e = istObjekt(erst.daten) ? erst.daten : {};
     if (e.typ !== 'rechnung_eingehend' || !PLATTFORM_QUELLEN.includes(e.quelle) || e.deleted === true || e.storniert === true) return fehlerAntwort(409, 'KEINE_ERSTATTUNG', cors);
     const abgelehnt0 = (grund, periode = null) => (SPERR_GRUENDE.includes(grund) ? fehlerAntwort(409, 'GESPERRT', cors, { grund, ...(periode ? { periode_id: periode } : {}) }) : fehlerAntwort(409, 'ZUORDNUNG_ABGELEHNT', cors, { grund }));
-    let altfall = false;
+    let altfall = false; let altfallRueckbuchung = false;
     if (e.erstattung !== true) {
       // BC (Notaus nach BA-M3): der Weg für Altfälle ohne Kennzeichen hat einen eigenen serverseitigen Schalter (fehlt = aus), unabhängig vom App-Schalter; Fälle mit Kennzeichen bleiben unberührt
       if (body.altfall_bestaetigt === true && featureAktiv(config, FEATURE_ERSTATTUNG_ALTFALL) !== true) return featureAusAntwort(cors);
-      const a = body.altfall_bestaetigt === true ? altfallPruefen(e, body.erstattung_id) : 'keine';
+      const a = body.altfall_bestaetigt === true ? altfallPruefen(e, body.erstattung_id, { phase2: featureAktiv(config, FEATURE_ERSTATTUNG_ALTFAELLE) === true }) : 'keine';
       if (a === 'rueckbuchung') return abgelehnt0('altfall_rueckbuchung');
-      if (a !== 'ok') return fehlerAntwort(409, 'KEINE_ERSTATTUNG', cors);
+      if (a !== 'ok' && a !== 'rueckbuchung_ok') return fehlerAntwort(409, 'KEINE_ERSTATTUNG', cors);
       altfall = true;
+      if (a === 'rueckbuchung_ok') altfallRueckbuchung = true;
     }
     // Vierte Korrekturrunde M-2: "zugeordnet" ist nur eine Erstattung mit Markierung 'zugeordnet' oder ein echter Korrekturbeleg (gutschrift_erteilt mit Bezug). Jeder andere Steuerteil
     // (meist UNBEKANNT aus der Umstellung bei Kern-Modus an, aber auch eine vom Nutzer gewählte Einstufung wie Vorsteuer) ist keine Zuordnung und wird unter der updateTime-Vorbedingung
@@ -126,7 +141,7 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
         if (treffer.length) return abgelehnt('zeitraum_festgeschrieben', ersteFestePeriode(treffer));
       } catch (err) { if (err instanceof BudgetFehler) throw err; return fehlerAntwort(503, 'LESEFEHLER', cors); }
     }
-    const art = e.korrektur_art === 'rueckbuchung' ? 'rueckbuchung' : 'erstattung';
+    const art = e.korrektur_art === 'rueckbuchung' || altfallRueckbuchung ? 'rueckbuchung' : 'erstattung';
     const basis = { erstattung: true, korrektur_art: art, ...(typeof e.plattform_ref === 'string' && e.plattform_ref ? { plattform_ref: e.plattform_ref } : {}), datum: tag };
     // AV-M2: dieselbe Erstattung (gleiche plattform_ref) ist schon einem Verkauf zugeordnet (auch einem anderen): nicht doppelt mindern. Gleiches Original: korrekturBauen (Grund duplikat_erstattung).
     // A-1 / A-2: eine MÖGLICHE Doppelung (gleiche Referenz einer strengen Plattform mit gleichem Betrag und Tag, oder gleicher Betrag und Tag ohne Referenz, wie bei echten Altfällen) ist eine Rückfrage:

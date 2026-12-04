@@ -243,6 +243,8 @@ export const FEATURE_FREMDWAEHRUNG_SPERRE = 'fremdwaehrung_sperre';
 // Notaus nur für den Altfall-Weg von erstattung_zuordnen (altfall_bestaetigt: true, Beleg ohne Kennzeichen erstattung: true). Fehlt der Name oder ist die Konfig nicht lesbar = aus
 // (nicht in FEATURE_STANDARD); wirkt zusätzlich zu erstattung_korrektur und nur auf diesen Weg. Fälle mit Kennzeichen hängen davon nicht ab. Kein Eintrag in FEATURES_*: schaltet nichts anderes.
 export const FEATURE_ERSTATTUNG_ALTFALL = 'erstattung_altfall';
+// Phase 2 W3 (CF R2): Erkennung weiterer Altfälle (Stripe über Name/re_, Rückbuchungen Mollie/SumUp) und Text „Stripe-Rückerstattung“ an neuen Stripe-Erstattungen. Name aus FEATURES_PHASE2 (Kontenliste).
+export const FEATURE_ERSTATTUNG_ALTFAELLE = 'erstattung_altfaelle';
 // Projekt Integrationen, Phase 1 Paket 2 (Mischsätze, Variante A): Schalter 'mischsatz'. Fehlt oder nicht lesbar = aus (featureAktiv, nicht in FEATURE_STANDARD). Aus: Plattform-Belege mit mehreren
 // Steuersätzen (oder einem Satz, der von der Integrationseinstellung abweicht) bekommen wie bisher den Satz der Einstellung. An: der Beleg bleibt offen ('gemischt' bzw. Satz offen, mit Hinweis).
 // Ohne AGB-Bindung (es wird nichts gerechnet, nur nichts geraten), nur im Worker gelesen; die App liest den Namen nicht (sie reagiert auf die Daten 'gemischt'). Kein Eintrag in FEATURES_*.
