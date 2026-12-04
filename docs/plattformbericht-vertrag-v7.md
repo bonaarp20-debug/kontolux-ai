@@ -1,6 +1,6 @@
 vertrag_version: 7
 basis_version: 6
-sha256_inhalt: 6306d38e3dd840beb8100cb73065d497db43e69b0f06e63b811ef19a935b5593
+sha256_inhalt: 7c09acb693d57b04232684dc3c026370cb77cb34bb1eba26d73d1df2f7ef2f0a
 stand: 2026-12-02
 
 # Datenvertrag Bericht-Import, Ergänzung Version 7 (Entscheidung je Zeile)
@@ -161,3 +161,11 @@ Einzelrücknahme einer einzelnen Entscheidung (Ausweg: Tag zurückziehen und neu
 6. **`buchen`, neues Feld `lokal_nicht_gelesen`** (nur mit `bericht_zeilen_entscheiden`; ohne den Schalter 400 `SCHLUESSEL_UNBEKANNT` wie in Version 6): `{ anzahl (0 bis 10 000 000), zeilen: [{ zeile_nr (1 bis 10 000 000), code aus den lokalen Codes von Abschnitt 7 }] }`, höchstens 400 Einträge und nicht mehr als `anzahl`, sonst 400 `FORM` (`feld: lokal_nicht_gelesen`). Keine Zeileninhalte. Das Protokoll übernimmt den ersten Wert als `zeilen_nicht_gelesen` und behält ihn bei jedem späteren Aufruf. Die App zeigt die Zahl unter „Frühere Importe“.
 7. **Kein Belegzähler** (Version 6, Abschnitt 7.3 Nr. 6): auch die Webhooks zählen nicht mehr; das Feld `belegzaehler` der Antwort des Integrationsstatus entfällt.
 8. **Nachtrag 02.12.2026 (Fixrunde BV, Muss B′): Beleg ohne zweite Kennung bei Profilen der Version 6.** Passt die Kennung des Belegs nicht und fehlt `plattform_ref_alt` (Webhook ohne Schalter `klaerungsdialog`, Altbeleg), gilt bei einem Profil der Version 6 genau **ein** gewählter Beleg trotzdem als Beleg der Zeile, wenn `plattform_ref` mit `<plattform>:` beginnt, die Richtung passt und der Betrag in Euro auf den Cent gleich der Summe der Zeile ist (keine Überstimmung durch `betrag_abweichung_bestaetigt`). Eine abweichende `plattform_ref_alt`, ein abweichender Betrag, eine andere Plattform oder mehrere Belege bleiben 409 `BELEG_SCHON_ZUGEORDNET` mit `grund: plattform_ref`. Die Einmaligkeit sichert der Merker (Abschnitt 13 Nr. 3). **Schlussfixrunde 03.12.2026 (Gegenlesung CD-1):** Die Ausnahme gilt nur bei `plattform` `shopify` und einem Beleg mit `quelle` `shopify_webhook`, nie für Korrekturbelege (`erstattung: true`; für sie gilt allein Nr. 2, Abgleich mit dem Original). Bei Mollie und allen anderen Plattformen gehört ein Webhook-Beleg über seine Kennung zu genau einer Zahlung: ohne passende Kennung bleibt es 409 `BELEG_SCHON_ZUGEORDNET`, `grund: plattform_ref`.
+
+## 15. Nachtrag 04.12.2026 (PHASE2-L2 Punkt 3, ohne Versionswechsel): Aktion `zeile_zuruecknehmen`
+
+- Nur mit Schalter `p5b_einzelruecknahme` (zusätzlich `bericht_zeilen_entscheiden` und `bericht_buchen`; fehlt = aus: `AKTION_UNBEKANNT` wie bisher).
+- Felder: `plattform`, `konto_ref`, `import_id`, `tag`, `z`, `bestaetigt` (Pflicht `true`, sonst 400 `FORM`).
+- Nimmt **eine** Entscheidung zurück, die selbst keinen Beleg angelegt hat: `nicht_buchen` und `schon_erfasst`. Die Zeile wird mit derselben Plan- und Buchungslogik ohne die Entscheidung neu geplant (Index wieder `p`), der Eintrag in `entscheidungen` des Protokolls entfällt, Zuordnungs-Merker von `schon_erfasst` werden im selben Commit gelöscht. Der Beleg des Nutzers bleibt unverändert.
+- Antwort 200 `{ ok, ergebnis: 'zurueckgenommen', import_id, tag, z, entscheidung, pruefen_code }`.
+- Fehler: 409 `KEINE_ENTSCHEIDUNG` (Zeile nicht entschieden), 409 `RUECKNAHME_NUR_TAG` (andere Art oder die Zeile hat einen Bericht-Beleg; Weg: Tag zurückziehen und neu importieren, Zusatzfeld `art`).

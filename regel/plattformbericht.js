@@ -29,8 +29,8 @@ import {
   auszahlungsStatus,
 } from './plattformbericht-daten.js';
 import { aktionNachtrag, aktionZurueckziehen, aktionAuszahlungBank, aktionMonatVollstaendig, aktionEinstellungen, istWiderruf } from './plattformbericht-aktionen.js';
-import { FEATURE_ZEILEN } from './plattformbericht-zeilen-form.js';
-import { aktionZeileVorschau, aktionZeileEntscheiden, aktionZeilenAusnehmen } from './plattformbericht-zeilen.js';
+import { FEATURE_ZEILEN, FEATURE_EINZELRUECKNAHME } from './plattformbericht-zeilen-form.js';
+import { aktionZeileVorschau, aktionZeileEntscheiden, aktionZeilenAusnehmen, aktionZeileZuruecknehmen } from './plattformbericht-zeilen.js';
 
 export const PLATTFORMBERICHT_PFAD = '/plattformbericht';
 export const BODY_MAX_ZEICHEN = 1500000; // Vertrag 11: JSON-Text des Bodys, technische Grenze je Aufruf (kein Kundenlimit)
@@ -68,7 +68,7 @@ export async function regelPlattformbericht(body, env, cors = {}, deps = {}) {
     const aktionRoh = body.aktion;
     if (!widerruf) {
       if (!featureAktiv(config, FEATURE_IMPORT)) return featureAusAntwort(cors);
-      if ((aktionRoh === 'vorschau' || aktionRoh === 'buchen' || aktionRoh === 'zeile_vorschau' || aktionRoh === 'zeile_entscheiden' || aktionRoh === 'zeilen_ausnehmen') && body.plattform === 'paypal' && !featureAktiv(config, FEATURE_IMPORT_PAYPAL)) return fehlerMit(403, 'PAYPAL_NUR_LESEN', cors);
+      if ((aktionRoh === 'vorschau' || aktionRoh === 'buchen' || aktionRoh === 'zeile_vorschau' || aktionRoh === 'zeile_entscheiden' || aktionRoh === 'zeilen_ausnehmen' || aktionRoh === 'zeile_zuruecknehmen') && body.plattform === 'paypal' && !featureAktiv(config, FEATURE_IMPORT_PAYPAL)) return fehlerMit(403, 'PAYPAL_NUR_LESEN', cors);
       const profilDok = gelesen.get(PF.profil(uid));
       if (!profilBereit(profilDok && istObjekt(profilDok.daten) ? profilDok.daten : null)) return fehlerMit(403, 'PROFIL_FEHLT', cors);
       const mindest = deps.agbMindestfassungBericht !== undefined ? deps.agbMindestfassungBericht : AGB_MINDESTFASSUNG_BERICHT;
@@ -85,8 +85,8 @@ export async function regelPlattformbericht(body, env, cors = {}, deps = {}) {
     // Schlussfixrunde (CE H6): bericht_buchen ist der App-Schalter für Buchen, Nachtrag, Entscheidung je Zeile und Bank. Wie jeder Worker-Schalter gilt er nur mit 'an'
     // (fehlt = aus, fail-closed): ohne ihn bucht auch die API nicht, selbst wenn bericht_import an ist. zurueckziehen bleibt offen (Ausweg nach einem Notaus),
     // einstellungen auch (u. a. Widerruf der Erinnerungsmail); vorschau und zeile_vorschau schreiben nichts.
-    if (['buchen', 'nachtrag', 'zeile_entscheiden', 'zeilen_ausnehmen', 'auszahlung_bank', 'monat_vollstaendig'].includes(aktionRoh) && !featureAktiv(config, FEATURE_BUCHEN)) return featureAusAntwort(cors);
-    const f = anfrageFormPruefen(body, { ungeprueft: korrekturFrei || featureAktiv(config, FEATURE_IMPORT_UNGEPRUEFT), zeilen: featureAktiv(config, FEATURE_ZEILEN) });
+    if (['buchen', 'nachtrag', 'zeile_entscheiden', 'zeilen_ausnehmen', 'zeile_zuruecknehmen', 'auszahlung_bank', 'monat_vollstaendig'].includes(aktionRoh) && !featureAktiv(config, FEATURE_BUCHEN)) return featureAusAntwort(cors);
+    const f = anfrageFormPruefen(body, { ungeprueft: korrekturFrei || featureAktiv(config, FEATURE_IMPORT_UNGEPRUEFT), zeilen: featureAktiv(config, FEATURE_ZEILEN), einzel: featureAktiv(config, FEATURE_EINZELRUECKNAHME) });
     if (!f.ok) return formFehlerAntwort(f.fehler, cors);
     // Version 6: ein ungeprüftes Profil braucht die gespeicherte Bestätigung des Nutzers (einstellungen, ungeprueft_hinweis_bestaetigt) für JEDE Aktion außer einstellungen. Vor jeder weiteren Arbeit, nichts geschrieben.
     const profilV6 = f.aktion !== 'einstellungen' && typeof f.anfrage.plattform === 'string' && Object.hasOwn(PROFILE_V6, f.anfrage.plattform) ? PROFILE_V6[f.anfrage.plattform] : null;
@@ -114,6 +114,7 @@ export async function regelPlattformbericht(body, env, cors = {}, deps = {}) {
     if (f.aktion === 'buchen') return await mitWiederholung(c, () => buchen(c));
     if (f.aktion === 'zeile_entscheiden') return await mitWiederholung(c, () => aktionZeileEntscheiden(c, werkzeuge));
     if (f.aktion === 'zeilen_ausnehmen') return await mitWiederholung(c, () => aktionZeilenAusnehmen(c, werkzeuge));
+    if (f.aktion === 'zeile_zuruecknehmen') return await mitWiederholung(c, () => aktionZeileZuruecknehmen(c, werkzeuge)); // PHASE2-L2 Punkt 3
     if (f.aktion === 'nachtrag') return await mitWiederholung(c, () => aktionNachtrag(c, werkzeuge));
     if (f.aktion === 'zurueckziehen') return await mitWiederholung(c, () => aktionZurueckziehen(c, werkzeuge));
     if (f.aktion === 'auszahlung_bank') return await mitWiederholung(c, () => aktionAuszahlungBank(c));
@@ -303,7 +304,7 @@ function zeilenPlanEingabe(c, k, importIdWert) {
     zeilen: a.zeilen, summen_app: a.summen_app, ...(a.saldo_vor_cent ? { saldo_vor_cent: a.saldo_vor_cent } : {}), auszahlungen: a.auszahlungen || [], zusatz_version: a.zusatz_version,
     bestaetigungen: vorschauModus ? {} : (a.bestaetigungen || {}), tage_ausnehmen: vorschauModus ? [] : (a.tage_ausnehmen || []),
     kontext: {
-      steuerstatus: k.steuerstatus, regeln: c.zeilenEnt ? { ...(istObjekt(k.status.regeln) ? k.status.regeln : {}), ...c.zeilenEnt.regeln } : (istObjekt(k.status.regeln) ? k.status.regeln : {}), deckung: {}, gebuehr_altbestand: [], index: { zeilen: k.ix.zeilen, pakete_anzahl: k.ix.pakete_anzahl, generation: k.ix.zurueckgezogen_pakete.length },
+      steuerstatus: k.steuerstatus, regeln: c.zeilenEnt ? { ...(istObjekt(k.status.regeln) ? k.status.regeln : {}), ...c.zeilenEnt.regeln } : (istObjekt(k.status.regeln) ? k.status.regeln : {}), deckung: {}, gebuehr_altbestand: [], index: { zeilen: c.zeilenEnt && typeof c.zeilenEnt.ruecknahme === 'string' ? { ...k.ix.zeilen, [c.zeilenEnt.ruecknahme]: String(k.ix.zeilen[c.zeilenEnt.ruecknahme] || '').replace(/:g$/, ':p') } : k.ix.zeilen, pakete_anzahl: k.ix.pakete_anzahl, generation: k.ix.zurueckgezogen_pakete.length },
       festschreibung: k.fest, korrektur: {}, einstellungen: k.einstellungen,
       paket_zaehler_start: 1 + k.ix.pakete.filter((p) => p.quelle_ref === importIdWert).length,
       ...(c.deps.grenzen ? { grenzen: c.deps.grenzen } : {}),
@@ -578,7 +579,7 @@ async function buchen(c) {
   // Audit (nur IDs, Tage und Zähler)
   const audit = await auditKette(uid, k.kopfDok, [{
     aktion: c.zeilenEnt ? 'bericht_zeile_entscheidung' : 'bericht_import', ziel: `plattformimporte/${importIdWert}`,
-    details: { import_id: importIdWert, tag: a.tag, plattform: a.plattform, pakete: neuPakete.length, belege: belegDokumente.length, zeilen: zeilenNeu.length, regeln: (plan.regeln_angewandt || []).map((x) => x.regel_id).slice(0, 20), ausgenommen: plan.ausgenommen === true, ...(c.zeilenEnt ? { z: c.zeilenEnt.protokoll.z16, entscheidung: c.zeilenEnt.protokoll.wert.art } : {}) },
+    details: { import_id: importIdWert, tag: a.tag, plattform: a.plattform, pakete: neuPakete.length, belege: belegDokumente.length, zeilen: zeilenNeu.length, regeln: (plan.regeln_angewandt || []).map((x) => x.regel_id).slice(0, 20), ausgenommen: plan.ausgenommen === true, ...(c.zeilenEnt ? { z: c.zeilenEnt.protokoll.z16, entscheidung: c.zeilenEnt.protokoll.wert ? c.zeilenEnt.protokoll.wert.art : 'zurueckgenommen' } : {}) }, // PHASE2-L2 Punkt 3: wert null = Einzelrücknahme
   }], zeit);
   writes.push(...audit.writes);
   const warteMs = abstandMs(k, zeit, a.tag, plan);

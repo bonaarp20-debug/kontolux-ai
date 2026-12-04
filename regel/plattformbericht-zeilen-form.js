@@ -4,7 +4,10 @@
 // sonst kennt der Endpunkt die Aktionen nicht, Rückfall wie v6).
 
 export const FEATURE_ZEILEN = 'bericht_zeilen_entscheiden';
-export const AKTIONEN_ZEILEN = Object.freeze(['zeile_vorschau', 'zeile_entscheiden', 'zeilen_ausnehmen']);
+export const AKTIONEN_ZEILEN = Object.freeze(['zeile_vorschau', 'zeile_entscheiden', 'zeilen_ausnehmen', 'zeile_zuruecknehmen']); // zeile_zuruecknehmen: PHASE2-L2 Punkt 3, nur mit Schalter p5b_einzelruecknahme (plattformbericht-form.js)
+export const FEATURE_EINZELRUECKNAHME = 'p5b_einzelruecknahme';
+// Einzeln rücknehmbar sind nur Entscheidungen, die selbst keinen Beleg angelegt haben (die Zeile wird wieder „Prüfen“); alle anderen: Tag zurückziehen und neu importieren
+export const EINZELN_RUECKNEHMBAR = Object.freeze(['nicht_buchen', 'schon_erfasst']);
 export const ENTSCHEIDUNGS_ARTEN = Object.freeze(['schon_erfasst', 'nicht_buchen', 'buchen_als', 'fehlt_buchen', 'objekt_ref_angeben', 'variante_waehlen', 'zusatz_geklaert']);
 export const ZIELE = Object.freeze(['verkauf', 'gebuehr', 'erstattung']);
 export const NICHT_BUCHEN_GRUENDE = Object.freeze(['nicht_betrieblich', 'fremde_zeile', 'datei_fehlerhaft', 'sonstiges']);
@@ -21,11 +24,13 @@ const FELDER_ZEILEN = Object.freeze({
   zeile_vorschau: ['plattform', 'konto_ref', 'import_id', 'tag', 'z', 'entscheidung', 'bestaetigungen'],
   zeile_entscheiden: ['plattform', 'konto_ref', 'import_id', 'tag', 'z', 'entscheidung', 'bestaetigungen'],
   zeilen_ausnehmen: ['plattform', 'konto_ref', 'import_id', 'tag', 'zeilen'],
+  zeile_zuruecknehmen: ['plattform', 'konto_ref', 'import_id', 'tag', 'z', 'bestaetigt'],
 });
 const PFLICHT_ZEILEN = Object.freeze({
   zeile_vorschau: ['plattform', 'import_id', 'tag', 'z'],
   zeile_entscheiden: ['plattform', 'import_id', 'tag', 'z', 'entscheidung'],
   zeilen_ausnehmen: ['plattform', 'import_id', 'tag', 'zeilen'],
+  zeile_zuruecknehmen: ['plattform', 'import_id', 'tag', 'z', 'bestaetigt'],
 });
 export const FELDER_ZEILEN_AKTIONEN = FELDER_ZEILEN;
 export const PFLICHT_ZEILEN_AKTIONEN = PFLICHT_ZEILEN;
@@ -131,6 +136,7 @@ export function zeilenAnfragePruefen(aktion, a, h) {
   if (!h.istTag(a.tag)) return fe('FORM', 'tag');
   if (aktion === 'zeilen_ausnehmen') return ausnehmenPruefen(a.zeilen);
   if (typeof a.z !== 'string' || !h.HEX32.test(a.z)) return fe('FORM', 'z');
+  if (aktion === 'zeile_zuruecknehmen') return a.bestaetigt === true ? null : fe('FORM', 'bestaetigt'); // PHASE2-L2 Punkt 3
   if (a.entscheidung !== undefined) { const f = entscheidungPruefen(a.entscheidung, { streng: aktion === 'zeile_entscheiden' }); if (f) return f; }
   if (a.bestaetigungen !== undefined) { const b = h.bestaetigungenPruefen(a.bestaetigungen); if (b) return b; }
   return null;

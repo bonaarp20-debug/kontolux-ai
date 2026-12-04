@@ -11,7 +11,7 @@ import { auditKette } from './audit.js';
 import { PF } from './plattformbericht-daten.js';
 import { importId as importIdBilden, regelId, ZUSATZ_PRUEFEN_WENN_UNGLEICH_NULL, PARSER_CODES } from './plattformbericht-plan.js';
 import { paketPruefen, GRUENDE } from './plattformbericht-signatur.js';
-import { entscheidungNormal } from './plattformbericht-zeilen-form.js';
+import { entscheidungNormal, EINZELN_RUECKNEHMBAR } from './plattformbericht-zeilen-form.js';
 
 export const ENTSCHEIDUNGEN_MAX = 1000; // je Protokoll (Dokumentgröße); darüber ENTSCHEIDUNGEN_GRENZE
 export const AUSNAHMEN_MAX = 400;
@@ -68,7 +68,7 @@ const ohneZeit = (w) => { const { am, tag, verworfen, einnahme_ausgenommen, gebu
 const gleich = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // Gemeinsame Vorbereitung von zeile_vorschau und zeile_entscheiden. Ergebnis { antwort } oder { k, alt, z16, zustand, rows, text, code, erlaubt, vorhanden, c2 }
-async function vorbereiten(c, w) {
+async function vorbereiten(c, w, { auchGebucht = false } = {}) {
   const { fs, uid, body: a, env } = c;
   const k = await w.kontextLesen(c, a.import_id);
   const alt = protokollRoh(k);
@@ -84,7 +84,7 @@ async function vorbereiten(c, w) {
   const vorhanden = Object.hasOwn(ents, z16) && istObjekt(ents[z16]) ? ents[z16] : null;
   const zustand = m[2];
   if (zustand === 'o') return fehl(c, 409, 'ZEILE_NICHT_OFFEN');
-  if (zustand === 'g') return { zustand, k, alt, z16, vorhanden, ents, ueberholt };
+  if (zustand === 'g' && !auchGebucht) return { zustand, k, alt, z16, vorhanden, ents, ueberholt };
   const paketEintrag = k.ix.pakete[Number(m[1])];
   if (!paketEintrag || paketEintrag.quelle_ref !== a.import_id || paketEintrag.herkunft !== 'bericht') return fehl(c, 404, 'ZEILE_UNBEKANNT');
   const paketDok = await fs.get(PF.paket(uid, paketEintrag.id));
@@ -300,6 +300,34 @@ export async function aktionZeileEntscheiden(c, w) {
       ok: true, ergebnis: d.belege.length ? 'gebucht' : 'erledigt', ...(e.wirkung.grund ? { grund: e.wirkung.grund } : {}), import_id: a.import_id, tag: a.tag, z: a.z, entscheidung: a.entscheidung.art,
       belege: d.belege, pakete: d.pakete, protokoll: { status: d.protokoll_status },
     }, 200, c.cors),
+  };
+}
+
+// ── zeile_zuruecknehmen (PHASE2-L2 Punkt 3, Schalter p5b_einzelruecknahme) ──────────────────────────────────────────────────────────────
+// Nimmt EINE Entscheidung zurück, die selbst keinen Beleg angelegt hat (nicht_buchen, schon_erfasst): dieselbe Plan- und Buchungslogik wie zeile_entscheiden, nur ohne die Entscheidung
+// (die Zeile wird wieder „Prüfen“), Eintrag im Protokoll entfernt, Zuordnungs-Merker (schon_erfasst) im selben Commit gelöscht. Hat die Zeile einen Beleg (beleg_id/gebuehr_beleg_id) oder ist
+// die Art eine andere, bleibt es beim Weg über den Tag (RUECKNAHME_NUR_TAG). Ergebnis wie zeile_entscheiden mit ergebnis 'zurueckgenommen'.
+export async function aktionZeileZuruecknehmen(c, w) {
+  const { body: a, uid } = c;
+  const p = await vorbereiten(c, w, { auchGebucht: true });
+  if (p.antwort) return p;
+  if (p.zustand !== 'g' || !p.vorhanden) return fehl(c, 409, 'KEINE_ENTSCHEIDUNG');
+  const v = p.vorhanden;
+  const pb = (x) => typeof x === 'string' && x.startsWith('beleg_pb'); // vom Bericht angelegte Belege (schon_erfasst nennt den eigenen Beleg des Nutzers, der bleibt)
+  const mitBeleg = (p.rows || []).some((r) => istObjekt(r.zeile) && (pb(r.zeile.beleg_id) || pb(r.zeile.gebuehr_beleg_id) || (Array.isArray(r.zeile.entscheidung_belege) && r.zeile.entscheidung_belege.some(pb))));
+  if (!EINZELN_RUECKNEHMBAR.includes(v.art) || mitBeleg) return fehl(c, 409, 'RUECKNAHME_NUR_TAG', { art: v.art });
+  const replay = p.rows.map((r) => wiederherstellen(r.zeile));
+  const aufbau = { replay, zeilenEnt: { regeln: {}, regel_ids: [], plan: {}, deckung_ueberschreiben: [], protokoll: { z16: p.z16, wert: null, entfernen: [p.z16, ...p.ueberholt] }, merker: [], ruecknahme: p.z16 } }; // ruecknahme: die Zeile gilt für den Plan als nicht erledigt (Index p statt g)
+  const pc = { ...p, rows: p.rows };
+  const e = await planEinerZeile({ ...c, body: { ...a, entscheidung: { art: v.art } } }, w, pc, aufbau);
+  if (e.antwort) return e;
+  if (e.plan.belege.length || e.wirkung.ergebnis !== 'bleibt_offen') return fehl(c, 409, 'RUECKNAHME_NUR_TAG', { art: v.art, grund: 'plan_bucht' }); // nie eine Buchung aus der Rücknahme
+  const br = await w.buchen(e.c2);
+  if (br.antwort) return br;
+  const merkerWeg = v.art === 'schon_erfasst' && Array.isArray(v.beleg_ids) ? v.beleg_ids.filter((x) => typeof x === 'string').map((id) => schreibe.loeschen(PF.zuordnung(uid, id))) : [];
+  return {
+    writes: [...br.writes, ...merkerWeg], warteMs: br.warteMs,
+    erfolg: () => antwort({ ok: true, ergebnis: 'zurueckgenommen', import_id: a.import_id, tag: a.tag, z: a.z, entscheidung: v.art, pruefen_code: e.wirkung.pruefen_code || null }, 200, c.cors),
   };
 }
 
