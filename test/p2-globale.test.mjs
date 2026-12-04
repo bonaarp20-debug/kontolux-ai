@@ -70,7 +70,7 @@ function welt({ features = { global_e: 'an' }, status = 'regel', beleg = BELEG()
   fs.setze(`users/${UID}/steuerprofil/aktuell`, PROFIL2(status));
   fs.setze(P('b1'), beleg);
   const deps = { fetchFn: fs.fetchFn, adminToken: async () => 't', jetzt: () => '2026-11-30T10:00:00.000Z' };
-  const rufe = async (extra) => { const r = await regelGlobalEEntscheiden({ userId: UID, aktion: 'global_e_entscheiden', anfrage_id: `ge-${String(++n).padStart(6, '0')}`, beleg_id: 'b1', bestaetigt: true, ...extra }, {}, {}, deps); return { status: r.status, json: await r.json() }; };
+  const rufe = async (extra) => { const r = await regelGlobalEEntscheiden({ userId: UID, aktion: 'global_e_entscheiden', anfrage_id: (extra && extra.anfrage_id) || `ge-${String(++n).padStart(6, '0')}`, beleg_id: 'b1', bestaetigt: true, ...extra }, {}, {}, deps); return { status: r.status, json: await r.json() }; };
   const zurueck = async () => { const r = await regelBelegKlaerungZuruecknehmen({ userId: UID, aktion: 'beleg_klaerung_zuruecknehmen', anfrage_id: `gz-${String(++n).padStart(6, '0')}`, beleg_id: 'b1', bestaetigt: true }, {}, {}, deps); return { status: r.status, json: await r.json() }; };
   return { fs, rufe, zurueck };
 }
@@ -127,4 +127,18 @@ test('CU M-1: Global-e in Fremdwährung: „Ja“ nur mit Euro-Betrag vom Nutzer
   assert.equal((await w.rufe({ entscheidung: 'kein' })).status, 200);
   assert.deepEqual([w.fs.lies(P('b1')).ust_unklar, w.fs.lies(P('b1')).global_e.status], [true, 'nein']);
   assert.match(w.fs.lies(P('b1')).buchungstext, /nicht in Euro umgerechnet/);
+});
+
+test('CU H-1/H-2: nach „Kein“ (Fehlklick) geht „Ja“ noch; gleiche anfrage_id ein zweites Mal ergibt 200 bereits_entschieden ohne Schreiben', async () => {
+  const w = welt();
+  assert.equal((await w.rufe({ entscheidung: 'kein', anfrage_id: 'ge-wdh-000001' })).status, 200);
+  const nachher = JSON.stringify(w.fs.lies(P('b1')));
+  const r2 = await w.rufe({ entscheidung: 'kein', anfrage_id: 'ge-wdh-000001' });
+  assert.deepEqual([r2.status, r2.json.code], [200, 'bereits_entschieden']);
+  assert.equal(JSON.stringify(w.fs.lies(P('b1'))), nachher);
+  const r3 = await w.rufe({ entscheidung: 'ja' });
+  assert.equal(r3.status, 200, JSON.stringify(r3.json));
+  assert.deepEqual([w.fs.lies(P('b1')).steuer.steuerfall, w.fs.lies(P('b1')).global_e.status], ['A_INLAND_19', 'ja']);
+  assert.equal((await w.zurueck()).status, 200);
+  assert.equal(w.fs.lies(P('b1')).global_e.status, 'nein');
 });

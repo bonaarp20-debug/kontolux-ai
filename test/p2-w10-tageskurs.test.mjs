@@ -183,3 +183,10 @@ test('CU S-3: Ablehnung bei Währung ohne BMF-Kurs: Antwort nennt den Weg (Beleg
   const g = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-30' });
   assert.deepEqual(g.json.nachgetragen, ['b1'], 'der markierte Beleg wird mit der späteren Gestattung nachgetragen');
 });
+
+test('CU H-2: „beantragt“ mit derselben anfrage_id ein zweites Mal (Netzfehler) ergibt 200 bereits_gespeichert statt 409', async () => {
+  const w = welt();
+  assert.equal((await w.antrag({ ...BEANTRAGT, anfrage_id: 'ta-wdh-000001' })).status, 200);
+  const r = await w.antrag({ ...BEANTRAGT, anfrage_id: 'ta-wdh-000001' });
+  assert.deepEqual([r.status, r.json.code, r.json.status], [200, 'bereits_gespeichert', 'wartet_auf_zustimmung']);
+});
