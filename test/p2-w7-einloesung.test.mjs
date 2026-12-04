@@ -17,14 +17,14 @@ const BELEG = () => ({ typ: 'rechnung_ausgehend', betrag: 73.8, betrag_netto: 73
 const ANG = (einl) => ({ rechnungsdatum: '2026-10-26', positionen: [{ satz_bp: 1900, brutto_cent: 7380 }], ...(einl === undefined ? {} : { einloesung_cent: einl }) });
 let n = 0;
 // Integration (Kern-Wunsch CS S-7): ein schon gebuchter Mehrzweck-Gutschein-Verkauf über 100,00 € (Einlösungen höchstens verkaufte Gutscheine)
-const VERKAUF = () => ({ typ: 'rechnung_ausgehend', betrag: 100, betrag_netto: 100, mwst_satz: 'keine', bezahlt: true, bezahlt_am: '2026-09-01', schema_version: 2, steuer: { steuerfall: 'A_GUTSCHEIN_MEHRZWECK' } });
+const VERKAUF = () => ({ typ: 'rechnung_ausgehend', betrag: 100, betrag_netto: 100, mwst_satz: 'keine', bezahlt: true, bezahlt_am: '2026-09-01', schema_version: 2, bestaetigung_mehrzweck: { datum: '2026-09-01', text_version: 'k2-1' }, steuer: { steuerfall: 'A_GUTSCHEIN_MEHRZWECK', beleg_art: 'rechnung' } }); // CX H-2: wie der Kern nur mit Bestätigung am Dokument
 function welt(features = { klaerungsdialog: 'an', k3_null_teil: 'an' }, verkauf = true) {
   const fs = fakeFirestore();
   if (verkauf) fs.setze(P('g1'), VERKAUF());
   fs.setze('config/features', { kern_max: 'schatten', features });
   fs.setze(`users/${UID}/steuerprofil/aktuell`, PROFIL);
   fs.setze(P('b1'), BELEG());
-  const deps = { fetchFn: fs.fetchFn, adminToken: async () => 't', jetzt: () => '2026-11-30T10:00:00.000Z' };
+  const deps = { fetchFn: (...a) => fs.fetchFn(...a), adminToken: async () => 't', jetzt: () => '2026-11-30T10:00:00.000Z' };
   const klaeren = async (angaben, extra = {}) => { const r = await regelBelegKlaeren({ userId: UID, aktion: BELEG_KLAEREN_AKTION, anfrage_id: `ge-${String(++n).padStart(6, '0')}`, beleg_id: 'b1', angaben, bestaetigt: true, ...extra }, {}, {}, deps); return { status: r.status, json: await r.json() }; };
   const zurueck = async () => { const r = await regelBelegKlaerungZuruecknehmen({ userId: UID, aktion: ZURUECK_AKTION, anfrage_id: `gz-${String(++n).padStart(6, '0')}`, beleg_id: 'b1', bestaetigt: true }, {}, {}, deps); return { status: r.status, json: await r.json() }; };
   return { fs, klaeren, zurueck };
@@ -88,4 +88,34 @@ test('Integration CS S-7: Einlösungen höchstens verkaufte Gutscheine: ohne geb
   assert.equal(w.fs.lies(P('b1')).gutschein_einloesung, undefined);
   const w2 = welt();
   assert.equal((await w2.klaeren(ANG(5000))).status, 200, 'Verkauf 100,00 deckt 50,00');
+});
+
+// CX H-2: Saldo wie der Kern. Verkauft: Tagesabschluss der Kasse (…_gm) oder Rechnung/Quittung mit bestaetigung_mehrzweck am Dokument; Kassen-Stornos heben den Verkauf auf.
+// Eingelöst: auch Einlösungen in der Kasse (Kanal gutschein_mehrzweck am Tagesabschluss). Abfragen nur mit den nötigen Feldern (select).
+const KASSE_GM = (betrag = 100) => ({ typ: 'rechnung_ausgehend', quelle: 'kasse', kassentag_id: 't1', betrag, bezahlt: true, bezahlt_am: '2026-09-02', schema_version: 2, steuer: { steuerfall: 'A_GUTSCHEIN_MEHRZWECK', beleg_art: 'tagesabschluss' } });
+const KASSE_EINL = (cent) => ({ typ: 'rechnung_ausgehend', quelle: 'kasse', kassentag_id: 't2', betrag: cent / 100, bezahlt: true, bezahlt_am: '2026-09-03', schema_version: 2, steuer: { steuerfall: 'A_INLAND_19', beleg_art: 'tagesabschluss', zahlungen: [{ datum: '2026-09-03', betrag_cent: cent, art: 'zahlung', kanal: 'gutschein_mehrzweck' }] } });
+test('CX H-2: Mehrzweck-Verkauf an einer Rechnung ohne Bestätigung am Dokument zählt nicht (Kern schließt ihn aus) → einloesung_ueber_verkauf', async () => {
+  const w = welt(undefined, false);
+  w.fs.setze(P('g0'), { ...VERKAUF(), bestaetigung_mehrzweck: undefined });
+  const r = await w.klaeren(ANG(5000));
+  assert.deepEqual([r.status, r.json.grund, r.json.verkauft_cent], [409, 'einloesung_ueber_verkauf', 0]);
+});
+test('CX H-2: Verkauf in der Kasse zählt; ein Kassen-Storno hebt ihn auf; Einlösungen in der Kasse zählen als eingelöst', async () => {
+  let w = welt(undefined, false); w.fs.setze(P('t1_f1_gm'), KASSE_GM(100));
+  assert.equal((await w.klaeren(ANG(5000))).status, 200, 'Kassen-Verkauf 100,00 deckt 50,00');
+  w = welt(undefined, false); w.fs.setze(P('t1_f1_gm'), KASSE_GM(100));
+  w.fs.setze(P('t1_f1_storno_gm'), { ...KASSE_GM(100), typ: 'storno', steuer: { steuerfall: 'A_GUTSCHEIN_MEHRZWECK', beleg_art: 'storno', bezug: { storniert_beleg_id: 't1_f1_gm' } } });
+  let r = await w.klaeren(ANG(5000));
+  assert.deepEqual([r.status, r.json.verkauft_cent], [409, 0], 'storniert: kein Verkauf');
+  w = welt(); w.fs.setze(P('t2_f1'), KASSE_EINL(8000));
+  r = await w.klaeren(ANG(5000));
+  assert.deepEqual([r.status, r.json.grund, r.json.verkauft_cent, r.json.eingeloest_cent], [409, 'einloesung_ueber_verkauf', 10000, 8000]);
+});
+test('CX H-2: Saldo-Abfragen lesen nur die nötigen Felder (select), nicht die vollen Dokumente', async () => {
+  const w = welt(); const koerper = [];
+  const f0 = w.fs.fetchFn; w.fs.fetchFn = async (u, i) => { if (String(u).includes(':runQuery') && i && i.body) koerper.push(JSON.parse(i.body).structuredQuery); return f0(u, i); };
+  await w.klaeren(ANG(5000));
+  const saldo = koerper.filter((q) => JSON.stringify(q.where).includes('A_GUTSCHEIN_MEHRZWECK') || JSON.stringify(q.where).includes('gutschein_einloesung') || JSON.stringify(q.where).includes('"kasse"'));
+  assert.equal(saldo.length, 3);
+  for (const q of saldo) assert.ok(q.select && q.select.fields.length > 0 && !q.select.fields.some((f) => ['buchungstext', 'plattform_daten'].includes(f.fieldPath)), JSON.stringify(q.select));
 });
