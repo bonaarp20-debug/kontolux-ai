@@ -129,3 +129,13 @@ test('W10 Festschreibung: Nachtrag in festgeschriebenem Zeitraum ändert nichts,
   const g2 = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25' });
   assert.deepEqual(g2.json.nachgetragen, ['b1']);
 });
+
+test('CU M-2: Nachtrag beachtet alte festgeschriebene Monatsabschlüsse (monatsabschluesse): Beleg in gesperrt, nichts geschrieben', async () => {
+  const w = welt();
+  await w.antrag(BEANTRAGT);
+  assert.equal((await w.klaeren(ANG(), BEST)).status, 200);
+  w.fs.setze(`users/${UID}/monatsabschluesse/Oktober-2026`, { monat: 'Oktober', jahr: 2026, festgeschrieben: true });
+  const g = await w.antrag({ schritt: 'gestattet', waehrung: 'AED', gestattet_am: '2026-11-25' });
+  assert.deepEqual([g.status, g.json.nachgetragen, g.json.gesperrt], [200, [], ['b1']]);
+  assert.equal(w.fs.lies(P('b1')).fremd.gestattung, undefined);
+});
