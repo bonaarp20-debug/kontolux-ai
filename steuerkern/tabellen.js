@@ -577,7 +577,8 @@ export const STEUERFAELLE = frieren({
 
 export const SPERRGRUENDE = Object.freeze(['ig_lieferung', 'ausfuhr', 'dreieck', 'ig_erwerb', 'einfuhr', '13b_inland', 'oss_b2c', 'differenzbesteuerung', 'landwirt_24', 'steuerfrei_nr_8_29', 'option_9', 'mischnutzung', 'gebaeude_15_1b', 'ust_ausgewiesen_ku_14c', 'ausland_vorsteuer', 'fremdwaehrung_ohne_kurs', 'nicht_eur', 'leistungsort_sonderregeln', 'lager_ausland', 'ioss_einfuhr']);
 
-export const UNBEKANNT_GRUENDE = Object.freeze(['satz_fehlt', 'mwst_keine_mehrdeutig', 'reverse_charge_herkunft', 'auslandskunde', 'datum_fehlt', 'netto_fehlt', 'steuerfall_nicht_gewaehlt', 'land_widerspruch', 'b2b_status_unklar']);
+export const UNBEKANNT_GRUENDE = Object.freeze(['satz_fehlt', 'mwst_keine_mehrdeutig', 'reverse_charge_herkunft', 'auslandskunde', 'datum_fehlt', 'netto_fehlt', 'steuerfall_nicht_gewaehlt', 'land_widerspruch', 'b2b_status_unklar',
+  'bezug_auf_zurueckgezogenen_bericht', 'alt_storno_auf_berichtbeleg']); // KERN-30 K1.1, K1.2 (freigeschaltet aus UNBEKANNT_GRUENDE_KERN30)
 
 // ---------------------------------------------------------------------------------------------
 // PHASE2-P0 (Kern-Schnittstelle -30, docs/integrationen-analyse/CI-phase2-ausfuehrungsplan.md 3.3; Beschreibung docs/phase2/kern30-schnittstelle.md).
@@ -604,13 +605,17 @@ export const STEUERFAELLE_KERN30 = frieren({
     ['nummer'], '§ 4 Nr. 8 bis 29 UStG',
     'nummer: Nummer der Befreiung (8 bis 29, als Text wie "11b"); Vorsteuerfolgen offen (K2.4)', 'L5'),
 });
-// Kz-69-Pfad (K1.3): kein eigener Steuerfall. Kleinunternehmer weist gegenüber einem bestätigten Firmenkunden Umsatzsteuer aus (§ 14c Abs. 2 UStG);
-// der Betrag steht in Zeile 47 (Kz 69). Daten am Dokument (oberste Ebene, wie fremd): bestaetigung.ku_14c_firmenkunde === true und ausgewiesene_steuer_cent.
+// Kz-69-Pfad (K1.3, freigeschaltet): kein eigener Steuerfall. Kleinunternehmer weist gegenüber einem bestätigten Firmenkunden Umsatzsteuer aus: nach UStAE Stand
+// 13.11.2026 unrichtiger Steuerausweis nach § 14c Abs. 1 UStG (14c.1 Abs. 2 S. 1; CK L3). Zeile 47 (Kz 69) als Information (wirkung.js ku14cWirkungen, ustva.js kz69Ku14cCent).
+// Daten am Dokument (oberste Ebene, wie fremd): bestaetigung.ku_14c_firmenkunde === true, ausgewiesene_steuer_cent, optional berichtigung_14c.
 export const KZ69_PFAD_KERN30 = frieren({
-  ustva_zeile: 47, kz: 69, bestaetigung: 'bestaetigung.ku_14c_firmenkunde', betrag: 'ausgewiesene_steuer_cent', norm: '§ 14c Abs. 2 UStG',
-  euer: L_OFFEN('L3'), quelle: L_OFFEN('L3'), konfidenz: 'C', freigeschaltet: false,
+  ustva_zeile: 47, kz: 69, bestaetigung: 'bestaetigung.ku_14c_firmenkunde', betrag: 'ausgewiesene_steuer_cent', norm: '§ 14c Abs. 1 UStG',
+  euer: 'Einnahme brutto in Kz 111 (Anleitung EÜR 2026, docs/quellen/bmf-2026-09-01-anlage-euer-2026.md Z. 1140-1145); Zahlung an das Finanzamt Kz 186',
+  quelle: 'UStAE 14c.1 Abs. 1a, Abs. 2 S. 1, Abs. 5 (Stand 13.11.2026, docs/quellen/ustae-stand-2026-11-13-14c-1-und-14c-2.md); § 19 Abs. 1 S. 2 UStG (docs/quellen/ustg-19.md)',
+  konfidenz: 'A', freigeschaltet: true,
 });
 // Neue Gründe für UNBEKANNT (K1.1, K1.2, K2.1); Texte in hinweise.js GRUND_TEXTE.
+// K1.1/K1.2 sind freigeschaltet (stehen in UNBEKANNT_GRUENDE); die Liste bleibt die Schnittstelle aller vier Namen.
 export const UNBEKANNT_GRUENDE_KERN30 = Object.freeze(['bezug_auf_zurueckgezogenen_bericht', 'alt_storno_auf_berichtbeleg', 'gruppe_unvollstaendig', 'gruppe_summe_abweichend']);
 // Neuer Zahlungskanal (K2.1, Einlösung eines Mehrzweck-Gutscheins außerhalb des Tagesabschlusses). Nicht in beleg.js KANAELE: heute bleibt er KANAL_UNBEKANNT.
 export const KANAL_GUTSCHEIN_EINLOESUNG = 'gutschein_einloesung';
@@ -622,6 +627,7 @@ export const FELDER_KERN30 = frieren({
   bestaetigung: { ort: 'dokument', form: '{ gelangensnachweis?: true, ausfuhrnachweis?: true, ku_14c_firmenkunde?: true, datum: JJJJ-MM-TT }', pakete: ['K1.3', 'K1.4'] },
   eigene_ust_id: { ort: 'dokument', form: 'Text (eigene USt-IdNr. zum Zeitpunkt der Lieferung)', pakete: ['K1.4'] },
   ausgewiesene_steuer_cent: { ort: 'dokument', form: 'ganze Zahl > 0 (in der Rechnung ausgewiesene Steuer, Cent)', pakete: ['K1.3'] },
+  berichtigung_14c: { ort: 'dokument', form: '{ datum: JJJJ-MM-TT (berichtigte Rechnung erteilt), rueckzahlung_datum?: JJJJ-MM-TT (Pflicht, wenn die Rechnung bezahlt war) }', pakete: ['K1.3'] },
   nummer: { ort: 'dokument', form: 'Text "8" bis "29" mit Buchstabe (Nummer der Befreiung nach § 4 UStG)', pakete: ['K2.4'] },
   bestaetigung_mehrzweck: { ort: 'dokument', form: '{ datum: JJJJ-MM-TT, text_version: Text }', pakete: ['K2.1'] },
   klaerung_gruppe: { ort: 'dokument', form: '{ id: Text, gesamt_cent: ganze Zahl, teile: [Beleg-ID, ...] }', pakete: ['K2.1', 'W6'] },

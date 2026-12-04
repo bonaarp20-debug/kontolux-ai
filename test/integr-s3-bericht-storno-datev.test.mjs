@@ -69,7 +69,8 @@ for (const art of ['DE_UST_AUSGEWIESEN', 'RC_13B_EU', 'STEUERFREI_LAUT_ANBIETER'
 
 // M1 (c): Die Paarbildung des Stapels sieht alle Korrekturbelege (wie der Kern): eine lebende Korrektur auf Original oder Storno lässt das Paar stehen, eine gelöschte oder stornierte zählt nicht.
 const belegIdVon = (fs) => [...fs.docs.keys()].find((p) => p.includes('/dokumente/beleg_pb_')).split('/').pop();
-test('DATEV, Szenario B: Rückzug, danach eine lebende App-Korrektur auf das Original: das Paar bleibt im Stapel stehen (wie im Kern); gelöscht oder storniert: das Paar ist wieder weg', async () => {
+// KERN-30 (K1.1): der Kern lässt das Paar auch mit einer lebenden Korrektur neutral (die Korrektur ist UNBEKANNT); der Stapel folgt über berichtStornoPaarIds. Die Zeile der Korrektur selbst ist Sache von W5.
+test('DATEV, Szenario B: Rückzug, danach eine lebende App-Korrektur auf das Original: das Paar bleibt aus dem Stapel (wie im Kern -30); gelöscht oder storniert: ebenso', async () => {
   const leer = await export_((await LAUF('DE_UST_AUSGEWIESEN', [])).fs);
   const { fs, post } = await LAUF('DE_UST_AUSGEWIESEN', ['2026-10-14']);
   assert.equal((await zieh(post, importId('2026-10-14'), '2026-10-14')).status, 200);
@@ -77,7 +78,7 @@ test('DATEV, Szenario B: Rückzug, danach eine lebende App-Korrektur auf das Ori
   const id = belegIdVon(fs);
   fs.setze(P.beleg('beleg_app_X9'), appKorrektur({ id, ...fs.lies(P.beleg(id)) }, 'beleg_app_X9'));
   const mit = await export_(fs);
-  assert.ok(mit.zeilen.some((l) => l.includes('PB-20261014')), 'lebende Korrektur: das Paar bleibt im Stapel (Gebühr steht)');
+  assert.equal(mit.zeilen.some((l) => l.includes('PB-20261014')), false, 'lebende Korrektur: das Paar bleibt aus dem Stapel (Kern -30)');
   for (const feld of [{ deleted: true }, { storniert: true }]) {
     fs.setze(P.beleg('beleg_app_X9'), { ...appKorrektur({ id, ...fs.lies(P.beleg(id)) }, 'beleg_app_X9'), ...feld });
     const weg = await export_(fs);

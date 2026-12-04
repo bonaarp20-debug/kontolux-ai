@@ -1163,6 +1163,8 @@ export function belegWirkungen(beleg, profil, optionen) {
       hinweise.push('HN_STEUERFALL_UNBEKANNT');
       out.push(mk(ctx, { welt: 'ust', rolle: 'hinweis', status: 'unbekannt', regel_id: 'R-ZP-11' }));
     }
+    // KERN-30 (K1.3): Kleinunternehmer mit Steuerausweis an einen bestätigten Firmenkunden: Kz 69 als Information (Daten am Dokument)
+    if (sf === 'A_KU' && ctx.beleg_status === 'ok') ku14cWirkungen(beleg, s, profil, ctx, out);
     // Stufe 2b-II (K5, K6): geprüfte Einnahme in Fremdwährung: Hinweise, Kursdifferenz, Kennzeichen
     if (fz && fz.ok && ctx.beleg_status === 'ok') fremdEinnahmeAbschluss(s, profil, ctx, out, beleg.fremd, fz);
     // KERN-D: Anlagegut mit Wahl und Sperre, EÜR-Teil nicht sauber rechenbar: Zwischenwert nur in der EÜR (Voranmeldung bleibt gerechnet)
@@ -1676,6 +1678,31 @@ function kuWirkungen(s, profil, ctx, out) {
       regel_id: nachWechsel ? 'R-EUER-03' : 'R-EUER-01', hinweise: nachWechsel ? ['HN_KU_UMSATZ_NACH_WECHSEL'] : [], ereignis_id: z.id,
     }));
   });
+}
+
+// KERN-30 (K1.3, CK L3): Steuerausweis eines Kleinunternehmers ist ein unrichtiger Steuerausweis nach § 14c Abs. 1 UStG (UStAE 14c.1 Abs. 2 S. 1, Stand 13.11.2026,
+// docs/quellen/ustae-stand-2026-11-13-14c-1-und-14c-2.md). Geschuldet nur, wenn der Kunde kein Endverbraucher ist (14c.1 Abs. 1a): der Nutzer bestätigt den Firmenkunden
+// (bestaetigung.ku_14c_firmenkunde) und den ausgewiesenen Betrag (ausgewiesene_steuer_cent, ganze Cent, > 0, höchstens brutto). Entstehung mit Ausgabe der Rechnung
+// (§ 13 Abs. 1 Nr. 4 UStG, docs/quellen/ustg-13.md Z. 47): Zeitraum des Rechnungsdatums. Keine Voranmeldungspflicht (§ 19 Abs. 1 S. 2, § 18 Abs. 4a UStG): status
+// 'information', rolle 'ku_14c', Summe über kz69Ku14cCent (ustva.js). Berichtigung (14c.1 Abs. 5 S. 3, 4): Minderung im Zeitraum der berichtigten Rechnung
+// (berichtigung_14c.datum), war die Rechnung bezahlt, erst mit der Rückzahlung (berichtigung_14c.rueckzahlung_datum). EÜR unverändert (kuWirkungen: Kz 111 brutto).
+function ku14cWirkungen(beleg, s, profil, ctx, out) {
+  const b = beleg.bestaetigung;
+  const cent = beleg.ausgewiesene_steuer_cent;
+  if (!istObjekt(b) || b.ku_14c_firmenkunde !== true || !Number.isSafeInteger(cent) || cent <= 0) return;
+  const brutto = istObjekt(s.summe) && istCent(s.summe.brutto_cent) ? s.summe.brutto_cent : null;
+  const tag = istDatum(s.rechnungsdatum) ? s.rechnungsdatum : null;
+  if (brutto === null || cent > brutto || tag === null || statusAm(profil, tag).status !== 'ku') return;
+  const hin = ['HN_KU_14C_FIRMENKUNDE'];
+  const ber = istObjekt(beleg.berichtigung_14c) ? beleg.berichtigung_14c : null;
+  let minderTag = null;
+  if (ber && istDatum(ber.datum) && ber.datum >= tag) {
+    if (aktiveZahlungen(s).length === 0) minderTag = ber.datum;
+    else if (istDatum(ber.rueckzahlung_datum)) minderTag = ber.rueckzahlung_datum > ber.datum ? ber.rueckzahlung_datum : ber.datum;
+    else hin.push('W_KU_14C_RUECKZAHLUNG_FEHLT');
+  }
+  out.push(mk(ctx, { welt: 'ust', periode: ustPeriode(profil, tag, []), datum_wirk: tag, kz: 69, netto_cent: 0, ust_cent: cent, betrag_cent: cent, rolle: 'ku_14c', status: 'information', regel_id: 'R-KOR-09', hinweise: hin }));
+  if (minderTag) out.push(mk(ctx, { welt: 'ust', periode: ustPeriode(profil, minderTag, []), datum_wirk: minderTag, kz: 69, netto_cent: 0, ust_cent: 0 - cent, betrag_cent: 0 - cent, rolle: 'ku_14c', status: 'information', regel_id: 'R-KOR-09', hinweise: ['HN_KU_14C_FIRMENKUNDE'], ereignis_id: `${ctx.id}-14c-berichtigung` }));
 }
 
 // KERN-26 (Kassenbuch, 12-steuer-vertiefung SB-3): Verkauf eines Mehrzweck-Gutscheins: keine Voranmeldung (nicht steuerbar, § 3 Abs. 15 UStG); EÜR beim
@@ -3053,9 +3080,13 @@ function berichtStornoSpiegelt(s, os) {
   return istObjekt(ss) && istObjekt(so) && istCent(ss.netto_cent) && istCent(ss.ust_cent) && istCent(ss.brutto_cent) && istCent(so.netto_cent) && istCent(so.ust_cent) && istCent(so.brutto_cent)
     && ss.netto_cent + so.netto_cent === 0 && ss.ust_cent + so.ust_cent === 0 && ss.brutto_cent + so.brutto_cent === 0;
 }
+// KERN-30 (K1.1, Szenario B, CI 3.1): Eine lebende Korrektur auf Original oder Gegenbeleg eines Paars kann es nur NACH dem Rückzug geben (der Worker lehnt den Rückzug
+// bei vorhandener Korrektur mit 409 korrektur_vorhanden ab) oder aus einer alten App-Fassung. Kern -29 ließ dann das ganze Paar stehen: der zurückgezogene Zeitraum
+// änderte sich rückwirkend und die Korrektur minderte ein zweites Mal. Kern -30: das Paar bleibt neutral, die Korrektur ist UNBEKANNT (Grund
+// bezug_auf_zurueckgezogenen_bericht) im Zeitraum ihres Wirkdatums, ohne Betrag. Ergebnis { neutral: Set Beleg, haengend: Set Beleg-ID }.
 function berichtStornoPaare(belege) {
   const mit = (b) => istObjekt(b) && istObjekt(b.steuer) && typeof b.id === 'string' && b.id !== '';
-  if (!belege.some((b) => mit(b) && b.id.startsWith(BERICHT_STORNO_PRAEFIX))) return new Set(); // Rückfall: ohne beleg_pbs_ nichts zu tun
+  if (!belege.some((b) => mit(b) && b.id.startsWith(BERICHT_STORNO_PRAEFIX))) return { neutral: new Set(), haengend: new Set() }; // Rückfall: ohne beleg_pbs_ nichts zu tun
   const zaehler = new Map();
   const nachId = new Map();
   for (const b of belege) {
@@ -3081,34 +3112,64 @@ function berichtStornoPaare(belege) {
     jeOriginal.set(key, (jeOriginal.get(key) || 0) + 1);
   }
   for (const [b, o] of [...kandidaten]) if (jeOriginal.get(o.id) > 1) kandidaten.delete(b); // zwei Stornos auf dasselbe Original: keines hebt auf
-  // Eine andere lebende Korrektur auf Original oder Storno bliebe hängen (sie bezieht sich auf einen Beleg ohne Wirkung): dann bleibt das Paar wie im Kern -28.
-  for (let geaendert = true; geaendert;) {
-    geaendert = false;
-    const neutral = new Set();
-    for (const [b, o] of kandidaten) { neutral.add(b); neutral.add(o); }
-    for (const [b, o] of [...kandidaten]) {
-      const haengt = belege.some((x) => mit(x) && x !== b && !neutral.has(x) && x.steuer.wirkungslos !== true && KORREKTUR_ARTEN.includes(x.steuer.beleg_art) && (bezugVon(x.steuer) === o.id || bezugVon(x.steuer) === b.id));
-      if (haengt) { kandidaten.delete(b); geaendert = true; }
-    }
-  }
   const neutral = new Set();
-  for (const [b, o] of kandidaten) { neutral.add(b); neutral.add(o); }
-  return neutral;
+  const ziele = new Set();
+  for (const [b, o] of kandidaten) { neutral.add(b); neutral.add(o); ziele.add(b.id); ziele.add(o.id); }
+  const haengend = new Set();
+  for (const x of belege) {
+    if (mit(x) && !neutral.has(x) && x.steuer.wirkungslos !== true && KORREKTUR_ARTEN.includes(x.steuer.beleg_art) && ziele.has(bezugVon(x.steuer))) haengend.add(x.id);
+  }
+  return { neutral, haengend };
 }
 function berichtStornoNeutralisieren(belege) {
-  const neutral = berichtStornoPaare(belege);
-  if (neutral.size === 0) return belege; // dieselbe Liste: ohne Paar ändert sich nichts
-  return belege.map((b) => (neutral.has(b) ? { ...b, steuer: { ...b.steuer, wirkungslos: true } } : b));
+  const { neutral, haengend } = berichtStornoPaare(belege);
+  if (neutral.size === 0) return { liste: belege, haengend }; // dieselbe Liste: ohne Paar ändert sich nichts
+  return { liste: belege.map((b) => (neutral.has(b) ? { ...b, steuer: { ...b.steuer, wirkungslos: true } } : b)), haengend };
 }
 // IDs der Belege, die ein Paar bilden (Berichtbeleg und Storno-Gegenbeleg, die sich aufheben). Für Auswertungen außerhalb des Kerns, die dieselbe Paarbildung brauchen (DATEV-Export des Workers).
 export function berichtStornoPaarIds(belege) {
   if (!Array.isArray(belege)) return [];
-  return [...berichtStornoPaare(belege)].map((b) => b.id).sort();
+  return [...berichtStornoPaare(belege).neutral].map((b) => b.id).sort();
+}
+
+// KERN-30 (K1.2, v1-Altweg, Messung M1): Die alte App storniert einen Beleg über eine eigene Storno-Rechnung (Altbeleg typ 'storno', normalisiereAlt: beleg_art storno,
+// herkunft.weg migration, bezug.storniert_beleg_id = Rechnungsnummer des Originals). Zeigt sie auf die Rechnungsnummer (oder ID) eines Berichtbelegs (beleg_pb_/beleg_pbs_,
+// herkunft.weg plattformbericht), rechnet sie nie (auch nicht als Rückabwicklung nach Festschreibung): UNBEKANNT mit Grund alt_storno_auf_berichtbeleg im Zeitraum ihres
+// Datums, ohne Betrag. Den Bericht nimmt nur der Rückzug zurück (Paar). Das Original wirkt weiter (drift.js belegFuerKern). Ergebnis: Set Beleg-ID.
+function altStornoAufBerichtbeleg(belege) {
+  const ziele = new Set();
+  for (const b of belege) {
+    if (!istObjekt(b) || !istObjekt(b.steuer) || typeof b.id !== 'string' || !(b.id.startsWith(BERICHT_BELEG_PRAEFIX) || b.id.startsWith(BERICHT_STORNO_PRAEFIX)) || !berichtWeg(b.steuer.herkunft)) continue;
+    ziele.add(b.id);
+    if (typeof b.steuer.rechnungsnr === 'string' && b.steuer.rechnungsnr !== '') ziele.add(b.steuer.rechnungsnr);
+  }
+  const out = new Set();
+  if (ziele.size === 0) return out; // Rückfall: ohne Berichtbeleg nichts zu tun
+  for (const b of belege) {
+    const s = istObjekt(b) ? b.steuer : null;
+    if (!istObjekt(s) || typeof b.id !== 'string' || b.id === '' || s.beleg_art !== 'storno' || !istObjekt(s.herkunft) || s.herkunft.weg !== 'migration') continue;
+    const key = istObjekt(s.bezug) ? s.bezug.storniert_beleg_id : null;
+    if (typeof key === 'string' && ziele.has(key)) out.add(b.id);
+  }
+  return out;
+}
+
+// K1.1/K1.2: offener Punkt ohne Betrag im Zeitraum des Wirkdatums (sonst des Rechnungsdatums des Altstornos). Ohne Datum: ohne Zeitraum (offen in jedem Zeitraum).
+function berichtSonderWirkung(b, profil, haengt) {
+  const s = b.steuer;
+  const grund = haengt ? 'bezug_auf_zurueckgezogenen_bericht' : 'alt_storno_auf_berichtbeleg';
+  const hin = [haengt ? 'HN_BEZUG_ZURUECKGEZOGENER_BERICHT' : 'HN_ALT_STORNO_BERICHTBELEG'];
+  const datum = istDatum(s.wirkdatum) ? s.wirkdatum : (istDatum(s.rechnungsdatum) ? s.rechnungsdatum : null);
+  const per = datum ? ustPeriode(profil, datum, hin) : null;
+  return mk({ id: b.id, steuerfall: 'UNBEKANNT', beleg_status: 'unbekannt', hinweise: hin }, { welt: 'ust', periode: per, datum_wirk: datum, rolle: 'hinweis', status: 'unbekannt', regel_id: 'R-ZP-11', hinweis_detail: grund });
 }
 
 export function alleWirkungen(belege, profil, optionen) {
   if (!Array.isArray(belege)) return [];
-  const sortiert = berichtStornoNeutralisieren(belege.slice().sort(vergleicheBelege));
+  const { liste: sortiert, haengend } = berichtStornoNeutralisieren(belege.slice().sort(vergleicheBelege));
+  const altStorno = altStornoAufBerichtbeleg(sortiert); // K1.2
+  const sonderfall = (b) => istObjekt(b) && istObjekt(b.steuer) && typeof b.id === 'string'
+    && ((haengend.size > 0 && haengend.has(b.id) && KORREKTUR_ARTEN.includes(b.steuer.beleg_art)) || (altStorno.size > 0 && altStorno.has(b.id) && b.steuer.beleg_art === 'storno'));
   // N8: Eine Beleg-ID darf nur einmal vorkommen; bei Doppelungen würde alles doppelt gezählt: alle Belege dieser ID werden ausgeschlossen
   const idZaehler = new Map();
   for (const b of sortiert) {
@@ -3127,7 +3188,7 @@ export function alleWirkungen(belege, profil, optionen) {
   const OSS_KORR_OFFEN = ['oss_korrektur_spaet', 'oss_rueckzahlung_fehlt'];
   const ossKorr = (s) => istObjekt(s) && regelAn(optionen, 'oss') && (OSS_FAELLE.includes(s.steuerfall)
     || (s.steuerfall === 'UNBEKANNT' && istObjekt(s.oss) && istObjekt(s.oss.zuordnung) && OSS_KORR_OFFEN.includes(s.oss.zuordnung.grund)));
-  const korrekturen = vorbereitet.filter((b) => { const s = b && b.steuer; return istObjekt(s) && KORREKTUR_ARTEN.includes(s.beleg_art) && !ossKorr(s); });
+  const korrekturen = vorbereitet.filter((b) => { const s = b && b.steuer; return istObjekt(s) && KORREKTUR_ARTEN.includes(s.beleg_art) && !ossKorr(s) && !sonderfall(b); });
   const { aus: korrAusschluss, origVon } = korrekturPruefung(korrekturen.filter((b) => !doppelt(b)), originale, profil, optionen, new Set([...idZaehler].filter(([, n]) => n > 1).map(([k]) => k)));
   const kontext = korrekturKontext(korrekturen.filter((b) => !doppelt(b) && !korrAusschluss.has(b)), origVon, profil, optionen);
   // Erst alle Belege ohne Korrekturen, damit der Zeitraum des Originals bekannt ist (W_STORNO_ABGESCHLOSSENER_ZEITRAUM)
@@ -3140,6 +3201,7 @@ export function alleWirkungen(belege, profil, optionen) {
       continue;
     }
     if (istObjekt(s) && KORREKTUR_ARTEN.includes(s.beleg_art) && !ossKorr(s)) continue;
+    if (sonderfall(b)) { wirk.push(berichtSonderWirkung(b, profil, haengend.has(b.id))); continue; } // K1.1, K1.2
     const ws = belegWirkungen(b, profil, { ...(optionen || {}), originale, vorLeistungAbzug: kontext.vorLeistungAbzug });
     for (const w of ws) {
       wirk.push(w);
@@ -3149,6 +3211,7 @@ export function alleWirkungen(belege, profil, optionen) {
       }
     }
   }
+  for (const b of vorbereitet) if (sonderfall(b) && !doppelt(b) && KORREKTUR_ARTEN.includes(b.steuer.beleg_art) && !ossKorr(b.steuer)) wirk.push(berichtSonderWirkung(b, profil, haengend.has(b.id))); // K1.1, K1.2
   for (const b of korrekturen) {
     if (doppelt(b)) {
       wirk.push(mk({ id: b.id, steuerfall: b.steuer.steuerfall, beleg_status: 'ausgeschlossen', hinweise: ['HN_NOCH_NICHT_UNTERSTUETZT', 'HN_DOPPELTE_BELEG_ID'] }, { welt: 'ust', rolle: 'hinweis', status: 'ausgeschlossen', regel_id: 'R-ZP-01', hinweis_detail: 'doppelte_beleg_id' }));
