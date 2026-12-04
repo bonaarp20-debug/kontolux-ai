@@ -36,7 +36,4 @@ function welt(features = { klaerungsdialog: 'an', k3_null_teil: 'an' }, fest = [
 
 // W8 (Buchung je Satz) ist gebaut: test/p2-w8-buchung.test.mjs, test/p2-w8-datev.test.mjs
 
-// ── W9 K7 (wartet auf K1.4, Lieferung 2) ────────────────────────────────────────────────────────────────────────────
-test('W9: beleg_klaeren mit steuerwahl ig_lieferung verlangt USt-IdNr., eigene USt-IdNr. und Gelangensnachweis (Pflichtbestätigungen); Kleinunternehmer nie', async () => {
-  assert.ok(K.STEUERFAELLE && Object.hasOwn(K.STEUERFAELLE, 'A_IG_LIEFERUNG'), 'wartet auf K1.4');
-});
+// W9: umgezogen nach test/p2-w9-ausland-ware.test.mjs und test/p2-w9-datev-prompt.test.mjs (grün).
