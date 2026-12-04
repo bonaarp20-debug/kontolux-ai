@@ -19,7 +19,7 @@ import * as Steuerkern from '../steuerkern/index.js';
 
 export const TAGESKURS_AKTION = 'tageskurs_gestattung';
 const SCHRITTE = Object.freeze(['lesen', 'beantragt', 'gestattet', 'abgelehnt', 'zurueckgezogen']);
-const FELDER = Object.freeze({ lesen: [], beantragt: ['waehrung', 'ab_monat', 'beantragt_am'], gestattet: ['waehrung', 'gestattet_am'], abgelehnt: ['waehrung'], zurueckgezogen: ['waehrung'] });
+const FELDER = Object.freeze({ lesen: [], beantragt: ['waehrung', 'ab_monat', 'beantragt_am'], gestattet: ['waehrung', 'gestattet_am', 'gilt_ab'], abgelehnt: ['waehrung'], zurueckgezogen: ['waehrung'] });
 const TAG = /^\d{4}-\d{2}-\d{2}$/;
 const MONAT = /^\d{4}-(0[1-9]|1[0-2])$/;
 const WAEHRUNG = /^[A-Z]{3}$/;
@@ -39,6 +39,7 @@ export function eingabeFehler(body) {
   if (typeof body.waehrung !== 'string' || !WAEHRUNG.test(body.waehrung) || body.waehrung === 'EUR') return 'WAEHRUNG_UNGUELTIG';
   if (body.schritt === 'beantragt' && (typeof body.ab_monat !== 'string' || !MONAT.test(body.ab_monat) || typeof body.beantragt_am !== 'string' || !TAG.test(body.beantragt_am) || !Steuerkern.istDatum(body.beantragt_am))) return 'ANGABEN_UNGUELTIG';
   if (body.schritt === 'gestattet' && (typeof body.gestattet_am !== 'string' || !TAG.test(body.gestattet_am) || !Steuerkern.istDatum(body.gestattet_am))) return 'ANGABEN_UNGUELTIG';
+  if (body.schritt === 'gestattet' && body.gilt_ab !== undefined && (typeof body.gilt_ab !== 'string' || !MONAT.test(body.gilt_ab))) return 'ANGABEN_UNGUELTIG';
   return null;
 }
 
@@ -55,7 +56,11 @@ export function standBauen(body, alt, heute, zeit) {
     if (body.gestattet_am > heute) return { fehler: 'ANGABEN_UNGUELTIG' };
     if (body.gestattet_am < alt.beantragt_am) return nein('datum_vor_antrag');
     if (s === 'gestattet' && alt.gestattet_am !== body.gestattet_am) return nein('schon_gestattet', { gestattet_am: alt.gestattet_am });
-    return { daten: { ...alt, status: 'gestattet', gestattet_am: body.gestattet_am, geaendert_am: zeit, verlauf: [...(Array.isArray(alt.verlauf) ? alt.verlauf.slice(-9) : []), { status: 'gestattet', am: zeit }] } };
+    // CU H-9: ab welchem Monat die Gestattung gilt. Rückwirkung ist nicht belegt (CK 3.1): ohne Angabe vorsichtig ab dem Monat der Gestattung; früher nur laut Schreiben des
+    // Finanzamts (gilt_ab), nie vor dem beantragten Monat und nie nach dem Monat der Gestattung.
+    const giltAb = body.gilt_ab !== undefined ? body.gilt_ab : body.gestattet_am.slice(0, 7);
+    if (giltAb < alt.ab_monat || giltAb > body.gestattet_am.slice(0, 7)) return { fehler: 'ANGABEN_UNGUELTIG' };
+    return { daten: { ...alt, status: 'gestattet', gestattet_am: body.gestattet_am, gilt_ab: giltAb, geaendert_am: zeit, verlauf: [...(Array.isArray(alt.verlauf) ? alt.verlauf.slice(-9) : []), { status: 'gestattet', am: zeit }] } };
   }
   if (s !== 'wartet_auf_zustimmung') return nein('nicht_beantragt'); // abgelehnt/zurückgezogen nur aus dem Wartezustand; eine erteilte Gestattung nimmt nur das Finanzamt zurück (dann neu beantragen)
   return { daten: { ...alt, status: body.schritt, geaendert_am: zeit, verlauf: [...(Array.isArray(alt.verlauf) ? alt.verlauf.slice(-9) : []), { status: body.schritt, am: zeit }] } };
@@ -134,7 +139,7 @@ export async function regelTageskursGestattung(body, env, cors = {}, deps = {}) 
     if (body.schritt === 'lesen') {
       const l = await listeAlle(fs, `users/${uid}/tageskurs_gestattung`);
       const gestattungen = l.dokumente.map((x) => x.daten).filter((x) => istObjekt(x) && typeof x.waehrung === 'string')
-        .map((x) => ({ waehrung: x.waehrung, status: x.status, ab_monat: x.ab_monat, beantragt_am: x.beantragt_am, ...(x.gestattet_am ? { gestattet_am: x.gestattet_am } : {}) }));
+        .map((x) => ({ waehrung: x.waehrung, status: x.status, ab_monat: x.ab_monat, beantragt_am: x.beantragt_am, ...(x.gestattet_am ? { gestattet_am: x.gestattet_am } : {}), ...(x.gilt_ab ? { gilt_ab: x.gilt_ab } : {}) }));
       return antwort({ ok: true, code: 'gelesen', gestattungen }, 200, cors);
     }
     const profil = docs.get(aktuellPfad(uid))?.daten;
@@ -147,7 +152,7 @@ export async function regelTageskursGestattung(body, env, cors = {}, deps = {}) 
     if (st.fehler) return fehlerAntwort(400, st.fehler, cors);
     if (st.code === 'abgelehnt') return fehlerAntwort(409, 'TAGESKURS_ABGELEHNT', cors, { grund: st.grund });
     const gWrite = schreibe.setzen(pfadG, st.daten, alt ? { updateTime: alt.updateTime } : { exists: false });
-    let nachgetragen = []; const gesperrt = []; const writes = [];
+    let nachgetragen = []; const gesperrt = []; const writes = []; const vorGestattung = [];
     let wartende = []; let unvollstaendig = false;
     if (body.schritt !== 'beantragt') { const wl = await wartendeLaden(fs, uid, body.waehrung, body.schritt === 'gestattet' ? TAGESKURS_GRENZEN.nachtrag : Infinity); wartende = wl.liste; unvollstaendig = wl.unvollstaendig; }
     if (body.schritt === 'gestattet') {
@@ -155,6 +160,7 @@ export async function regelTageskursGestattung(body, env, cors = {}, deps = {}) 
       const fest = (await listeAlle(fs, `users/${uid}/festschreibung`)).dokumente.filter((x) => ['festgeschrieben', 'sperre_laeuft'].includes(x.daten && x.daten.status)).map((x) => String(x.pfad).split('/').pop());
       const altFest = await altFestMonate(fs, uid); // CU M-2: wie jeder andere Schreibweg auch alte festgeschriebene Monatsabschlüsse (Weg: entsperren, dann erneut „gestattet“)
       for (const w of wartende) {
+        if (typeof w.dok.daten.fremd.kurs_monat === 'string' && w.dok.daten.fremd.kurs_monat < st.daten.gilt_ab) { vorGestattung.push(w.id); continue; } // CU H-9
         if (inAltFestMonat(w.dok, altFest)) { gesperrt.push(w.id); continue; }
         const r = nachtragBauen(uid, w.id, w.dok, st.daten, profil, optionen, fest);
         if (r && r.gesperrt) gesperrt.push(w.id);
@@ -167,7 +173,8 @@ export async function regelTageskursGestattung(body, env, cors = {}, deps = {}) 
     });
     await fs.commit([gWrite, ...writes, ...audit.writes]);
     nachgetragen = nachgetragen.sort();
-    return antwort({ ok: true, code: 'gespeichert', waehrung: body.waehrung, status: st.daten.status, ...(body.schritt === 'gestattet' ? { nachgetragen, gesperrt: gesperrt.sort() } : {}),
+    return antwort({ ok: true, code: 'gespeichert', waehrung: body.waehrung, status: st.daten.status, ...(body.schritt === 'gestattet' ? { nachgetragen, gesperrt: gesperrt.sort(), gilt_ab: st.daten.gilt_ab } : {}),
+      ...(vorGestattung.length ? { vor_gestattung: vorGestattung.sort(), weg: 'Diese Belege liegen vor dem Monat, ab dem die Gestattung gilt. Gilt sie laut Schreiben des Finanzamts früher, speichere „gestattet“ erneut mit diesem Monat (gilt_ab). Sonst bleiben sie markiert und zählen nicht; nimm dann die Klärung zurück.' } : {}),
       ...(body.schritt === 'abgelehnt' || body.schritt === 'zurueckgezogen' ? { wartende_belege: wartende.map((w) => w.id).sort(), ...ablehnungsWeg(body.waehrung) } : {}),
       ...(unvollstaendig ? { unvollstaendig: true, weg: body.schritt === 'gestattet' ? 'Es warten noch weitere Belege. Bitte „gestattet“ erneut speichern, bis keine mehr offen sind.' : 'Die Liste ist nicht vollständig. Nimm die genannten Klärungen zurück und speichere den Schritt erneut.' } : {}) }, 200, cors);
   } catch (err) {
