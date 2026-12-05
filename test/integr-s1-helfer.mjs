@@ -215,6 +215,17 @@ export function config(plattform, felder = {}, mwst = '19', uid = USER) {
     } else out[k] = v;
   }
   docs.set(`users/${uid}/webhook_secrets/${plattform}`, { url_secret_ct: S(ENC.ct), url_secret_iv: S(ENC.iv), enabled: { booleanValue: true }, ...(mwst ? { mwst_setting: S(mwst) } : {}), ...out });
+  pauseSchalterAn(plattform);
+}
+// Plattform-Pause (05.12.2026): PayPal, CopeCart und Ablefy buchen nur mit Schalter integration_<plattform> 'an'. Die bestehenden Tests prüfen das Buchen,
+// deshalb setzt config() den Schalter (ergänzt ein vorhandenes config/features). Die Pause selbst prüft test/plattform-pause.test.mjs.
+export const PAUSE_SCHALTER = Object.freeze({ paypal: 'integration_paypal', copecart: 'integration_copecart', ablefy: 'integration_ablefy' });
+export function pauseSchalterAn(plattform) {
+  const name = PAUSE_SCHALTER[plattform];
+  if (!name) return;
+  const alt = docs.get('config/features') || { kern_max: S('aus'), version: { integerValue: '1' }, schema: { integerValue: '1' } };
+  const felder = { ...(alt.features?.mapValue?.fields || {}), [name]: S('an') };
+  docs.set('config/features', { ...alt, features: { mapValue: { fields: felder } } });
 }
 export async function post(plattform, body, headers = {}, secret = URL_SECRET) {
   const res = await worker.fetch(new Request(`https://worker.test/webhook/${plattform}/${USER}/${secret}`, { method: 'POST', headers: { 'CF-Connecting-IP': '198.51.100.' + (1 + Math.floor(Math.random() * 250)), ...headers }, body }), env, ctx); // wechselnde IP: die Bremse je IP soll die Tests nicht stören
@@ -240,6 +251,7 @@ export function shopifySigniert(topic, obj, secret, id = crypto.randomUUID()) {
 // config/features mit den genannten Funktionen auf 'an' (Notausschalter-Dokument, wie es der Worker liest)
 export function featureSetzen(namen, wert = 'an', kernMax = 'aus') {
   const felder = {};
+  for (const n of Object.values(PAUSE_SCHALTER)) felder[n] = S('an'); // Plattform-Pause: bestehende Tests buchen weiter (ausdrücklich genannte Namen gehen vor)
   for (const n of namen) felder[n] = S(wert);
   docs.set('config/features', { kern_max: S(kernMax), features: { mapValue: { fields: felder } }, version: { integerValue: '1' }, schema: { integerValue: '1' } });
 }

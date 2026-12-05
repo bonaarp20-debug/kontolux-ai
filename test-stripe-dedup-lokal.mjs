@@ -190,6 +190,7 @@ pruefe('6 Retry: dedup, weiterhin 1 Einnahme', r.body.dedup === true && einnahme
 
 // 7. prepare: URL ohne Secret, Route bleibt inaktiv (echter Weg über /webhook-settings)
 docs.clear();
+docs.set('config/features', { kern_max: { stringValue: 'aus' }, features: { mapValue: { fields: { integration_paypal: { stringValue: 'an' }, integration_copecart: { stringValue: 'an' }, integration_ablefy: { stringValue: 'an' } } } } }); // Plattform-Pause (05.12.2026): die drei Plattformen hier eingeschaltet, die Pause prüft test/plattform-pause.test.mjs
 async function settings(body) {
   const res = await worker.fetch(new Request('https://worker.test/webhook-settings', {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test-id-token', Origin: 'https://app.kontolux-ai.de' },

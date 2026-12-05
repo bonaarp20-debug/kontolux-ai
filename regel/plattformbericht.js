@@ -11,7 +11,7 @@
 import * as Steuerkern from '../steuerkern/index.js';
 import {
   antwort, fehlerAntwort, featureAusAntwort, grundpruefung, istObjekt, configBereinigen, configFuerKonto, featureAktiv, agbFassungenLaden, agbFassungVergleich, AGB_MINDESTFASSUNG_BERICHT,
-  jetztIso, schichtFuer, regelFehler, kernOptionenFuerKontoLaden, FEATURE_ERSTATTUNG_KORREKTUR,
+  jetztIso, schichtFuer, regelFehler, kernOptionenFuerKontoLaden, FEATURE_ERSTATTUNG_KORREKTUR, plattformPausiert,
 } from './gemeinsam.js';
 import { schreibe, zeitstempel, FirestoreFehler, kodiereFelder, kodiereWert, dekodiereWert } from './firestore.js';
 import { auditKette, kopfPfad } from './audit.js';
@@ -69,6 +69,8 @@ export async function regelPlattformbericht(body, env, cors = {}, deps = {}) {
     if (!widerruf) {
       if (!featureAktiv(config, FEATURE_IMPORT)) return featureAusAntwort(cors);
       if ((aktionRoh === 'vorschau' || aktionRoh === 'buchen' || aktionRoh === 'zeile_vorschau' || aktionRoh === 'zeile_entscheiden' || aktionRoh === 'zeilen_ausnehmen' || aktionRoh === 'zeile_zuruecknehmen') && body.plattform === 'paypal' && !featureAktiv(config, FEATURE_IMPORT_PAYPAL)) return fehlerMit(403, 'PAYPAL_NUR_LESEN', cors);
+      // Plattform-Pause (Jona 05.12.2026, gemeinsam.js PLATTFORM_PAUSE_SCHALTER): pausierte Plattform (PayPal, CopeCart) weder Vorschau noch Buchen; Ausnehmen und Zurücknehmen bleiben (Rückweg)
+      if ((aktionRoh === 'vorschau' || aktionRoh === 'buchen' || aktionRoh === 'zeile_vorschau' || aktionRoh === 'zeile_entscheiden') && plattformPausiert(config, body.plattform)) return fehlerMit(403, 'PLATTFORM_PAUSIERT', cors);
       const profilDok = gelesen.get(PF.profil(uid));
       if (!profilBereit(profilDok && istObjekt(profilDok.daten) ? profilDok.daten : null)) return fehlerMit(403, 'PROFIL_FEHLT', cors);
       const mindest = deps.agbMindestfassungBericht !== undefined ? deps.agbMindestfassungBericht : AGB_MINDESTFASSUNG_BERICHT;

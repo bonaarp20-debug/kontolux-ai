@@ -85,6 +85,16 @@ test('PayPal: ohne bericht_import_paypal 403 PAYPAL_NUR_LESEN für vorschau und 
   assert.equal((await post(fs2, pp('vorschau'))).status, 200);
 });
 
+test('Plattform-Pause (05.12.2026): PayPal ohne Schalter integration_paypal 403 PLATTFORM_PAUSIERT für vorschau und buchen, nichts geschrieben; mit Schalter geht es', async () => {
+  const pp = (aktion) => anfrage(aktion, [zeile({ ref: 'PAYPAL_TEST_0002', brutto: 1000, gebuehr: -50 }, 'paypal')], { plattform: 'paypal' });
+  const features = { ...CONFIG_AN.features }; delete features.integration_paypal;
+  const fs = welt({ config: { ...CONFIG_AN, features }, plattform: 'paypal', steuerart: 'STEUERFREI_LAUT_ANBIETER' });
+  for (const a of ['vorschau', 'buchen']) { const r = await post(fs, pp(a)); assert.deepEqual([r.status, r.j.fehler[0].code], [403, 'PLATTFORM_PAUSIERT'], a); }
+  assert.equal(fs.log.commits, 0);
+  const fs2 = welt({ plattform: 'paypal', steuerart: 'STEUERFREI_LAUT_ANBIETER' });
+  assert.equal((await post(fs2, pp('vorschau'))).status, 200);
+});
+
 test('Schlüssel fehlt: 503 SCHLUESSEL_FEHLT, nichts geschrieben; Kern aus: 503 abgeschaltet', async () => {
   const fs = welt();
   mitOriginal(fs);

@@ -1,7 +1,7 @@
 // Integrationen Stufe 1, Fehler 17 (Trennen, geheime URL neu erzeugen) und 18 (nur den Satz ändern, ohne Zugangsdaten und ohne den Empfangsnachweis zu verlieren).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { featureSetzen, zuruecksetzen, config, post, settings, belege, w, S, docs, kvMap, env, worker, ctx, api, USER, URL_SECRET, geheimnisLesen } from './integr-s1-helfer.mjs';
+import { featureSetzen, zuruecksetzen, config, post, settings, belege, w, S, docs, kvMap, env, worker, ctx, api, USER, URL_SECRET, geheimnisLesen, pauseSchalterAn } from './integr-s1-helfer.mjs';
 
 const pfad = (p) => `users/${USER}/webhook_secrets/${p}`;
 const mitEmpfang = (p) => { const d = docs.get(pfad(p)); d.letzter_empfang = { timestampValue: '2026-11-20T10:00:00.000Z' }; d.letzter_empfang_art = S('buchung'); d.letzter_empfang_info = S('ok'); };
@@ -148,7 +148,7 @@ test('M2: Ohne Feature-Schalter integrationen_verwalten (fehlt oder aus) bleiben
     featureSetzen(['integrationen_verwalten'], 'aus');
     r = await settings({ action: aktion, plattform: 'ablefy' });
     assert.equal(r.status, 503, `${aktion} mit Schalter aus`);
-    docs.delete('config/features');
+    docs.delete('config/features'); pauseSchalterAn('ablefy'); // Plattform-Pause: nur integrationen_verwalten fehlt
   }
   assert.equal(JSON.stringify(docs.get(pfad('ablefy'))), vorher);
 });

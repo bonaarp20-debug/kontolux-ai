@@ -129,9 +129,12 @@ function config(uid, plattform, felder, satz = '19') {
   const u = verschluessle(URL_SECRET);
   docs.set(`users/${uid}/webhook_secrets/${plattform}`, { url_secret_ct: S(u.ct), url_secret_iv: S(u.iv), enabled: { booleanValue: true }, ...(satz === undefined ? {} : { mwst_setting: S(satz) }), ...out });
 }
+// Plattform-Pause (05.12.2026): PayPal, CopeCart und Ablefy buchen nur mit Schalter integration_<plattform> 'an'; diese Tests prüfen den Steuerfall, deshalb sind die
+// drei Schalter immer gesetzt. "Kein config/features" heißt hier: nur die drei Schalter, sonst nichts (für das Feature plattform gleichwertig: fehlt = aus).
+const PAUSE_AN = Object.freeze({ integration_paypal: 'an', integration_copecart: 'an', integration_ablefy: 'an' });
 function setzeFeatures(cfg) {
   plattformCacheLeeren();
-  if (cfg === null) docs.delete('config/features'); else docs.set('config/features', kodiereFelder(cfg));
+  docs.set('config/features', kodiereFelder(cfg === null ? { kern_max: 'aus', features: { ...PAUSE_AN } } : { ...cfg, features: { ...PAUSE_AN, ...(cfg.features || {}) } }));
 }
 async function post(uid, plattform, body, headers = {}) {
   const res = await worker.fetch(new Request(`https://worker.test/webhook/${plattform}/${uid}/${URL_SECRET}`, { method: 'POST', headers, body }), env, ctx);

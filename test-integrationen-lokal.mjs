@@ -135,6 +135,7 @@ function config(plattform, felder, mwst = '19') {
     } else out[k] = v;
   }
   docs.set(`users/${USER}/webhook_secrets/${plattform}`, { url_secret_ct: S(ENC_SECRET.ct), url_secret_iv: S(ENC_SECRET.iv), enabled: { booleanValue: true }, mwst_setting: S(mwst), ...out });
+  if (!docs.has('config/features')) docs.set('config/features', { kern_max: { stringValue: 'aus' }, features: { mapValue: { fields: { integration_paypal: { stringValue: 'an' }, integration_copecart: { stringValue: 'an' }, integration_ablefy: { stringValue: 'an' } } } } }); // Plattform-Pause (05.12.2026): die drei Plattformen hier eingeschaltet, die Pause prüft test/plattform-pause.test.mjs
 }
 async function post(plattform, body, headers = {}, secret = URL_SECRET) {
   const res = await worker.fetch(new Request(`https://worker.test/webhook/${plattform}/${USER}/${secret}`, { method: 'POST', headers, body }), env, ctx);

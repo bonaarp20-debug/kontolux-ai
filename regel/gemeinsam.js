@@ -232,7 +232,20 @@ export const FEATURES_KONTEN_SCHALTER = Object.freeze(['integrationen_verwalten'
 // Kern-Wunsch W-1 (Worker-Teil, Fixrunde CU): Kontenliste für Funktionen hinter einer Kern-Option (ausland = rc_eingang). Wirkt auf die Kern-Optionen je Konto (kernOptionenFuerKontoLaden).
 // ACHTUNG Drehbuch: eine Liste für ausland erst setzen, wenn die App sie auch je Konto anwendet (A, normiereKonten/kernOptionen), sonst weichen die Kern-Optionen ab (KERN_OPTIONEN_ABWEICHUNG).
 export const FEATURES_KONTEN_OPTIONEN = Object.freeze(['ausland']);
-export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG, ...FEATURES_KONTEN_SCHALTER, ...FEATURES_PHASE2, ...FEATURES_KONTEN_OPTIONEN]);
+// Plattform-Pause (Jona 05.12.2026): PayPal, CopeCart und Ablefy vorerst nicht nutzbar (nicht zuverlässig testbar). Je Plattform ein Schalter; fehlt, 'aus' oder
+// config nicht lesbar = pausiert (fail-closed). Unabhängig von kern_max. Kontenliste (features_konten) zum Testen mit einzelnen Konten; 'an' ohne Liste = alle.
+// Wiedereinschalten ohne Deploy: POST /admin/features { features: { integration_paypal: 'an' } }. Gleiche Namen in der App (regel/loader.js PLATTFORM_PAUSE_SCHALTER).
+// Pausiert heißt: Webhook prüft Signatur/URL-Geheimnis, bucht aber nicht (503, die Plattform stellt erneut zu), keine neue Verbindung (/webhook-settings prepare,
+// save, url_erneuern), kein Berichtsimport (vorschau, buchen, Zeilenweg). Trennen und bestehende Daten bleiben unberührt.
+export const PLATTFORM_PAUSE_SCHALTER = Object.freeze({ paypal: 'integration_paypal', copecart: 'integration_copecart', ablefy: 'integration_ablefy' });
+export const FEATURES_PLATTFORM_PAUSE = Object.freeze(Object.values(PLATTFORM_PAUSE_SCHALTER));
+// config: schon mit configFuerKonto auf das Konto bezogen (oder null = nicht lesbar). Plattformen ohne Schalter sind nie pausiert.
+export function plattformPausiert(config, plattform) {
+  const name = Object.hasOwn(PLATTFORM_PAUSE_SCHALTER, plattform) ? PLATTFORM_PAUSE_SCHALTER[plattform] : null;
+  if (!name) return false;
+  return !(config && config.features && config.features[name] === 'an');
+}
+export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG, ...FEATURES_KONTEN_SCHALTER, ...FEATURES_PHASE2, ...FEATURES_KONTEN_OPTIONEN, ...FEATURES_PLATTFORM_PAUSE]);
 // Mindestfassung der Nutzungsbedingungen für den Berichtsimport (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS und Kassenbuch). Datenvertrag 7.1 Schritt 4: FAIL-CLOSED:
 // null (leer) schaltet nichts frei, der Endpunkt antwortet 403 AGB_FASSUNG. Die Paid-Start-Fassung bestimmen Jona und B2 (Frage O5); sie wird hier an EINER Stelle gesetzt.
 // Bericht-Import nur Testkonto (Jona 05.12.2026): gesetzt auf die heutige AGB-Fassung (App AGB_VERSION, gleich AGB_MINDESTFASSUNG_KASSE), damit Jonas Testkonto mit seiner

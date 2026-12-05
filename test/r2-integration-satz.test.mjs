@@ -87,6 +87,8 @@ function config(uid, plattform, felder, satz) {
   }
   const u = verschluessle(URL_SECRET);
   docs.set(`users/${uid}/webhook_secrets/${plattform}`, { url_secret_ct: S(u.ct), url_secret_iv: S(u.iv), enabled: { booleanValue: true }, ...(satz === undefined ? {} : { mwst_setting: S(satz) }), ...out });
+  // Plattform-Pause (05.12.2026): PayPal, CopeCart und Ablefy buchen nur mit Schalter; diese Tests prüfen den Satz
+  docs.set('config/features', { kern_max: S('aus'), features: { mapValue: { fields: { integration_paypal: S('an'), integration_copecart: S('an'), integration_ablefy: S('an') } } } });
 }
 async function post(uid, plattform, body, headers = {}) {
   const res = await worker.fetch(new Request(`https://worker.test/webhook/${plattform}/${uid}/${URL_SECRET}`, { method: 'POST', headers, body }), env, ctx);

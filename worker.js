@@ -48,7 +48,7 @@ import { featureAnFuerKonto } from './regel/erstattung-korrektur.js';
 import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattungKorrektur, istWebhookErstattungKorrektur, fremdwaehrungSperreAn, fremdwaehrungSperren, mischsatzAn } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
 import { phase2SchalterAn, stripeErstattungText } from './regel/phase2-schalter.js'; // Phase 2: Schalter-Leser für Webhooks
 import { mischsatzBEntscheiden, mischsatzBEingabe, mischsatzBAnwenden, mischsatzBBereit, mischsatzBSchalterAn, mischsatzBKuAnwenden, kuSteuerAusgewiesen, kuE7SchalterStand, MISCHSATZ_B_HINWEIS, freigabeGueltig as mischsatzBFreigabeGueltig, mischsatzKartenBlock, MISCHSATZ_B_FREIGABE_VERSION } from './regel/mischsatz-b.js'; // Mischsatz B: Shopify-Mischbestellung aufgeteilt buchen (Schalter mischsatz_b, Freigabe der Integration)
-import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
+import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort, plattformPausiert as plattformPausiertGemeinsam, PLATTFORM_PAUSE_SCHALTER } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
 import { plattformAuswerten, plattformFeatureAn, versandFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
 import { kodiereWert as kodiereFirestoreWert, kodiereFelder as kodiereFirestoreFelder, erzeugeSchicht as featuresSchicht, schreibe, zeitstempel } from './regel/firestore.js';
@@ -1932,15 +1932,37 @@ Kontolux kann Zahlungen automatisch aus Stripe, PayPal, SumUp, Shopify, Digistor
 
 Bei Fragen zu Zahlungsimport, nicht gebuchten Transaktionen oder Webhook-Einrichtung: den jeweiligen Plattform-Bereich in Kontolux nennen und ggf. auf den Support verweisen. Buchungslogik: jede importierte Transaktion wird als Tageseinnahme oder Ausgabe verbucht; Kategorie und Sachkonto sind Vorschläge, die der Nutzer prüft und ändern kann. Plattformgebühren: der Steuerfall richtet sich nach dem Inhalt der Gebührenrechnung, nicht nach dem Anbieternamen; ohne Rechnung nicht einordnen.`;
 
+// Plattform-Pause (05.12.2026): stand.plattform_pausiert = Liste der pausierten Plattformen (kiFeatureStandFuer). Fehlt die Angabe: alle drei pausiert (fail-closed).
+// Leere Liste: Texte byte-gleich wie vor der Pause. Sonst nennen Grundtext (_KI_CORE) und Integrationsmodul nur die nutzbaren Plattformen und den Weg von Hand.
+const KI_PAUSE_NAMEN = Object.freeze({ paypal: 'PayPal', copecart: 'CopeCart', ablefy: 'Ablefy' });
+const KI_IMPORT_LISTE_TOOLS = 'Integrationen (8 Plattformen): automatischer Zahlungsimport aus Stripe, PayPal, SumUp, Shopify, Mollie, Digistore24, CopeCart, Ablefy';
+const KI_IMPORT_SATZ_INTEGR = 'Kontolux kann Zahlungen automatisch aus Stripe, PayPal, SumUp, Shopify, Digistore24, CopeCart, Ablefy und Mollie importieren.';
+function kiPausiertListe(stand) {
+  const roh = stand && Array.isArray(stand.plattform_pausiert) ? stand.plattform_pausiert : Object.keys(KI_PAUSE_NAMEN);
+  return Object.keys(KI_PAUSE_NAMEN).filter((p) => roh.includes(p));
+}
+function kiPauseText(text, pausiert) {
+  if (!pausiert.length) return text;
+  const namen = pausiert.map((p) => KI_PAUSE_NAMEN[p]);
+  const ohne = (liste) => liste.filter((n) => !namen.includes(n));
+  const toolsListe = ohne(['Stripe', 'PayPal', 'SumUp', 'Shopify', 'Mollie', 'Digistore24', 'CopeCart', 'Ablefy']);
+  const integrListe = ohne(['Stripe', 'PayPal', 'SumUp', 'Shopify', 'Digistore24', 'CopeCart', 'Ablefy', 'Mollie']);
+  // Knapp gehalten (Tokenbudget des Prompts): Grundtext nennt die Pause, das Integrationsmodul zusätzlich den Weg
+  return text
+    .replace(KI_IMPORT_LISTE_TOOLS, `Integrationen (${toolsListe.length} Plattformen): automatischer Zahlungsimport aus ${toolsListe.join(', ')} (pausiert: ${namen.join(', ')})`)
+    .replace(KI_IMPORT_SATZ_INTEGR, `Kontolux kann Zahlungen automatisch aus ${integrListe.slice(0, -1).join(', ')} und ${integrListe[integrListe.length - 1]} importieren. Pausiert (nicht verbinden, von Hand erfassen): ${namen.join(', ')}.`);
+}
+
 // BP-22B: stand = Prompt-Features aus config/features (regel/prompts.js kiFeatureStand); ohne Angabe alles aus. Der Funktionsabschnitt eines
 // Moduls folgt direkt auf das Modul (Steuer: als Fortsetzung der Liste WISSEN REGELBESTEUERUNG).
 function buildStaticForModules(modules, stand = KI_FEATURES_AUS) {
-  const parts = [_KI_CORE];
+  const pausiert = kiPausiertListe(stand);
+  const parts = [kiPauseText(_KI_CORE, pausiert)];
   const mit = (name, text) => { const f = kiFeatureAbschnitt(name, stand); parts.push(f ? `${text}\n${f}` : text); };
   if (modules.includes('steuer'))        mit('steuer', _KI_STEUER);
   if (modules.includes('euer'))          mit('euer', _KI_EUER);
   if (modules.includes('rechnungen'))    mit('rechnungen', kiRechnungenText(stand)); // W9: Warenweg nur mit Feature ausland_ware
-  if (modules.includes('integrationen')) mit('integrationen', _KI_INTEGRATIONEN);
+  if (modules.includes('integrationen')) mit('integrationen', kiPauseText(_KI_INTEGRATIONEN, pausiert));
   if (modules.includes('tools'))         mit('tools', stand && stand.kasse === true ? _KI_TOOLS_BAUEN(kiKasseText(stand)) : _KI_TOOLS);
   return parts.join('\n\n');
 }
@@ -1953,8 +1975,23 @@ async function kiFeatureStandFuer(env, userId) {
     const tokenFn = () => getGoogleAccessToken(env, FIRESTORE_SCOPE);
     const fetchFn = (...a) => fetch(...a);
     const stand = await kiFeatureStandLesen({ tokenFn, fetchFn });
-    return await kiFeatureStandKonto({ uid: userId, stand, tokenFn, fetchFn });
+    const konto = await kiFeatureStandKonto({ uid: userId, stand, tokenFn, fetchFn });
+    return { ...konto, plattform_pausiert: await kiPausiertePlattformen(tokenFn, userId) }; // Plattform-Pause: Liste je Konto (Kontenliste), Fehler = alle pausiert
   } catch { return KI_FEATURES_AUS; }
+}
+// Plattform-Pause für den Chat: config/features höchstens alle 60 s je Isolate (eine Unteranfrage), je Konto über die Kontenliste. Wirft nie; Fehler = alle drei pausiert.
+let kiPauseCache = null;
+async function kiPausiertePlattformen(tokenFn, userId) {
+  try {
+    const jetzt = Date.now();
+    if (!kiPauseCache || jetzt >= kiPauseCache.bis) {
+      const fs = featuresSchicht({ token: await tokenFn(), fetchFn: (...a) => fetch(...a), budget: 1 });
+      const d = await fs.get(FEATURES_CONFIG_PFAD);
+      kiPauseCache = { cfg: featuresBereinigen(d ? d.daten : null), bis: jetzt + 60000 };
+    }
+    const cfg = featuresFuerKonto(kiPauseCache.cfg, userId);
+    return Object.keys(PLATTFORM_PAUSE_SCHALTER).filter((p) => plattformPausiertGemeinsam(cfg, p));
+  } catch { return Object.keys(PLATTFORM_PAUSE_SCHALTER); }
 }
 
 // Statischer Prompt für /image und /document (Konzept 9.2-a): derselbe Text wie /chat mit Datei-Anhang
@@ -1968,7 +2005,8 @@ export function kiPromptTeile() {
     bildDokument: STATIC_SYSTEM_INSTRUCTIONS,
     bildDokumentFuer: (stand) => buildStaticForModules(MODULSATZ_DATEI, stand),
     stand: { aus: KI_FEATURES_AUS, an: KI_FEATURES_AN },
-    module: { core: _KI_CORE, steuer: _KI_STEUER, euer: _KI_EUER, rechnungen: _KI_RECHNUNGEN, tools: _KI_TOOLS, integrationen: _KI_INTEGRATIONEN },
+    // Plattform-Pause: core und integrationen in der Fassung ohne Angabe (alle drei pausiert), wie sie im Standardprompt stehen
+    module: { core: kiPauseText(_KI_CORE, kiPausiertListe(null)), steuer: _KI_STEUER, euer: _KI_EUER, rechnungen: _KI_RECHNUNGEN, tools: _KI_TOOLS, integrationen: kiPauseText(_KI_INTEGRATIONEN, kiPausiertListe(null)) },
     bauen: buildStaticForModules,
     systemBloecke: buildSystemBlocks
   };
@@ -8658,6 +8696,11 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
   try {
     const adminToken = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
     const docPath = `users/${verifiedUid}/webhook_secrets/${plattform}`;
+    // Plattform-Pause (regel/gemeinsam.js PLATTFORM_PAUSE_SCHALTER): keine neue oder erneuerte Verbindung; get (mit pausiert: true) und Trennen bleiben möglich
+    const pausiert = await plattformPausiertFuer(adminToken, verifiedUid, plattform);
+    if (pausiert && (action === 'prepare' || action === 'save' || action === 'url_erneuern')) {
+      return new Response(JSON.stringify({ error: 'Diese Anbindung ist vorübergehend pausiert. Erfasse Zahlungen bis dahin von Hand oder lade den Beleg hoch.', code: 'PLATTFORM_PAUSIERT' }), { status: 409, headers: { ...cors, 'Content-Type': 'application/json' } });
+    }
 
     if (action === 'get') {
       const doc = await firestoreGetDoc(docPath, adminToken);
@@ -8684,6 +8727,7 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
 
       return new Response(JSON.stringify({
         enabled,
+        ...(pausiert ? { pausiert: true } : {}),
         hasSecret: alleVorhanden,
         // Rückwärtskompatibel für die Single-Feld-Plattformen (Stripe/Mollie/Digistore24/
         // CopeCart), deren Frontend nur dieses eine Top-Level-Feld liest. `null` für
@@ -10593,6 +10637,9 @@ async function handleCopecartWebhook(request, url, env, cors) {
       return ipnOk(cors);
     }
 
+    // Plattform-Pause: nach Signatur und Ereignis-Filter, vor Testzahlung und Dedup (kein Beleg, kein Marker, kein Empfangsnachweis)
+    if (await plattformPausiertFuer(adminToken, userId, 'copecart')) return plattformPausiertAntwort(cors, 'copecart', userId, `${eventType}:${event.transaction_id || ''}`);
+
     // Testzahlungen nie als echte Einnahme buchen.
     if (event.test_payment === true || event.test_payment === 'true' || String(event.payment_status || '').startsWith('test_') || event.payment_method === 'test') {
       return ipnOk(cors, 200, 'testzahlung');
@@ -10912,6 +10959,8 @@ async function handlePaypalWebhook(request, url, env, cors) {
         status: 200, headers: { ...cors, 'Content-Type': 'application/json' }
       });
     }
+    // Plattform-Pause: nach Signaturprüfung und Ereignis-Filter, vor jedem Schreiben
+    if (await plattformPausiertFuer(adminToken, userId, 'paypal')) return plattformPausiertAntwort(cors, 'paypal', userId, `${event.event_type}:${event.id}`);
     // Kein Doppelbuchen: REFUNDED und REVERSED haben eigene event.id; melden beide dieselbe Refund-ID, bucht nur das erste (Merker je Refund-ID).
     const rueckSchluessel = istErstattung && event.resource?.id ? `paypal_rueck_${String(event.resource.id).replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 100)}` : null;
     if (rueckSchluessel && await isAlreadyProcessed(userId, rueckSchluessel, adminToken)) {
@@ -11710,6 +11759,8 @@ async function handleAblefyWebhook(request, url, env, cors) {
       });
     }
 
+    // Plattform-Pause: nach URL-Geheimnis (Ablefy signiert nicht) und Ereignis-Filter, vor jedem Schreiben
+    if (await plattformPausiertFuer(adminToken, userId, 'ablefy')) return plattformPausiertAntwort(cors, 'ablefy', userId, eventKey);
     const ablefyModell = firestoreValue(configFields.verkaufsmodell) === 'eigener_name' ? 'eigener_name' : 'reseller';
     const belegData = ablefyEventToBeleg(payload, istRueckerstattung, ablefyModell, firestoreValue(configFields.mwst_setting) || null, istRueckbuchung, istAufhebung);
     if (!(belegData.betrag > 0)) {
@@ -11924,6 +11975,25 @@ async function integrationenVerwaltenAn(adminToken, userId) {
     const d = await fs.get(FEATURES_CONFIG_PFAD);
     return featureAktivGemeinsam(featuresFuerKonto(featuresBereinigen(d ? d.daten : null), userId), FEATURE_INTEGRATIONEN_VERWALTEN) === true;
   } catch (e) { return false; }
+}
+
+// Plattform-Pause (Jona 05.12.2026, regel/gemeinsam.js PLATTFORM_PAUSE_SCHALTER): PayPal, CopeCart, Ablefy. Fehlt der Schalter oder ist config/features nicht
+// lesbar: pausiert (fail-closed). Eine Unteranfrage, nur für diese drei Plattformen; die anderen fünf lesen nichts zusätzlich.
+async function plattformPausiertFuer(adminToken, userId, plattform) {
+  if (!Object.hasOwn(PLATTFORM_PAUSE_SCHALTER, plattform)) return false;
+  try {
+    const fs = featuresSchicht({ token: adminToken, fetchFn: (...a) => fetch(...a), budget: 1 });
+    const d = await fs.get(FEATURES_CONFIG_PFAD);
+    return plattformPausiertGemeinsam(featuresFuerKonto(featuresBereinigen(d ? d.daten : null), userId), plattform);
+  } catch (e) { return true; }
+}
+// Antwort für ein gültiges (Signatur bzw. URL-Geheimnis geprüftes) Buchungsereignis einer pausierten Plattform: 503 statt 200, damit die Plattform es als nicht
+// zugestellt wertet und erneut zustellt (PayPal bis zu 25x über 3 Tage, CopeCart 10x in 3 Stunden). Wird die Plattform in dieser Zeit wieder eingeschaltet, bucht die
+// nächste Zustellung normal (kein Dedup-Marker gesetzt). Die Wiederholungen sind begrenzt, kein Endlosschaden. Nichts geht still verloren: jede Ablehnung wird
+// protokolliert (Plattform, gekürzte Konto-ID, Ereignis-Kennung), ohne Inhalt. Kein Empfangsnachweis (Status nicht 2xx).
+function plattformPausiertAntwort(cors, plattform, userId, kennung) {
+  console.warn('Webhook pausiert, nicht gebucht (Wiederholung angefordert): plattform=', plattform, 'userId=', kurz(userId), 'kennung=', String(kennung || '').slice(0, 80));
+  return new Response(JSON.stringify({ error: 'Integration paused, retry later' }), { status: 503, headers: { ...cors, 'Content-Type': 'application/json', 'Retry-After': '3600' } });
 }
 
 async function plattformFeatureAktiv(adminToken, userId) {
