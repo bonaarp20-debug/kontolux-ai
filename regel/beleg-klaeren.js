@@ -15,7 +15,7 @@ import {
   antwort, fehlerAntwort, grundpruefung, istObjekt, nurSchluessel, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, featureAusAntwort, jetztIso, schichtFuer, regelFehler,
   listeAlle, ANFRAGE_ID_MUSTER, FEATURE_KLAERUNGSDIALOG, FEATURE_K3_NULL_TEIL, FEATURE_STEUERFREI_SPENDE,
 } from './gemeinsam.js';
-import { schreibe, FirestoreFehler, BudgetFehler } from './firestore.js';
+import { schreibe, FirestoreFehler, BudgetFehler, zeitstempel } from './firestore.js';
 import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
 import { aktuellPfad } from './steuerprofil.js';
 import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
@@ -565,7 +565,10 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   let geschwisterWrite = null;
   if (neuG) {
     const legG = { typ: d.typ, quelle: d.quelle, ...(d.absender !== undefined ? { absender: d.absender } : {}), ...(d.rechnungsnr !== undefined ? { rechnungsnr: d.rechnungsnr } : {}), bezahlt: d.bezahlt === true, ...(d.bezahlt_am !== undefined ? { bezahlt_am: d.bezahlt_am } : {}),
-      createdAt: zeit, betrag: nt.brutto_cent / 100, datum: re, klaerung_gruppe: { ...gruppe, rolle: 'null', art: nt.art }, ...nullBestaetigungDok(nullBestaetigung) };
+      createdAt: zeit, betrag: nt.brutto_cent / 100, datum: re, klaerung_gruppe: { ...gruppe, rolle: 'null', art: nt.art }, ...nullBestaetigungDok(nullBestaetigung),
+      // Gate 1 Teil 2: Name für das Belegarchiv (sonst „Eingehende Rechnung“) und Zeit der Bestellung (Teil desselben Vorgangs; der Klärungszeitpunkt steht im Audit)
+      name: `${ntArt.text} · ${typeof d.name === 'string' && d.name.trim() ? d.name.trim().slice(0, 150) : `Bestellung ${d.rechnungsnr || id}`}` };
+    if (typeof d.createdAt === 'string' && !Number.isNaN(Date.parse(d.createdAt))) legG.createdAt = new Date(Date.parse(d.createdAt)).toISOString();
     const stG0 = { ...neuG.steuer, steuerfall_herkunft: 'nutzer', herkunft: { ...(istObjekt(neuG.steuer.herkunft) ? neuG.steuer.herkunft : {}), weg: 'klaerungsdialog', kern_version: Steuerkern.KERN_VERSION } };
     const altG = Steuerkern.kassenbelegAltfelder(stG0);
     const btG = `${ntArt.text} aus Bestellung ${d.rechnungsnr || id}, von dir bestätigt am ${datumText(heute)}`;
@@ -577,7 +580,7 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
       const gl = Steuerkern.belegFuerKern(probeG, profil);
       if (!gl || gl.quelle !== 'v2' || !gl.beleg || gl.beleg.steuer.steuerfall !== ntArt.steuerfall) return nein('drift_gegenprobe');
       if (nt.art === 'steuerfrei_4_8_29') { const aus = Steuerkern.belegWirkungen(gl.beleg, profil).find((w) => w.status === 'ausgeschlossen'); if (aus) return nein(typeof aus.hinweis_detail === 'string' && aus.hinweis_detail.startsWith('steuerfrei_') ? aus.hinweis_detail : 'kern_schliesst_aus'); } // PHASE2-L2 K2.4
-      geschwisterWrite = schreibe.anlegen(dokPfad(uid, sid), { ...dG, schema_version: 2, steuer: stG });
+      geschwisterWrite = schreibe.anlegen(dokPfad(uid, sid), { ...dG, createdAt: zeitstempel(dG.createdAt), schema_version: 2, steuer: stG }); // KASSE-P1b: echter Zeitstempel (App liest .toDate())
     } catch { return nein('kern_fehler'); }
   }
   return { code: 'geklaert', geschwisterWrite, geschwister_id: neuG ? sid : null, geschwister_steuerfall: neuG ? ntArt.steuerfall : null, write, sperrDok: dok, steuerfall: steuer.steuerfall, saetze: ergebnisPos.map((p) => p.satz_bp), abweichungen: abweichungen.length, abweichungenListe: abweichungen, ku, pdGrund, hinweisAusland, bericht: berichtOk, warnung14: warn14 };

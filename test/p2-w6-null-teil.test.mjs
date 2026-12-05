@@ -174,3 +174,19 @@ test('W6: Geschwister entsteht parallel zwischen Lesen und Commit → PARALLELER
   w.fs.setze(P('b1_n0'), { ...w.fs.lies(P('b1_n0')), mwst_satz: '19' });
   assert.equal((await w.zurueck()).json.grund, 'gruppe_veraendert');
 });
+
+// Gate 1 Teil 2 (05.12.2026): Das Geschwister trug createdAt als Text (App: .toDate() scheitert, Beleg stand unter „heute“) und keinen Namen (App: „Eingehende Rechnung“).
+test('Gate 1: Geschwister mit echtem Zeitstempel (Zeit der Bestellung) und Namen; Drift-Wächter ok', async () => {
+  const { klaeren, fs } = welt(undefined, [], BELEG({ name: 'Shopify #4002' }));
+  const r = await klaeren(ANG(), BEST);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const roh = fs.roheFelder(P('b1_n0'));
+  assert.ok(roh.createdAt && roh.createdAt.timestampValue, JSON.stringify(roh.createdAt));
+  assert.equal(new Date(roh.createdAt.timestampValue).toISOString(), '2026-10-26T09:00:00.000Z');
+  const g = fs.lies(P('b1_n0'));
+  assert.equal(g.name, 'Gutschein-Verkauf (Mehrzweck) · Shopify #4002');
+  assert.equal(K.driftStatus({ ...g, id: 'b1_n0' }), 'ok');
+  const { klaeren: k2, fs: fs2 } = welt();
+  assert.equal((await k2(ANG(), BEST)).status, 200);
+  assert.equal(fs2.lies(P('b1_n0')).name, 'Gutschein-Verkauf (Mehrzweck) · Bestellung #4002');
+});
