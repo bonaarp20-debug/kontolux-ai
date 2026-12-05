@@ -10980,7 +10980,9 @@ async function handlePaypalWebhook(request, url, env, cors) {
       }
     }
 
-    belegData.dedupKey = event.id;
+    // Erstattung/Rückbuchung: Beleg-ID aus der Refund-ID (Gegenlesung 05.12.), damit currentDocument.exists=false atomar gegen Doppelbuchung schützt, auch bei
+    // gleichzeitiger Zustellung von REFUNDED und REVERSED oder Abbruch vor dem Merker. Alte Belege (ID aus event.id) schützt bei Wiederholung der event.id-Merker.
+    belegData.dedupKey = rueckSchluessel || event.id;
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
     // Als verarbeitet markieren SOBALD der Beleg sicher gespeichert ist — identische Abwägung wie
     // bei den anderen Plattformen (siehe handleStripeWebhook für die ausführliche Begründung).
