@@ -71,7 +71,14 @@ function altfallPhase2(e) {
   if (e.quelle === 'stripe_webhook' && (e.name === STRIPE_ALTFALL_NAME || (typeof e.buchungstext === 'string' && STRIPE_RE_ANFANG.test(e.buchungstext)))) return 'ok';
   return 'keine';
 }
-function altfallPruefen(e, id, { phase2 = false } = {}) {
+// Live-Befund 05.12.2026 (Zweig dashboard-erstattung, nur mit Schalter erstattung_altfaelle): Altfall, dessen Satz der Nutzer wegen der Warnung von Hand gesetzt hat (19/7/0 statt 'keine').
+// Er wird wie mit Satz 'keine' erkannt (sonst Sackgasse: Ausgabe mit Vorsteuer statt Minderung); bei der Zuordnung gehen mwst_satz und betrag_netto auf die Webhook-Werte zurück.
+const HAND_SAETZE = Object.freeze(['19', '7', '0']);
+export function satzVonHand(e) {
+  return istObjekt(e) && e.typ === 'rechnung_eingehend' && e.erstattung !== true && HAND_SAETZE.includes(String(e.mwst_satz === undefined || e.mwst_satz === null ? '' : e.mwst_satz).trim());
+}
+function altfallPruefen(e0, id, { phase2 = false } = {}) {
+  const e = phase2 && satzVonHand(e0) ? { ...e0, mwst_satz: 'keine' } : e0;
   if (e.erstattung_status !== undefined || e.erstattung_grund !== undefined || e.korrektur_art !== undefined || e.deleted === true || e.storniert === true) return 'keine';
   if (phase2) { const p = altfallPhase2(e); if (p !== 'keine') return p; }
   let k = null;
@@ -107,15 +114,17 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     const e = istObjekt(erst.daten) ? erst.daten : {};
     if (e.typ !== 'rechnung_eingehend' || !PLATTFORM_QUELLEN.includes(e.quelle) || e.deleted === true || e.storniert === true) return fehlerAntwort(409, 'KEINE_ERSTATTUNG', cors);
     const abgelehnt0 = (grund, periode = null) => (SPERR_GRUENDE.includes(grund) ? fehlerAntwort(409, 'GESPERRT', cors, { grund, ...(periode ? { periode_id: periode } : {}) }) : fehlerAntwort(409, 'ZUORDNUNG_ABGELEHNT', cors, { grund }));
-    let altfall = false; let altfallRueckbuchung = false;
+    let altfall = false; let altfallRueckbuchung = false; let handSatz = false;
     if (e.erstattung !== true) {
       // BC (Notaus nach BA-M3): der Weg für Altfälle ohne Kennzeichen hat einen eigenen serverseitigen Schalter (fehlt = aus), unabhängig vom App-Schalter; Fälle mit Kennzeichen bleiben unberührt
       if (body.altfall_bestaetigt === true && featureAktiv(config, FEATURE_ERSTATTUNG_ALTFALL) !== true) return featureAusAntwort(cors);
-      const a = body.altfall_bestaetigt === true ? altfallPruefen(e, body.erstattung_id, { phase2: featureAktiv(config, FEATURE_ERSTATTUNG_ALTFAELLE) === true }) : 'keine';
+      const phase2 = featureAktiv(config, FEATURE_ERSTATTUNG_ALTFAELLE) === true;
+      const a = body.altfall_bestaetigt === true ? altfallPruefen(e, body.erstattung_id, { phase2 }) : 'keine';
       if (a === 'rueckbuchung') return abgelehnt0('altfall_rueckbuchung');
       if (a !== 'ok' && a !== 'rueckbuchung_ok') return fehlerAntwort(409, 'KEINE_ERSTATTUNG', cors);
       altfall = true;
       if (a === 'rueckbuchung_ok') altfallRueckbuchung = true;
+      handSatz = phase2 && satzVonHand(e);
     }
     // Vierte Korrekturrunde M-2: "zugeordnet" ist nur eine Erstattung mit Markierung 'zugeordnet' oder ein echter Korrekturbeleg (gutschrift_erteilt mit Bezug). Jeder andere Steuerteil
     // (meist UNBEKANNT aus der Umstellung bei Kern-Modus an, aber auch eine vom Nutzer gewählte Einstufung wie Vorsteuer) ist keine Zuordnung und wird unter der updateTime-Vorbedingung
@@ -152,11 +161,14 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     // Rechnungsdatum, Leistung und Zahlungen, nicht das Feld datum; auch bei datum = Rückzahltag kann sie z. B. in einem früheren Quartal wirken). Ist einer festgeschrieben, nicht still ändern:
     // 409 GESPERRT (Lesefehler: 503). UNBEKANNT hat keine Wirkung und braucht keine Prüfung. Überschneidet sich ein Wirkzeitraum mit dem der Rückzahlung, sperrt korrekturBauen ohnehin (kein falsches 409).
     const altFall = istObjekt(e.steuer) && typeof e.steuer.steuerfall === 'string' ? e.steuer.steuerfall : null;
-    if (e.schema_version === 2 && altFall && altFall !== 'UNBEKANNT') {
+    // Satz von Hand ohne Steuerteil v2: die bisherige Wirkung (Vorsteuer, Ausgabe) rechnet der Kern aus den Altfeldern; sie fällt weg und wird genauso geprüft
+    const alteWirkung = e.schema_version === 2 ? (altFall && altFall !== 'UNBEKANNT') : handSatz;
+    if (alteWirkung) {
       try {
         const liste = await listeAlle(fs, `users/${uid}/festschreibung`);
         const fest = liste.dokumente.filter((d) => ['festgeschrieben', 'sperre_laeuft'].includes(d.daten && d.daten.status)).map((d) => String(d.pfad).split('/').pop());
-        const treffer = fest.length ? wirkPerioden({ ...e, id: body.erstattung_id }, profil).filter((x) => fest.includes(x)) : [];
+        const bisher = e.schema_version === 2 ? { ...e, id: body.erstattung_id } : Steuerkern.belegFuerKern({ ...e, id: body.erstattung_id }, profil).beleg;
+        const treffer = fest.length ? wirkPerioden(bisher, profil).filter((x) => fest.includes(x)) : [];
         if (treffer.length) return abgelehnt('zeitraum_festgeschrieben', ersteFestePeriode(treffer));
       } catch (err) { if (err instanceof BudgetFehler) throw err; return fehlerAntwort(503, 'LESEFEHLER', cors); }
     }
@@ -178,17 +190,20 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
         if (duplikatModus === 'bestaetigt' && ein) uebergangen = ein;
       }
     } catch (err) { if (err instanceof BudgetFehler) throw err; return fehlerAntwort(503, 'LESEFEHLER', cors); }
+    // Satz von Hand: Altfelder wie vom Webhook (Satz 'keine', Netto = Betrag), sonst zögen Altpfad und DATEV weiter Vorsteuer neben der Minderung (Fingerabdruck über die neuen Werte)
+    const satzFelder = handSatz ? { mwst_satz: 'keine', betrag_netto: e.betrag } : null;
+    const eNeu = satzFelder ? { ...e, ...satzFelder } : e;
     const r = await korrekturBauen({ vonHand: true, // CU H-3: von Hand zugeordnet (Global-e-Original mit geändertem Betrag: Obergrenze bleibt der gebuchte Betrag)
      
       fs, uid, profil, docId: body.erstattung_id, tag, cent, art, bezugRef: typeof o.plattform_ref === 'string' ? o.plattform_ref : null,
       orig: { id: body.ursprung_id, daten: o }, erst: { betrag: e.betrag, quelle: e.quelle, createdAt: e.createdAt, buchungstext: e.buchungstext, name: e.name, absender: e.absender },
-      felder: kodiereFelder(e), zeit, basis, optionen, fremdErst, duplikatModus, ...(anteiligAn ? { anteilig: { aufteilung: istObjekt(body.aufteilung) ? body.aufteilung : null } } : {}),
+      felder: kodiereFelder(eNeu), zeit, basis, optionen, fremdErst, duplikatModus, ...(anteiligAn ? { anteilig: { aufteilung: istObjekt(body.aufteilung) ? body.aufteilung : null } } : {}),
     });
     if (r.grund === 'aufteilung_offen') return fehlerAntwort(409, 'ZUORDNUNG_ABGELEHNT', cors, { grund: r.grund, rest_je_satz: r.rest_je_satz }); // W8: Ausweg Aufteilung bestätigen
     if (r.grund === GRUND_DUPLIKAT || r.grund === GRUND_MOEGLICHES_DUPLIKAT) return antwortDuplikat(r.grund);
     if (r.grund) return r.grund === 'lesefehler' ? fehlerAntwort(503, 'LESEFEHLER', cors) : abgelehnt(r.grund, r.periode_id || null);
     if (r.duplikat_einstufung) uebergangen = (uebergangen === 'gleiche_ref' || r.duplikat_einstufung === 'gleiche_ref') ? 'gleiche_ref' : (uebergangen || r.duplikat_einstufung);
-    const felder = { ...r.zusatz, steuer: r.steuer, schema_version: 2, ...(r.overrides ? { betrag: r.overrides.betrag, betrag_netto: r.overrides.betrag_netto, buchungstext: r.overrides.buchungstext } : {}) };
+    const felder = { ...r.zusatz, ...(satzFelder || {}), steuer: r.steuer, schema_version: 2, ...(r.overrides ? { betrag: r.overrides.betrag, betrag_netto: r.overrides.betrag_netto, buchungstext: r.overrides.buchungstext } : {}) };
     const maske = [...Object.keys(felder), 'erstattung_grund', ...r.entfernen]; // erstattung_grund (und bei Fremdwährung ust_unklar) ohne Wert: Feld wird gelöscht
     const write = schreibe.aendern(dokPfad(uid, body.erstattung_id), felder, maske, { updateTime: erst.updateTime });
     if (r.overrides) { write.update.fields.betrag = { doubleValue: r.overrides.betrag }; write.update.fields.betrag_netto = { doubleValue: r.overrides.betrag_netto }; } // Beträge wie die Webhooks als doubleValue
@@ -197,7 +212,7 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
       // Fünfte Korrekturrunde N-A: vorher_hash über den bisherigen Steuerteil (und Markierung), damit die alte Einstufung nachweisbar ist; Klartext nur Steuerfall und Belegart (keine Beträge)
       vorher: { steuer: istObjekt(e.steuer) ? e.steuer : null, erstattung_status: typeof e.erstattung_status === 'string' ? e.erstattung_status : null, erstattung_grund: typeof e.erstattung_grund === 'string' ? e.erstattung_grund : null },
       nachher: { erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id }, zeit,
-      details: { weg: 'erstattung_zuordnen', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id, ...(altfall ? { altfall: true } : {}), ...(drift ? { drift: true } : {}), ...(uebergangen ? { duplikat_bestaetigt: true, duplikat_einstufung: uebergangen } : {}),
+      details: { weg: 'erstattung_zuordnen', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id, ...(altfall ? { altfall: true } : {}), ...(drift ? { drift: true } : {}), ...(handSatz ? { satz_von_hand: true } : {}), ...(uebergangen ? { duplikat_bestaetigt: true, duplikat_einstufung: uebergangen } : {}),
         vorher_steuerfall: istObjekt(e.steuer) && typeof e.steuer.steuerfall === 'string' ? e.steuer.steuerfall : null, vorher_beleg_art: istObjekt(e.steuer) && typeof e.steuer.beleg_art === 'string' ? e.steuer.beleg_art : null },
     });
     await fs.commit([write, ...audit.writes]);
