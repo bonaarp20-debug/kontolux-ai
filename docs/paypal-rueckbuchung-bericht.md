@@ -27,5 +27,5 @@ Weitere Geld-Rück-Ereignisse beim PayPal-Weg (geprüft, nicht geändert):
 ## 3. Tests
 
 - Neu: `test/paypal-rueckbuchung.test.mjs` mit 9 Tests, zuerst rot committet: Buchung, Dedup, REFUNDED/REVERSED mit gleicher und mit verschiedener Refund-ID, kein Bezug, Status PENDING, Betrag (Vorzeichen, `gross_amount`, fehlt), Korrekturbeleg mit Schalter, andere Ereignisse weiter ignoriert.
-- `npm test`: 2923 bestanden, 0 fehlgeschlagen (ein Test übersprungen, wie im Bestand), DATEV-Teil 199/199, Testskripte 19/19.
+- `npm test`: 2923 bestanden, 0 fehlgeschlagen (ein todo-Test, wie im Bestand), DATEV-Teil 199/199, Testskripte 19/19.
 - Vor dem Deploy nötig: Opus-Gegenlesung, weil der Fix Kunden betrifft.
