@@ -182,10 +182,14 @@ function kontenBereinigen(roh) {
   return Object.keys(o).length ? o : null;
 }
 // Die Konfiguration, wie sie für dieses Konto gilt: Funktionen mit Kontenliste, auf der die UID fehlt, stehen auf 'aus'. Ohne Liste unverändert (dasselbe Objekt).
+// Bericht-Import nur Testkonto: ein Bericht-Schalter auf 'an' ohne eigene Kontenliste steht für jedes Konto auf 'aus' (berichtOhneListe).
 export function configFuerKonto(config, uid) {
-  if (!config || !config.features_konten) return config;
+  if (!config) return config;
+  const sperre = Object.keys(config.features || {}).filter((n) => config.features[n] === 'an' && berichtOhneListe(config, n));
+  if (!config.features_konten && !sperre.length) return config;
   const features = { ...config.features };
-  for (const [name, liste] of Object.entries(config.features_konten)) if (!kontoAufListe(liste, uid)) features[name] = 'aus';
+  for (const [name, liste] of Object.entries(config.features_konten || {})) if (!kontoAufListe(liste, uid)) features[name] = 'aus';
+  for (const name of sperre) features[name] = 'aus';
   return { ...config, features };
 }
 
@@ -195,6 +199,7 @@ export function featureAktiv(config, name) {
   if (!config) return standard;
   if (KERN_ABHAENGIG.includes(name) && config.kern_max === 'aus') return false;
   if (!(name in config.features)) return standard;
+  if (berichtOhneListe(config, name)) return false; // Bericht-Import nur Testkonto: ohne Kontenliste aus, auch global
   return config.features[name] === 'an';
 }
 
@@ -230,7 +235,18 @@ export const FEATURES_KONTEN_OPTIONEN = Object.freeze(['ausland']);
 export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG, ...FEATURES_KONTEN_SCHALTER, ...FEATURES_PHASE2, ...FEATURES_KONTEN_OPTIONEN]);
 // Mindestfassung der Nutzungsbedingungen für den Berichtsimport (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS und Kassenbuch). Datenvertrag 7.1 Schritt 4: FAIL-CLOSED:
 // null (leer) schaltet nichts frei, der Endpunkt antwortet 403 AGB_FASSUNG. Die Paid-Start-Fassung bestimmen Jona und B2 (Frage O5); sie wird hier an EINER Stelle gesetzt.
-export const AGB_MINDESTFASSUNG_BERICHT = null;
+// Bericht-Import nur Testkonto (Jona 05.12.2026): gesetzt auf die heutige AGB-Fassung (App AGB_VERSION, gleich AGB_MINDESTFASSUNG_KASSE), damit Jonas Testkonto mit seiner
+// Zustimmung live testen kann. Kunden bleiben trotzdem außen vor: BERICHT_NUR_TESTKONTEN (unten). Für Kunden erst nach Phase 3 mit neuer AGB-Fassung (dann hier die neue Fassung).
+export const AGB_MINDESTFASSUNG_BERICHT = '2026-11-25-1';
+// HARTE SPERRE „Bericht-Import nur Testkonto“ (Jona 05.12.2026, docs/phase2/bericht-testkonto.md): jeder Schalter aus FEATURES_BERICHT_NUR_TESTKONTEN wirkt AUSSCHLIESSLICH für Konten
+// auf seiner eigenen Kontenliste (features_konten); 'an' ohne Liste = aus (featureAktiv, configFuerKonto), /admin/features lehnt 'an' ohne Liste ab (BERICHT_NUR_TESTKONTEN).
+// Wirkt auch auf den Cron der Erinnerungsmail (plattformbericht-erinnerung.js prüft featureAktiv global und je Konto). Gleiche Konstante in der App (regel/loader.js, Paritätstest).
+// Freigabe für Kunden (erst nach Phase 3, neue AGB-Fassung): diese Konstante in App UND Worker bewusst auf false setzen, Tests anpassen, Drehbuch beachten.
+export const BERICHT_NUR_TESTKONTEN = true;
+export const FEATURES_BERICHT_NUR_TESTKONTEN = Object.freeze([...FEATURES_BERICHT, 'bericht_lesen', 'bericht_buchen', 'bericht_zeilen_entscheiden']);
+export function berichtOhneListe(config, name) {
+  return BERICHT_NUR_TESTKONTEN && FEATURES_BERICHT_NUR_TESTKONTEN.includes(name) && !(config && config.features_konten && Object.hasOwn(config.features_konten, name));
+}
 // Integrationen Stufe 1 (nach Gegenlesung M2): Schalter für die Nutzerrouten "Integration trennen" (action trennen_jetzt) und "geheime URL erneuern" (action
 // url_erneuern) in POST /webhook-settings. Im Worker gilt ein fehlender Name als aus (featureAktiv, nicht in FEATURE_STANDARD); in der App (Lader) gilt ein
 // fehlender Name als an: das Drehbuch setzt den Namen vor dem App-Deploy ausdrücklich auf 'aus' (docs/integrationen-trennen-api.md). Bewusst OHNE AGB-Bindung:

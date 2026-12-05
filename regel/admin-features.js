@@ -7,7 +7,7 @@
 //   lese_modus (Schlussfixrunde, CE S1): 'voll'|'speicher'|'eingegrenzt' setzt den Notaus des Leseweges der App, null entfernt ihn; jede andere Änderung erhält ihn
 //   features_konten (W3 Fix 3): schränkt eine Kassen-Funktion auf die genannten Konten ein (gemeinsam.js configFuerKonto); [] = niemand; null hebt die Einschränkung auf
 //   O18a N10: die Einträge sind Klar-UIDs ODER Hashes ('h1:…', regel/konten-hash.js); gespeichert werden nur Hashes (das Dokument ist für jedes angemeldete Konto lesbar), Klar-UIDs aus altem Bestand werden beim Schreiben ersetzt
-import { antwort, istObjekt, CONFIG_PFAD, configBereinigen, KERN_MAX_WERTE, FEATURE_WERTE, FEATURE_NAME_MUSTER, FEATURES_MAX, FEATURES_KASSE, KONTEN_MAX, FEATURES_KONTEN_NAMEN, LESE_MODUS_WERTE, kontoEintragOk, jetztIso, schichtFuer, regelFehler } from './gemeinsam.js';
+import { antwort, istObjekt, CONFIG_PFAD, configBereinigen, KERN_MAX_WERTE, FEATURE_WERTE, FEATURE_NAME_MUSTER, FEATURES_MAX, FEATURES_KASSE, KONTEN_MAX, FEATURES_KONTEN_NAMEN, LESE_MODUS_WERTE, kontoEintragOk, FEATURES_BERICHT_NUR_TESTKONTEN, berichtOhneListe, jetztIso, schichtFuer, regelFehler } from './gemeinsam.js';
 import { schreibe, vorbedingungAus } from './firestore.js';
 import { kernModusCacheLeeren } from './kern-modus.js';
 import { eintragAlsHash } from './konten-hash.js'; // O18a N10
@@ -50,6 +50,14 @@ export async function regelAdminFeatures(request, authHeader, env, cors = {}, de
     // O18a N10: gespeichert werden nur Hashes; Klar-UIDs aus altem Bestand (auch in nicht genannten Funktionen) werden beim Schreiben zu Hashes
     for (const k of Object.keys(konten)) konten[k] = [...new Set(konten[k].map(eintragAlsHash))];
     const kontenTeil = Object.keys(konten).length ? { features_konten: konten } : {};
+    // Bericht-Import nur Testkonto (gemeinsam.js BERICHT_NUR_TESTKONTEN): 'an' für einen Bericht-Schalter nur mit Kontenliste; geprüft wird nur, was diese Anfrage setzt oder entfernt
+    // (ein Notaus wie kern_max 'aus' bleibt immer möglich, ein Altbestand 'an' ohne Liste wirkt ohnehin als aus)
+    for (const n of FEATURES_BERICHT_NUR_TESTKONTEN) {
+      const beruehrt = (istObjekt(body.features) && body.features[n] === 'an') || (istObjekt(body.features_konten) && body.features_konten[n] === null);
+      if (beruehrt && features[n] === 'an' && berichtOhneListe({ features_konten: konten }, n)) {
+        return antwort({ ok: false, fehler: [{ code: 'BERICHT_NUR_TESTKONTEN', name: n, meldung: `${n} darf nur mit Kontenliste (features_konten.${n}) auf 'an' stehen: der Bericht-Import ist bis zur Freigabe für Kunden nur für Testkonten.` }] }, 400, cors);
+      }
+    }
     if (Object.keys(features).length > FEATURES_MAX) return antwort({ ok: false, fehler: [{ code: 'ZU_VIELE_FEATURES' }] }, 400, cors);
     const zeit = jetztIso(deps);
     // CE S1: lese_modus bleibt bei jeder Änderung erhalten (vorher ersetzte setzen das ganze Dokument und der Notaus ging still verloren)
