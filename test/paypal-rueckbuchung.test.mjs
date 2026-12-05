@@ -65,26 +65,40 @@ test('Erstattung und Rückbuchung mit verschiedenen Refund-IDs buchen beide', as
   assert.deepEqual(ausgaben().map((f) => w(f, 'betrag')).sort((x, y) => x - y), [19, 100]);
 });
 
-test('REVERSED ohne Capture-Bezug oder ohne Betrag: gebucht mit sichtbarem Hinweis "zu prüfen" und Weg', async () => {
+test('REVERSED ohne Capture-Bezug: gebucht mit sichtbarem Hinweis "zu prüfen" und Weg', async () => {
   zuruecksetzen(); cfg();
   await ereignis('PAYMENT.CAPTURE.REVERSED', 'E5', refundRes('R5', null, '20.00'));
-  let a = ausgaben();
+  const a = ausgaben();
   assert.equal(a.length, 1);
   assert.equal(w(a[0], 'betrag'), 20);
   assert.match(w(a[0], 'buchungstext'), /zu prüfen/);
   assert.match(w(a[0], 'buchungstext'), /PayPal/);
 
+});
+
+test('REVERSED-Betrag: negatives Vorzeichen zählt als Betrag, ohne amount gilt seller_payable_breakdown.gross_amount, ohne beides kein stiller Erfolg', async () => {
   zuruecksetzen(); cfg();
-  await ereignis('PAYMENT.CAPTURE.REVERSED', 'E6', refundRes('R6', 'CAP1', null));
-  a = ausgaben();
-  assert.equal(a.length, 1);
-  assert.match(w(a[0], 'buchungstext'), /zu prüfen/);
+  await capture();
+  await ereignis('PAYMENT.CAPTURE.REVERSED', 'E6', refundRes('R6', 'CAP1', '-30.00'));
+  assert.equal(w(ausgaben()[0], 'betrag'), 30);
+
+  zuruecksetzen(); cfg();
+  await capture();
+  await ereignis('PAYMENT.CAPTURE.REVERSED', 'E7', refundRes('R7', 'CAP1', null, { seller_payable_breakdown: { gross_amount: { currency_code: 'EUR', value: '40.00' } } }));
+  assert.equal(w(ausgaben()[0], 'betrag'), 40);
+
+  zuruecksetzen(); cfg();
+  await capture();
+  const r = await ereignis('PAYMENT.CAPTURE.REVERSED', 'E8', refundRes('R8', 'CAP1', null));
+  assert.equal(r.status, 200);
+  assert.equal(JSON.parse(r.text).ignored, 'rueckbuchung_ohne_betrag_zu_pruefen');
+  assert.equal(ausgaben().length, 0);
 });
 
 test('REVERSED mit Status ungleich COMPLETED: Hinweis "zu prüfen"', async () => {
   zuruecksetzen(); cfg();
   await capture();
-  await ereignis('PAYMENT.CAPTURE.REVERSED', 'E7', refundRes('R7', 'CAP1', '119.00', { status: 'PENDING' }));
+  await ereignis('PAYMENT.CAPTURE.REVERSED', 'E9', refundRes('R9', 'CAP1', '119.00', { status: 'PENDING' }));
   assert.match(w(ausgaben()[0], 'buchungstext'), /zu prüfen/);
 });
 
