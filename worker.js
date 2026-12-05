@@ -9747,7 +9747,9 @@ async function handleStripeWebhook(request, url, env, cors) {
 
     // Testmodus-Ereignisse (livemode:false, z.B. "Testwebhook senden" im Dashboard oder Testkarten) nie buchen:
     // sie wären sonst echte Einnahmen in der Buchhaltung. Nachweis "Testzahlung empfangen" bleibt.
-    if (event.livemode === false && !webhookTestmodus(env)) {
+    // Testkonten (WEBHOOK_TESTKONTEN): Testmodus-Ereignis mit gültiger Signatur (Test-Secret des Nutzers) wird gebucht und mit TEST gekennzeichnet.
+    const stripeTest = event.livemode === false && istTestkonto(env, userId);
+    if (event.livemode === false && !webhookTestmodus(env) && !stripeTest) {
       return new Response(JSON.stringify({ received: true, ignored: 'testmodus' }), {
         status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'testzahlung' }
       });
@@ -9873,6 +9875,7 @@ async function handleStripeWebhook(request, url, env, cors) {
       belegData.buchungstext = `${String(belegData.buchungstext).replace(/ Bitte Steuersatz prüfen\.$/, '')} ${minderte === null ? STRIPE_GEGENBUCHUNG_UNKLAR : STRIPE_GEGENBUCHUNG_OHNE_UST}`;
     }
     belegData.dedupKey = gescheitertId ? `stripe_refund_failed_${gescheitertId}` : event.id; // Gegenbuchung: ein Beleg je Erstattung, egal welches Ereignis zuerst kommt
+    if (stripeTest) testBelegKennzeichnen(belegData);
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
     // Als verarbeitet markieren SOBALD der Beleg sicher gespeichert ist — auch wenn die
     // Tagesbewegung selbst noch fehlschlagen sollte (result.tagesbewegungWarnung). Ein Crash
@@ -9990,7 +9993,7 @@ async function verifyMolliePayment(paymentId, apiKey, testmodus = false) {
  * Mollie ruft den Webhook erneut auf, sobald sie "refunded" sind.
  * @returns {Promise<number>} Anzahl neu gebuchter Belege
  */
-async function mollieErstattungenBuchen(userId, payment, apiKey, env, adminToken, plattformAn = false) {
+async function mollieErstattungenBuchen(userId, payment, apiKey, env, adminToken, plattformAn = false, testBuchung = false) {
   const wert = (b) => parseFloat(b?.value) || 0;
   const hatErstattung = wert(payment.amountRefunded) > 0 || (payment._links?.refunds && !payment.amountRefunded);
   const hatRueckbuchung = wert(payment.amountChargedBack) > 0 || (payment._links?.chargebacks && !payment.amountChargedBack);
@@ -10039,6 +10042,7 @@ async function mollieErstattungenBuchen(userId, payment, apiKey, env, adminToken
     }
     fremdwaehrungAnwenden(erstBeleg, p.waehrung, null); // Fremdwährung (Stufe 1): nur Hinweis, Erstattungen tragen keinen Satz
     if (erstBeleg.fremdInfo && p.abfluss) erstBeleg.fremdInfo.abfluss_euro_cent = p.abfluss; // Stufe 2b-II W4: Abfluss in Euro laut settlementAmount der Erstattung
+    if (testBuchung) testBelegKennzeichnen(erstBeleg);
     await writeBelegAsAdmin(userId, erstBeleg, env, adminToken);
     await markAsProcessed(userId, p.id, adminToken);
     gebucht++;
@@ -10118,7 +10122,8 @@ async function handleMollieWebhook(request, url, env, cors) {
       });
     }
 
-    const verifyResult = await verifyMolliePayment(paymentId, apiKey, webhookTestmodus(env));
+    // Testkonten: nie die tr_test_-Abkürzung, immer Abruf über die echte Mollie-API mit dem Key des Nutzers
+    const verifyResult = await verifyMolliePayment(paymentId, apiKey, webhookTestmodus(env) && !istTestkonto(env, userId));
     // Mollie ruft den Webhook bei JEDER Statusänderung auf (auch expired/failed/canceled). Das ist
     // keine Fälschung, nur (noch) keine Einnahme — mit 200 bestätigen, sonst wiederholt Mollie den
     // Aufruf bis zu 10× über 26 Stunden.
@@ -10136,7 +10141,8 @@ async function handleMollieWebhook(request, url, env, cors) {
     const payment = verifyResult.payment;
 
     // Mollie-Testzahlungen (mode:'test', Test-API-Key) nie buchen — Nachweis bleibt.
-    if (payment.mode === 'test' && !webhookTestmodus(env)) {
+    const mollieTest = payment.mode === 'test' && istTestkonto(env, userId); // Testkonten: Testzahlung buchen, mit TEST gekennzeichnet
+    if (payment.mode === 'test' && !webhookTestmodus(env) && !mollieTest) {
       return new Response(JSON.stringify({ received: true, ignored: 'testmodus' }), {
         status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'testzahlung' }
       });
@@ -10182,6 +10188,7 @@ async function handleMollieWebhook(request, url, env, cors) {
       }
 
       belegData.dedupKey = payment.id;
+      if (mollieTest) testBelegKennzeichnen(belegData);
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
       // Als verarbeitet markieren SOBALD der Beleg sicher gespeichert ist — identische Abwägung
       // wie handleStripeWebhook.
@@ -10192,7 +10199,7 @@ async function handleMollieWebhook(request, url, env, cors) {
       docId = result.docId;
     }
 
-    const erstattungen = await mollieErstattungenBuchen(userId, payment, apiKey, env, adminToken, plattformAn);
+    const erstattungen = await mollieErstattungenBuchen(userId, payment, apiKey, env, adminToken, plattformAn, mollieTest);
 
     return new Response(JSON.stringify({ received: true, ...(docId ? { docId } : { dedup: true }), ...(erstattungen ? { erstattungen } : {}) }), {
       status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: docId || erstattungen ? 'buchung' : 'duplikat' }
@@ -10431,7 +10438,9 @@ async function handleDigistore24Webhook(request, url, env, cors) {
     }
 
     // Testkäufe (api_mode=test) nie als echte Einnahme buchen.
-    if (String(fields.api_mode || '').toLowerCase() === 'test') return ipnOk(cors, 200, 'testzahlung');
+    // Testkonten (WEBHOOK_TESTKONTEN): Testkauf mit gültiger Signatur buchen, mit TEST gekennzeichnet.
+    const digistoreTest = String(fields.api_mode || '').toLowerCase() === 'test' && istTestkonto(env, userId);
+    if (String(fields.api_mode || '').toLowerCase() === 'test' && !digistoreTest) return ipnOk(cors, 200, 'testzahlung');
 
     const istErstattung = DIGISTORE24_ERSTATTUNG_EVENTS.has(eventRaw);
     if (!DIGISTORE24_BUCHEN_EVENTS.has(eventRaw) && !istErstattung) return ipnOk(cors);
@@ -10479,6 +10488,7 @@ async function handleDigistore24Webhook(request, url, env, cors) {
     if (!(belegData.betrag > 0)) return ipnOk(cors); // z.B. 0-€-Testbestellung: nichts zu buchen
 
     belegData.dedupKey = dedupKey;
+    if (digistoreTest) testBelegKennzeichnen(belegData);
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
     await markAsProcessed(userId, dedupKey, adminToken);
 
@@ -10657,7 +10667,9 @@ async function handleCopecartWebhook(request, url, env, cors) {
     if (await plattformPausiertFuer(adminToken, userId, 'copecart')) return plattformPausiertAntwort(cors, 'copecart', userId, `${eventType}:${event.transaction_id || ''}`);
 
     // Testzahlungen nie als echte Einnahme buchen.
-    if (event.test_payment === true || event.test_payment === 'true' || String(event.payment_status || '').startsWith('test_') || event.payment_method === 'test') {
+    const copeIstTest = event.test_payment === true || event.test_payment === 'true' || String(event.payment_status || '').startsWith('test_') || event.payment_method === 'test';
+    const copecartTest = copeIstTest && istTestkonto(env, userId); // Testkonten: Testzahlung mit gültiger Signatur buchen, mit TEST gekennzeichnet
+    if (copeIstTest && !copecartTest) {
       return ipnOk(cors, 200, 'testzahlung');
     }
 
@@ -10691,6 +10703,7 @@ async function handleCopecartWebhook(request, url, env, cors) {
     if (!(belegData.betrag > 0)) return ipnOk(cors);
 
     belegData.dedupKey = dedupKey;
+    if (copecartTest) testBelegKennzeichnen(belegData);
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
     await markAsProcessed(userId, dedupKey, adminToken);
 
@@ -12302,7 +12315,8 @@ async function handleShopifyWebhook(request, url, env, cors) {
 
     // Shopify-Testbestellungen (test:true, Bogus Gateway) nie buchen — Nachweis bleibt.
     const istShopifyTest = payload && (payload.test === true || (Array.isArray(payload.transactions) && payload.transactions.some(t => t && t.test === true)));
-    if (istShopifyTest && !webhookTestmodus(env)) {
+    const shopifyTest = istShopifyTest && istTestkonto(env, userId); // Testkonten: HMAC geprüft, Testbestellung buchen, mit TEST gekennzeichnet
+    if (istShopifyTest && !webhookTestmodus(env) && !shopifyTest) {
       return new Response(JSON.stringify({ received: true, ignored: 'testmodus' }), {
         status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'testzahlung' }
       });
@@ -12418,6 +12432,7 @@ async function handleShopifyWebhook(request, url, env, cors) {
     // Der Schalter wird nur gelesen, wenn die Bestellung als Global-e erkannt ist (sonst keine zusätzliche Unteranfrage).
     if (topic === 'orders/paid' && belegData.typ === 'rechnung_ausgehend' && istManagedMarkets(payload) && await featureAnFuerKonto({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId, name: FEATURE_GLOBAL_E })) globalEAnwenden(belegData, { waehrung: payload.currency || null }); // CU M-1: Shopwährung
     belegData.dedupKey = (fachSchluessel || zustellSchluessel);
+    if (shopifyTest) testBelegKennzeichnen(belegData);
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
     // Marker erst NACH dem sicheren Speichern — identische Abwägung wie bei handleStripeWebhook
     if (fachSchluessel) await markAsProcessed(userId, fachSchluessel, adminToken);
