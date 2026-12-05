@@ -10256,8 +10256,8 @@ async function handleMollieWebhook(request, url, env, cors) {
 // Digistore24 hängt die Passphrase nach JEDEM einzelnen "KEY=value"-Paar an (kein &-Trenner
 // zwischen den Paaren), Groß-/Kleinschreibung der Keys bleibt unverändert (Default
 // `$convert_keys_to_uppercase = false` im offiziellen Beispiel), und Parameter mit leerem Wert
-// ODER dem String "0" werden übersprungen (PHP-`empty()`-Semantik, die Digistore24s eigenes
-// Beispiel nutzt). Siehe verifyDigistore24Signature/berechneDigistore24SignaturBasis für die
+// werden übersprungen. KORREKTUR 05.12.2026: "0" wird NICHT übersprungen (offizielles Beispiel prüft
+// nur fehlend/""/false, kein `empty()`), siehe digistore24OffizielleBasis und docs/digistore24-signatur.md. Siehe verifyDigistore24Signature/berechneDigistore24SignaturBasis für die
 // exakte Umsetzung. Eine falsche Verkettung hätte JEDE echte Digistore24-Signatur zurückgewiesen —
 // die Webhook-Route wäre real nie nutzbar gewesen, obwohl sie mit selbstgebauten Testdaten (die
 // denselben, aber falschen Algorithmus verwenden) fälschlich "funktionierend" ausgesehen hätte.
@@ -10321,7 +10321,90 @@ function timingSafeEqualHex(a, b) {
  * @param {string} passphrase
  * @returns {string}
  */
-function digistore24SignaturBasis(fields, passphrase, ohneGrossKlein = false) {
+// Live-Fehler 05.12.2026: Die "0"-Regel oben war nicht belegt. Die quelloffene Nachbildung des offiziellen Beispiels
+// (GoSuccessHQ/digistore24-ipn, src/Security/Signature.php, [Sekundär]) überspringt nur null/''/false, "0" also NICHT; optional
+// werden Werte per html_entity_decode dekodiert und Keys in Großbuchstaben gewandelt (dann auch so sortiert). Diese Varianten
+// sind zusätzliche Kandidaten; jede verlangt die Passphrase in jedem Paar. Die alte Variante ("0" übersprungen) bleibt zulässig.
+const DIGISTORE24_ENTITAETEN = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ', auml: 'ä', ouml: 'ö', uuml: 'ü', Auml: 'Ä', Ouml: 'Ö', Uuml: 'Ü', szlig: 'ß', euro: '€', copy: '©', reg: '®', trade: '™' };
+function digistore24HtmlDekodieren(v) {
+  return String(v).replace(/&(#x[0-9a-fA-F]+|#\d+|[A-Za-z]+);/g, (ganz, e) => {
+    if (e[0] === '#') {
+      const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ganz;
+    }
+    return Object.prototype.hasOwnProperty.call(DIGISTORE24_ENTITAETEN, e) ? DIGISTORE24_ENTITAETEN[e] : ganz;
+  });
+}
+
+// Offizielle Regel (Digistore24-Beispiel ipn_receiver.php, Funktion digistore_signature, Standardaufruf; beschrieben in
+// docs/digistore24-signatur.md): Felder wie PHP-$_POST (key[sub] → verschachtelt), sha_sign/SHASIGN weg, Schlüssel byteweise
+// mit Groß-/Kleinschreibung sortiert, nur fehlende und "" übersprungen ("0" zählt), kein HTML-Dekodieren, je Paar
+// "key=value"+Passphrase; Array-Felder je Element "key[sub]=value"+Passphrase in Eingangsreihenfolge (leere Elemente zählen).
+function digistore24BytesVergleich(a, b) {
+  const x = new TextEncoder().encode(a), y = new TextEncoder().encode(b);
+  const n = Math.min(x.length, y.length);
+  for (let i = 0; i < n; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return x.length - y.length;
+}
+/** Nachbildung der PHP-Formularauswertung ($_POST) für Namen mit [..]; Map hält die Einfügereihenfolge wie PHP-Arrays. */
+function digistore24PhpFelder(eintraege) {
+  const daten = new Map();
+  const naechsterIndex = (m) => { let max = -1; for (const k of m.keys()) if (/^(0|[1-9]\d*)$/.test(k)) max = Math.max(max, Number(k)); return String(max + 1); };
+  for (const [nameRoh, wert] of eintraege) {
+    let name = String(nameRoh).replace(/^ +/, '');
+    const auf = name.indexOf('[');
+    let basis = auf === -1 ? name : name.slice(0, auf);
+    const segmente = [];
+    if (auf !== -1) {
+      let rest = name.slice(auf);
+      while (rest.startsWith('[')) {
+        const zu = rest.indexOf(']');
+        if (zu === -1) break;
+        segmente.push(rest.slice(1, zu));
+        rest = rest.slice(zu + 1);
+      }
+      if (segmente.length === 0) basis = name.slice(0, auf) + '_' + name.slice(auf + 1); // offene Klammer: PHP macht "_" daraus
+    }
+    basis = basis.replace(/[ .]/g, '_');
+    if (basis === '' || basis === 'sha_sign' || basis === 'SHASIGN') continue;
+    if (segmente.length === 0) { daten.set(basis, String(wert)); continue; }
+    if (!(daten.get(basis) instanceof Map)) daten.set(basis, new Map());
+    let knoten = daten.get(basis);
+    segmente.forEach((s, i) => {
+      const schluessel = s === '' ? naechsterIndex(knoten) : s;
+      if (i === segmente.length - 1) { knoten.set(schluessel, String(wert)); return; }
+      if (!(knoten.get(schluessel) instanceof Map)) knoten.set(schluessel, new Map());
+      knoten = knoten.get(schluessel);
+    });
+  }
+  return daten;
+}
+function digistore24OffizielleBasis(eintraege, passphrase) {
+  const daten = digistore24PhpFelder(eintraege);
+  const keys = [...daten.keys()].sort(digistore24BytesVergleich);
+  let basis = '';
+  const teile = (praefix, m) => { for (const [k, v] of m) { if (v instanceof Map) teile(`${praefix}[${k}]`, v); else basis += `${praefix}[${k}]=${v}${passphrase}`; } };
+  for (const k of keys) {
+    const v = daten.get(k);
+    if (v instanceof Map) teile(k, v);
+    else if (v !== '') basis += `${k}=${v}${passphrase}`;
+  }
+  return basis;
+}
+
+function digistore24SignaturBasis(fields, passphrase, ohneGrossKlein = false, opt = {}) {
+  const { nullMitrechnen = false, htmlDekodieren = false, keysGross = false } = opt;
+  if (nullMitrechnen || htmlDekodieren || keysGross) {
+    const wert = (k) => (htmlDekodieren && fields[k] != null ? digistore24HtmlDekodieren(fields[k]) : fields[k]);
+    const name = (k) => (keysGross ? k.toUpperCase() : k);
+    const ks = Object.keys(fields)
+      .filter(k => k !== 'sha_sign' && k !== 'SHASIGN')
+      .filter(k => { const v = wert(k); return v != null && v !== '' && (nullMitrechnen || v !== '0'); })
+      .sort((a, b) => { const x = name(a), y = name(b); return x < y ? -1 : x > y ? 1 : (a < b ? -1 : a > b ? 1 : 0); });
+    let b = '';
+    for (const k of ks) b += `${name(k)}=${wert(k)}${passphrase}`;
+    return b;
+  }
   // Stufe 2a (h): Die offizielle IPN-Anleitung verlangt Sortierung nach Feldname OHNE Beachtung der Groß-/Kleinschreibung (Q/C-Bericht, "not case sensitive").
   // Bisher: .sort() nach Code-Einheiten (Großbuchstaben vor allen Kleinbuchstaben). Beides gleich, solange alle Namen klein geschrieben sind; Namen wie
   // license_data_KEY1 ändern die Reihenfolge. Gleichstand (nur durch Großschreibung verschieden) bleibt in Code-Einheiten-Reihenfolge, damit das Ergebnis eindeutig ist.
@@ -10348,23 +10431,44 @@ function digistore24SignaturBasis(fields, passphrase, ohneGrossKlein = false) {
  * @param {string} passphrase - aus users/{userId}/webhook_secrets/digistore24, Feld `passphrase`
  * @returns {Promise<{valid: boolean, reason?: string}>}
  */
-async function verifyDigistore24Signature(fields, passphrase) {
+async function verifyDigistore24Signature(fields, passphrase, eintraege = Object.entries(fields)) {
   const receivedSig = fields.sha_sign || fields.SHASIGN;
-  if (!receivedSig) return { valid: false, reason: 'missing_signature' };
+  if (!receivedSig) return { valid: false, reason: 'missing_signature', variante: 'keine' };
 
-  // Stufe 2a (h): erst die dokumentierte Sortierung (ohne Groß-/Kleinschreibung), dann die bisherige (Code-Einheiten). Beide verlangen die Passphrase im Hash:
-  // wer sie nicht kennt, erzeugt in keiner Reihenfolge eine gültige Signatur (kein Sicherheitsverlust, es gibt höchstens zwei Kandidaten). Sind alle Feldnamen
-  // klein geschrieben, sind beide Basen gleich und es wird nur einmal gerechnet.
-  const kandidaten = [digistore24SignaturBasis(fields, passphrase, true)];
-  const alt = digistore24SignaturBasis(fields, passphrase, false);
-  if (alt !== kandidaten[0]) kandidaten.push(alt);
+  // Stufe 2a (h): erst die dokumentierte Sortierung (ohne Groß-/Kleinschreibung), dann die bisherige (Code-Einheiten). Alle Kandidaten verlangen die Passphrase im Hash:
+  // wer sie nicht kennt, erzeugt in keiner Variante eine gültige Signatur (kein Sicherheitsverlust bei einer kleinen festen Kandidatenzahl). Gleiche Basen
+  // werden nur einmal gerechnet. 05.12.2026: zusätzlich "0" mitgerechnet, HTML-dekodiert und Keys groß (siehe digistore24SignaturBasis).
+  const varianten = [
+    ['offiziell', digistore24OffizielleBasis(eintraege, passphrase)],
+    ['mit_null',digistore24SignaturBasis(fields, passphrase, true, { nullMitrechnen: true })],
+    ['mit_null_codeeinheiten', digistore24SignaturBasis(fields, passphrase, false, { nullMitrechnen: true })],
+    ['mit_null_html', digistore24SignaturBasis(fields, passphrase, true, { nullMitrechnen: true, htmlDekodieren: true })],
+    ['mit_null_keys_gross', digistore24SignaturBasis(fields, passphrase, true, { nullMitrechnen: true, keysGross: true })],
+    ['mit_null_keys_gross_html', digistore24SignaturBasis(fields, passphrase, true, { nullMitrechnen: true, keysGross: true, htmlDekodieren: true })],
+    ['ohne_null', digistore24SignaturBasis(fields, passphrase, true)],
+    ['ohne_null_codeeinheiten', digistore24SignaturBasis(fields, passphrase, false)],
+    ['ohne_null_html', digistore24SignaturBasis(fields, passphrase, true, { htmlDekodieren: true })],
+  ];
+  const gesehen = new Set();
   let valid = false;
-  for (const basis of kandidaten) {
+  let variante = 'keine';
+  const empfangen = String(receivedSig).toUpperCase();
+  for (const [name, basis] of varianten) {
+    if (gesehen.has(basis)) continue;
+    gesehen.add(basis);
     const hashBuffer = await crypto.subtle.digest('SHA-512', new TextEncoder().encode(basis));
     const expectedSig = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-    if (timingSafeEqualHex(expectedSig, receivedSig.toUpperCase())) valid = true; // alle Kandidaten prüfen (gleiche Laufzeit unabhängig vom Treffer)
+    if (timingSafeEqualHex(expectedSig, empfangen) && !valid) { valid = true; variante = name; } // alle Kandidaten prüfen (gleiche Laufzeit unabhängig vom Treffer)
   }
-  return { valid, ...(valid ? {} : { reason: 'signature_mismatch' }) };
+  return { valid, variante, ...(valid ? {} : { reason: 'signature_mismatch' }) };
+}
+
+/** Diagnose ohne Inhalte (nur für Testkonten geloggt): Variante, Feldanzahl, Anzahl "0"-Felder, ob sha_sign 128 Zeichen hat. */
+function digistore24SignaturDiagnose(fields, sigCheck) {
+  const keys = Object.keys(fields).filter(k => k !== 'sha_sign' && k !== 'SHASIGN');
+  const nullFelder = keys.filter(k => fields[k] === '0').length;
+  const sig = String(fields.sha_sign || fields.SHASIGN || '');
+  return `Digistore24-Signaturdiagnose variante=${sigCheck.variante || 'keine'} felder=${keys.length} null_felder=${nullFelder} sig_laenge_128=${sig.length === 128 ? 'ja' : 'nein'}`;
 }
 
 // Nur diese (normalisiert kleingeschriebenen) Event-Werte lösen eine Buchung aus — `on_payment`
@@ -10457,7 +10561,8 @@ async function handleDigistore24Webhook(request, url, env, cors) {
     // transaction_id-Prüfung (der Test hat keine), schreibt nichts, braucht daher keine Signatur.
     if (eventRaw === 'connection_test') return ipnOk(cors, 200, 'verbindungstest');
 
-    const sigCheck = await verifyDigistore24Signature(fields, passphrase);
+    const sigCheck = await verifyDigistore24Signature(fields, passphrase, [...new URLSearchParams(rawBody)]);
+    if (istTestkonto(env, userId)) console.log(digistore24SignaturDiagnose(fields, sigCheck), 'userId=', kurz(userId)); // nur Testkonten, keine Werte
     if (!sigCheck.valid) {
       console.warn('Digistore24-Webhook Signaturprüfung fehlgeschlagen:', sigCheck.reason, 'userId=', kurz(userId));
       return ipnFehler(cors, 400, 'invalid signature', true);
