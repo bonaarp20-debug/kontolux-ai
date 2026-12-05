@@ -9,6 +9,7 @@
 import { POSITIVLISTE } from './plattformbericht-positivliste-daten.js';
 import { NEGATIVLISTE } from './plattformbericht-negativliste-daten.js';
 import { PLATTFORMEN_V6, PROFIL_V6_NACH_ID, POSITIVLISTE_V6_PROFILE, UNGEPRUEFT_FASSUNGEN } from './plattformbericht-profile-v6-daten.js';
+import { einnahmeSatzFormFehler } from './plattformbericht-satz-form.js';
 import { AKTIONEN_ZEILEN, FELDER_ZEILEN_AKTIONEN, PFLICHT_ZEILEN_AKTIONEN, zeilenAnfragePruefen, LOKAL_CODES } from './plattformbericht-zeilen-form.js';
 
 export const ZEILEN_MAX = 2000;
@@ -273,7 +274,8 @@ function tageListe(l, feld) {
 }
 function bestaetigungenPruefen(b) {
   if (!istObj(b)) return fe('FORM', 'bestaetigungen');
-  if (nurSchluessel(b, ['gebuehr_steuerart', 'einnahme_fehlt', 'erstattung_tag', 'rueckbuchungen']) !== undefined) return unbekannt('bestaetigungen');
+  if (nurSchluessel(b, ['gebuehr_steuerart', 'einnahme_fehlt', 'erstattung_tag', 'rueckbuchungen', 'einnahme_satz']) !== undefined) return unbekannt('bestaetigungen');
+  if (einnahmeSatzFormFehler(b.einnahme_satz) !== null) return fe('FORM', 'bestaetigungen'); // Vertrag v8: Satzfrage (Wert und Fassung aus fester Liste)
   if (b.gebuehr_steuerart !== undefined) {
     const g = b.gebuehr_steuerart;
     if (!istObj(g)) return fe('FORM', 'bestaetigungen');

@@ -231,6 +231,7 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   const { k3 = false, mehrzweckBestaetigt = false, p123Bestaetigt = false, geschwister = null, einlSaldo = null, einlUeberBestaetigt = false } = kontext; // Phase 2 W6; Integration CS S-7
   const { k24 = false, steuerfreiBestaetigt = false, spendeNameBetrag = false, spendeKeinAnspruch = false } = kontext; // PHASE2-L2 K2.4
   const { awAn = false, awNachweis = false, awZm = false, awGlobalE = false } = kontext; // Phase 2 W9; CU S-1
+  const satzfrage = istObjekt(kontext.satzfrage) ? kontext.satzfrage : null; // Vereinfachter Berichtsimport (Vertrag v8): Antwort auf die Satzfrage beim Buchen, nur über deps des Workers, nie aus dem Body
   const aw = angaben.ausland_ware !== undefined ? angaben.ausland_ware : null;
   const awArt = aw ? AW_ARTEN[aw.art] : null;
   const { profil, zeit, anfrage_id: anfrageId, festPerioden = [], kernOptionen, pdGrund = null, updateTimeErwartet = null, vorschau = false, nurNutzerwerte = false, kuBestaetigt = false, abweichungBestaetigt = false, datumAbweichungBestaetigt = false, landBestaetigt = false, bericht: berichtPruefung = null, doppelt = null, doppeltAnderer = false, anbieterBestaetigt = false } = kontext;
@@ -535,6 +536,7 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
     quelle_vorbelegung: plattformPos.length ? 'plattform' : null, abweichungen, ...(ustNiedriger ? { abweichung_bestaetigt: true } : {}), ...(datumAbweichung ? { datum_abweichung_bestaetigt: true, referenz_datum: referenz } : {}), ...(hinweisAusland ? { hinweis_ausland_ungeprueft: true } : {}),
     ...(berichtOk ? { bericht_sammelbeleg: true, bericht_tag: bericht.tag, ...(landUnbekannt ? { land_unbekannt_bestaetigt: true } : {}), ...(geb ? { gebuehr_steuerart_gewaehlt: angaben.gebuehr_steuerart } : {}), ...(anbieterAusland ? { anbieter_ausland_bestaetigt: true, anbieter_land: anbieterLand } : {}), ...(einnahmeOk && bericht.netzBestaetigt ? { einzelbelege_bestaetigt: true } : {}) } : {}),
     ...(doppeltAktiv && doppeltNetz ? { doppelt_anderer_verkauf_bestaetigt: true } : {}),
+    ...(satzfrage && einnahmeOk ? { bericht_satzfrage: { wert: satzfrage.wert, text_version: satzfrage.text_version, am: satzfrage.am } } : {}),
     legacy_vorher: { mwst_satz: vorherWert('mwst_satz'), betrag_netto: vorherWert('betrag_netto'), datum: vorherWert('datum'), ust_unklar: vorherWert('ust_unklar'), buchungstext: vorherWert('buchungstext'), ...(kat !== undefined ? { kategorie: vorherWert('kategorie') } : {}), ...Object.fromEntries(Object.keys(dokNeu).map((f) => [f, vorherWert(f)])) },
     vorher_schema_version: d.schema_version === 2 ? 2 : 1,
     ...(gespeichert ? { vorher_steuer: gespeichert } : {}),
@@ -583,7 +585,7 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
       geschwisterWrite = schreibe.anlegen(dokPfad(uid, sid), { ...dG, createdAt: zeitstempel(dG.createdAt), schema_version: 2, steuer: stG }); // KASSE-P1b: echter Zeitstempel (App liest .toDate())
     } catch { return nein('kern_fehler'); }
   }
-  return { code: 'geklaert', geschwisterWrite, geschwister_id: neuG ? sid : null, geschwister_steuerfall: neuG ? ntArt.steuerfall : null, write, sperrDok: dok, steuerfall: steuer.steuerfall, saetze: ergebnisPos.map((p) => p.satz_bp), abweichungen: abweichungen.length, abweichungenListe: abweichungen, ku, pdGrund, hinweisAusland, bericht: berichtOk, warnung14: warn14 };
+  return { code: 'geklaert', geschwisterWrite, geschwister_id: neuG ? sid : null, geschwister_steuerfall: neuG ? ntArt.steuerfall : null, write, sperrDok: dok, steuerfall: steuer.steuerfall, saetze: ergebnisPos.map((p) => p.satz_bp), abweichungen: abweichungen.length, abweichungenListe: abweichungen, ku, pdGrund, hinweisAusland, bericht: berichtOk, warnung14: warn14, satzfrage: satzfrage && einnahmeOk ? satzfrage.wert : null };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -789,6 +791,7 @@ export async function regelBelegKlaeren(body, env, cors = {}, deps = {}) {
       k3, mehrzweckBestaetigt: k3 && body.mehrzweck_bestaetigt === true, p123Bestaetigt: k3 && body.paragraf_12_3_bestaetigt === true, geschwister,
       k24, steuerfreiBestaetigt: k24 && body.steuerfrei_bestaetigt === true, spendeNameBetrag: k24 && body.spende_name_betrag_bekannt === true, spendeKeinAnspruch: k24 && body.spende_kein_eigener_anspruch === true,
       awAn, awNachweis: awAn && body.nachweis_bestaetigt === true, awZm: awAn && body.zm_bestaetigt === true, awGlobalE: awAn && body.global_e_bestaetigt === true,
+      satzfrage: istObjekt(deps.berichtSatzfrage) ? deps.berichtSatzfrage : null, // Vertrag v8: nur der Bericht-Import setzt das (regel/plattformbericht-satz.js)
       einlSaldo: k3 && istObjekt(body.angaben) && Number.isSafeInteger(body.angaben.einloesung_cent) ? await gutscheinSaldo(fs, uid, id) : null, einlUeberBestaetigt: k3 && body.einloesung_ueber_verkauf_bestaetigt === true };
     let e = klaerungBauen(uid, id, dok, body.angaben, kontext);
     let versand = body.versand ? versandVorschlag({ versand_brutto_cent: body.versand.brutto_cent, ware: body.versand.ware }) : null;
@@ -809,7 +812,7 @@ export async function regelBelegKlaeren(body, env, cors = {}, deps = {}) {
     if (e.code === 'vorschau') return antwort({ ok: true, code: 'vorschau', beleg_id: id, update_time: dok.updateTime, vorschau: e.vorschau, ...(versand ? { versand_vorschlag: versand } : {}) }, 200, cors);
     const audit = await auditSchreibvorgaenge(uid, docs.get(kopfPfad(uid)), {
       aktion: 'beleg_klaeren', ziel: body.anfrage_id, vorher: { steuer: istObjekt(dok.daten.steuer) ? dok.daten.steuer : null, mwst_satz: dok.daten.mwst_satz ?? null }, nachher: { beleg_id: id }, zeit,
-      details: { weg: 'beleg_klaeren', beleg_id: id, steuerfall: e.steuerfall, saetze: e.saetze, abweichungen: e.abweichungen, ...(e.ku ? { ku_einnahme: true } : {}), ...(e.pdGrund ? { nur_nutzerwerte: true } : {}), ...(e.bericht ? { bericht_sammelbeleg: true } : {}), ...(e.geschwister_id ? { geschwister_id: e.geschwister_id, geschwister_steuerfall: e.geschwister_steuerfall } : {}) },
+      details: { weg: 'beleg_klaeren', beleg_id: id, steuerfall: e.steuerfall, saetze: e.saetze, abweichungen: e.abweichungen, ...(e.ku ? { ku_einnahme: true } : {}), ...(e.pdGrund ? { nur_nutzerwerte: true } : {}), ...(e.bericht ? { bericht_sammelbeleg: true } : {}), ...(e.satzfrage ? { bericht_satzfrage: e.satzfrage } : {}), ...(e.geschwister_id ? { geschwister_id: e.geschwister_id, geschwister_steuerfall: e.geschwister_steuerfall } : {}) },
     });
     await fs.commit([e.write, ...(e.geschwisterWrite ? [e.geschwisterWrite] : []), ...audit.writes]); // W6: Original, Geschwister und Audit in einem Commit
     return antwort({ ok: true, code: 'geklaert', beleg_id: id, steuerfall: e.steuerfall, abweichungen: e.abweichungenListe, ...(e.hinweisAusland ? { hinweis_ausland_ungeprueft: true } : {}), ...(e.ku ? { warnung_14c: e.warnung14 } : {}), ...(versand ? { versand_vorschlag: versand } : {}), ...(e.geschwister_id ? { geschwister_id: e.geschwister_id, geschwister_steuerfall: e.geschwister_steuerfall } : {}) }, 200, cors);

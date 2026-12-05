@@ -30,6 +30,7 @@ import {
 } from './plattformbericht-daten.js';
 import { aktionNachtrag, aktionZurueckziehen, aktionAuszahlungBank, aktionMonatVollstaendig, aktionEinstellungen, istWiderruf } from './plattformbericht-aktionen.js';
 import { FEATURE_ZEILEN, FEATURE_EINZELRUECKNAHME } from './plattformbericht-zeilen-form.js';
+import { einnahmeSatzAnwenden } from './plattformbericht-satz.js';
 import { aktionZeileVorschau, aktionZeileEntscheiden, aktionZeilenAusnehmen, aktionZeileZuruecknehmen } from './plattformbericht-zeilen.js';
 
 export const PLATTFORMBERICHT_PFAD = '/plattformbericht';
@@ -449,6 +450,7 @@ async function vorschau(c) {
   if (harte.length) return planFehlerAntwort(harte[0], c, plan, { vorschau: true });
   return antwort({
     ok: true, ...profilAntwort(c), import_id: plan.import_id, tag: plan.tag, teil: plan.teil, teile: plan.teile,
+    steuerstatus: k.steuerstatus, // Vertrag v8: welche Frage die App stellt (Satz bei Regelbesteuerung, Bestätigung bei Kleinunternehmern); ältere Apps lesen das Feld nicht
     zeilen: { gesamt: plan.zeilen.gesamt, neu: plan.zeilen.neu, schon_gebucht: plan.zeilen.schon_gebucht },
     klassen: plan.klassen, deckung: plan.deckung, belege_geplant: plan.belege_geplant, gebuehren_offen: gebuehrenOffenAnreichern(plan, k), gebuehr_erwartet: plan.gebuehr_erwartet, hinweise: plan.hinweise,
     pruefen: plan.pruefen, regeln_angewandt: plan.regeln_angewandt, auszahlungen: plan.auszahlungen, summenprobe: plan.summenprobe, paket_vorschau: plan.paket_vorschau,
@@ -589,13 +591,19 @@ async function buchen(c) {
   return {
     writes, warteMs,
     daten: { belege: belegDokumente.map((b) => ({ beleg_id: b.id, bericht_art: b.daten.bericht_art, summe_cent: plan.belege.find((x) => x.beleg_id === b.id).summe_cent })), pakete: neuPakete, protokoll_status: protokoll.status },
-    erfolg: () => antwort({
+    erfolg: async () => {
+      // Vertrag v8: Antwort auf die Satzfrage nach dem Tages-Commit über den Klärungsweg (regel/plattformbericht-satz.js); ohne Feld (alte App) nichts davon, Antwort wie bisher
+      const es = a.bestaetigungen && a.bestaetigungen.einnahme_satz;
+      const satz = es ? await einnahmeSatzAnwenden({ c, antwortWert: es, importId: importIdWert, belege: plan.belege.filter((b) => b.bericht_art === 'einnahme' && belegDokumente.some((x) => x.id === b.beleg_id)).map((b) => ({ beleg_id: b.beleg_id, land: b.land, tag: a.tag, summe_cent: b.summe_cent })) }) : null;
+      return antwort({
       ok: true, ...profilAntwort(c), ergebnis, ...(plan.ausgenommen ? { ausgenommen: true } : {}), import_id: importIdWert, tag: a.tag, teil: a.teil, teile: a.teile, pakete: neuPakete,
       belege: belegDokumente.map((b) => ({ beleg_id: b.id, bericht_art: b.daten.bericht_art, summe_cent: plan.belege.find((x) => x.beleg_id === b.id).summe_cent })),
       zeilen: { neu: zeilenNeu.length, schon_gebucht: plan.zeilen.schon_gebucht, offen: plan.zeilen.offen, pruefen: plan.zeilen.pruefen },
       gebuehren_offen: gebuehrenOffenAnreichern(plan, k), offene_rueckbuchungen: plan.offene_rueckbuchungen, hinweise: plan.hinweise, auszahlungen: auszahlungenAntwort,
       protokoll: { status: protokoll.status, tage_gebucht: protokoll.tage_gebucht.length, tage_erwartet: protokoll.tage_erwartet.length },
-    }, 200, cors),
+      ...(satz ? { einnahme_satz: satz } : {}),
+    }, 200, cors);
+    },
   };
 }
 
