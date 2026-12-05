@@ -144,5 +144,6 @@ export function zeilenAnfragePruefen(aktion, a, h) {
   if (aktion === 'zeile_zuruecknehmen') return a.bestaetigt === true ? null : fe('FORM', 'bestaetigt'); // PHASE2-L2 Punkt 3
   if (a.entscheidung !== undefined) { const f = entscheidungPruefen(a.entscheidung, { streng: aktion === 'zeile_entscheiden' }); if (f) return f; }
   if (a.bestaetigungen !== undefined) { const b = h.bestaetigungenPruefen(a.bestaetigungen); if (b) return b; }
+  if (a.bestaetigungen !== null && typeof a.bestaetigungen === 'object' && a.bestaetigungen.einnahme_satz !== undefined) return fe('FORM', 'bestaetigungen'); // Vertrag v8: Satzfrage nur bei buchen (hier würde sie protokolliert, aber nie angewandt)
   return null;
 }

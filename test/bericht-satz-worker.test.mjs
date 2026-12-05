@@ -195,3 +195,11 @@ test('Vorschau nennt den Steuerstatus des Tages (für die Frage in der App)', as
   const fs2 = welt({ config: MIT(), profil: PROFIL_KU, steuerart: 'UNKLAR' });
   assert.equal((await ruf(fs2, anfrage('vorschau', [z1(), z2()]))).j.steuerstatus, 'ku');
 });
+
+test('Gegenlesung: einnahme_satz gilt nur für buchen; zeile_vorschau und zeile_entscheiden lehnen es ab (sonst stünde die Antwort im Protokoll, ohne dass geklärt wird)', async () => {
+  const { zeilenAnfragePruefen } = await import('../regel/plattformbericht-zeilen-form.js');
+  const h = { HEX32: /^[0-9a-f]{32}$/, istTag: () => true, bestaetigungenPruefen: () => null };
+  const a = { import_id: 'a'.repeat(32), tag: TAG, z: 'b'.repeat(32), bestaetigungen: { einnahme_satz: satz('DE_19') } };
+  for (const aktion of ['zeile_vorschau', 'zeile_entscheiden']) assert.deepEqual(zeilenAnfragePruefen(aktion, a, h), { code: 'FORM', feld: 'bestaetigungen' }, aktion);
+  assert.equal(zeilenAnfragePruefen('zeile_vorschau', { ...a, bestaetigungen: {} }, h), null);
+});

@@ -1,6 +1,6 @@
 vertrag_version: 8
 basis_version: 7
-sha256_inhalt: 50e6bbb33d6cb375cad4910fcbc557c53fb0a38e3fd9a549a38b81899f576b02
+sha256_inhalt: afecc7280ec5596139e97d927d229995e11106a15bfa6125ad3b6d814cabc70b
 stand: 2026-12-05
 
 # Datenvertrag Bericht-Import, Ergänzung Version 8 (Satzfrage beim Buchen)
@@ -18,7 +18,7 @@ Einnahmen aus einem Bericht ohne Webhook-Gegenstück (Klasse `fehlt_im_webhook`)
 | `einnahme_satz.wert` | Text | `DE_19`, `DE_7` (Regelbesteuerung: „Alle mit 19 % / 7 % an Kunden in Deutschland“), `KU` (Kleinunternehmer: „Als Kleinunternehmer-Einnahmen ohne Umsatzsteuer buchen“, mit dem Warnhinweis § 14c), `OFFEN` („Gemischt oder weiß ich nicht (später klären)“ bzw. „Später klären“) |
 | `einnahme_satz.text_version` | Text | Fassung des gezeigten Fragetextes, nur aus fester Liste im Worker (heute `bericht-satz-v1`). Neue Fassung: zuerst den Worker erweitern, dann die App |
 
-Weitere Schlüssel, unbekannte Werte oder Fassungen: `400 FORM` (`feld: 'bestaetigungen'`), nichts geschrieben. Ohne das Feld (ältere App) gilt Version 7 unverändert: Antwort, Protokoll, Belege und Beleg-IDs sind byte-gleich.
+Weitere Schlüssel, unbekannte Werte oder Fassungen: `400 FORM` (`feld: 'bestaetigungen'`), nichts geschrieben. In `zeile_vorschau` und `zeile_entscheiden` (Version 7) ist das Feld nicht erlaubt: `400 FORM` (`feld: 'bestaetigungen'`), weil es dort nie angewandt würde. Ohne das Feld (ältere App) gilt Version 7 unverändert: Antwort, Protokoll, Belege und Beleg-IDs sind byte-gleich.
 
 Die App sendet das Feld nur für Teile, deren Vorschau einen Einnahme-Sammelbeleg plant, und nur mit dem Wert zum Steuerstatus des Tages (`regel`: `DE_19`, `DE_7`, `OFFEN`; `ku`: `KU`, `OFFEN`). Nichts ist vorausgewählt; ohne Antwort ist „Jetzt buchen“ gesperrt.
 
