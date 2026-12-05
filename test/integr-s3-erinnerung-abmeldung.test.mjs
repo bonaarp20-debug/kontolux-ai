@@ -125,7 +125,7 @@ async function workerWelt({ config = CONFIG_AN, jetzt = JETZT, gesperrt = false,
   return { w, env, resend, ende };
 }
 const worker = async () => (await import('../worker.js')).default;
-// Der Cron-Lauf mit echten (erfundenen) Anbieterangaben; die Standardkonstante trägt PLATZHALTER und sendet seit BB-M2 nicht
+// Der Cron-Lauf mit erfundenen Anbieterangaben (Tests unabhängig von der Standardkonstante)
 const cronMitAnbieter = async (env) => (await import('../worker.js')).berichtErinnerungCron(env, TEST_ANBIETER);
 const ctx = { waitUntil() {}, passThroughOnException() {} };
 const BASIS = 'https://kontolux-main.jonadrews012.workers.dev';
@@ -223,10 +223,15 @@ test('Route: andere Methoden werden nicht angenommen, Antworten tragen keine Per
   } finally { ende(); }
 });
 
-test('Worker-Cron "0 3 * * *" über scheduled mit der Standardkonstante (PLATZHALTER): keine Mail, kein Merker (BB-M2)', async () => {
+test('Worker-Cron "0 3 * * *" über scheduled mit der Standardkonstante (echte Anbieterangaben): Mail mit Anbieter, Anschrift und Abmeldelink, Merker gesetzt', async () => {
   const { w, env, resend, ende } = await workerWelt();
   try { await (await worker()).scheduled({ cron: '0 3 * * *' }, env, ctx); } finally { ende(); }
-  assert.equal(resend.filter((m) => /Auszahlungsbericht/.test(m.subject)).length, 0);
-  assert.equal(w.fs.lies(KONTO(uidN(1)))[MERKER], undefined);
-  assert.equal(w.fs.lies(KONTO(uidN(2)))[MERKER], undefined);
+  const mails = resend.filter((m) => /Auszahlungsbericht/.test(m.subject));
+  assert.equal(mails.length, 2);
+  for (const m of mails) {
+    assert.match(m.html, /Kontolux AI · Jona Drews · Herrman-Bote-Str\. 5, 23879 Mölln · /);
+    assert.match(m.html, /bericht-erinnerung-abmelden\?t=/);
+  }
+  assert.ok(w.fs.lies(KONTO(uidN(1)))[MERKER]);
+  assert.ok(w.fs.lies(KONTO(uidN(2)))[MERKER]);
 });

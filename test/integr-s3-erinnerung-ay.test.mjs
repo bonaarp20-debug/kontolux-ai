@@ -9,24 +9,32 @@ import { erzeugeTestEnv } from './harness.mjs';
 // ── B-M3: Anbieterkennzeichnung ──────────────────────────────────────────────────────────────────────────
 test('B-M3 Mail trägt Anbietername, Anschrift und den Impressum-Link aus der Konstante (maskiert), nicht mehr nur eine Marke', () => {
   const { html } = erinnerungMail({ monat: '2026-10', plattformen: ['stripe'], link: 'https://example.com/x', anbieter: { name: 'A & B <GmbH>', anschrift: 'Weg 1, 10115 Berlin', impressum: 'https://kontolux-ai.de/impressum' } });
-  assert.match(html, /Anbieter: A &amp; B &lt;GmbH&gt;, Weg 1, 10115 Berlin/);
+  assert.match(html, /Kontolux AI · A &amp; B &lt;GmbH&gt; · Weg 1, 10115 Berlin · /);
   assert.match(html, /href="https:\/\/kontolux-ai\.de\/impressum"/);
-  assert.match(html, />https:\/\/kontolux-ai\.de\/impressum</);
+  assert.match(html, />kontolux-ai\.de\/impressum</);
   assert.doesNotMatch(html, /<GmbH>/);
 });
 
-test('B-M3 Standardkonstante: Impressum-Link der Landing, Name und Anschrift ausdrücklich als PLATZHALTER für den Anwalt markiert; Lauf und Mail verwenden sie, wenn nichts anderes übergeben wird', async () => {
+test('B-M3 Standardkonstante: echte Anbieterangaben wie im Impressum (Zustimmung Jona 04./05.12., CP Empfehlung e), kein PLATZHALTER; der Lauf ohne Angabe sendet damit', async () => {
   assert.equal(ANBIETER.impressum, 'https://kontolux-ai.de/impressum');
-  assert.match(ANBIETER.name, /PLATZHALTER/); assert.match(ANBIETER.anschrift, /PLATZHALTER/);
+  assert.equal(ANBIETER.datenschutz, 'https://kontolux-ai.de/datenschutz');
+  assert.equal(ANBIETER.name, 'Jona Drews');
+  assert.equal(ANBIETER.anschrift, 'Herrman-Bote-Str. 5, 23879 Mölln');
+  assert.equal(ANBIETER.email, 'info@kontolux-ai.de');
+  assert.doesNotMatch(JSON.stringify(ANBIETER), /PLATZHALTER/i);
   assert.ok(Object.isFrozen(ANBIETER));
-  assert.match(erinnerungMail({ monat: '2026-10', plattformen: ['stripe'], link: 'https://example.com/x' }).html, /PLATZHALTER Name des Anbieters/);
+  const { html } = erinnerungMail({ monat: '2026-10', plattformen: ['stripe'], link: 'https://example.com/abmelden?t=x' });
+  assert.match(html, /Kontolux AI · Jona Drews · Herrman-Bote-Str\. 5, 23879 Mölln · <a href="mailto:info@kontolux-ai\.de"[^>]*>info@kontolux-ai\.de<\/a>/);
+  assert.match(html, /Impressum: <a href="https:\/\/kontolux-ai\.de\/impressum"[^>]*>kontolux-ai\.de\/impressum<\/a> · Datenschutz: <a href="https:\/\/kontolux-ai\.de\/datenschutz"[^>]*>kontolux-ai\.de\/datenschutz<\/a>/);
+  assert.match(html, /Du bekommst diese E-Mail, weil du die Erinnerung an fehlende Plattformberichte eingeschaltet hast\. Abmelden: <a href="https:\/\/example\.com\/abmelden\?t=x"[^>]*>Abmelden<\/a> \(wirkt sofort\)/);
   const w = welt();
   await lauf(w);
-  assert.match(w.mails[0].html, /Anbieter: ERFUNDEN Beispielanbieter GmbH, Musterstraße 1, 12345 Musterstadt\. Impressum: .*kontolux-ai\.de\/impressum/);
+  assert.match(w.mails[0].html, /Kontolux AI · ERFUNDEN Beispielanbieter GmbH · Musterstraße 1, 12345 Musterstadt · .*info@kontolux-ai\.de/);
   const w2 = welt();
   const r2 = await erinnerungLauf({ token: 'T', fetchFn: w2.fs.fetchFn, heute: '2026-11-10', jetzt: JETZT, adresse: w2.adresse, sende: w2.sende, schluessel: SCHLUESSEL });
-  assert.equal(r2.abbruch, 'anbieter_fehlt', 'ohne Angabe gilt die Konstante, und mit PLATZHALTER wird nicht gesendet (BB-M2)');
-  assert.equal(w2.mails.length, 0);
+  assert.equal(r2.abbruch, null, 'ohne Angabe gilt die Konstante, und die ist vollständig');
+  assert.ok(w2.mails.length > 0);
+  assert.match(w2.mails[0].html, /Jona Drews · Herrman-Bote-Str\. 5, 23879 Mölln/);
 });
 
 // ── B-N1: Text passt zur Bedingung ("nicht vollständig") ─────────────────────────────────────────────────
@@ -194,18 +202,6 @@ test('B-N4 Worker-Cron: Resend antwortet 429: Merker zurückgenommen, kein Fehle
 });
 
 // ── BB-M2: kein Versand mit Platzhalter oder leeren Anbieterangaben ──────────────────────────────────────
-test('BB-M2 Standardkonstante (PLATZHALTER) mit Schalter an: abbruch anbieter_fehlt, keine Mail, kein Merker, keine Firestore-Abfrage über die Konfiguration hinaus', async () => {
-  const w = welt({ konten: 2 });
-  const vorher = JSON.stringify([...w.fs.docs.entries()]);
-  const { ergebnis, zeilen } = await mitKonsole(() => erinnerungLauf({ token: 'T', fetchFn: w.fs.fetchFn, heute: '2026-11-10', jetzt: JETZT, adresse: w.adresse, sende: w.sende, schluessel: SCHLUESSEL }));
-  assert.equal(ergebnis.abbruch, 'anbieter_fehlt');
-  assert.equal(ergebnis.gesendet, 0);
-  assert.equal(w.mails.length, 0);
-  assert.equal(w.gesendetAn.length, 0);
-  assert.equal(JSON.stringify([...w.fs.docs.entries()]), vorher, 'nichts geschrieben, kein Merker');
-  assert.ok(zeilen.some((z) => /Anbieterangaben fehlen/.test(z)));
-});
-
 test('BB-M2 Platzhalter nur im Namen, nur in der Anschrift (auch klein geschrieben) oder leere/fehlende Angaben: Abbruch; echte Angaben: Versand wie bisher', async () => {
   const faelle = [
     { ...TEST_ANBIETER, name: 'PLATZHALTER Name' }, { ...TEST_ANBIETER, anschrift: 'Platzhalter Anschrift' },
