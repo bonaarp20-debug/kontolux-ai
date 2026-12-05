@@ -10349,7 +10349,10 @@ function digistore24BytesVergleich(a, b) {
 /** Nachbildung der PHP-Formularauswertung ($_POST) für Namen mit [..]; Map hält die Einfügereihenfolge wie PHP-Arrays. */
 function digistore24PhpFelder(eintraege) {
   const daten = new Map();
-  const naechsterIndex = (m) => { let max = -1; for (const k of m.keys()) if (/^(0|[1-9]\d*)$/.test(k)) max = Math.max(max, Number(k)); return String(max + 1); };
+  // Nächster freier Index für key[] je Map als Zähler (wie PHP nNextFreeElement), nicht jedes Mal alle Schlüssel durchsuchen (sonst quadratisch).
+  const zaehler = new WeakMap();
+  const merkeIndex = (m, k) => { if (/^(0|[1-9]\d*)$/.test(k) && k.length < 16) zaehler.set(m, Math.max(zaehler.get(m) ?? 0, Number(k) + 1)); };
+  const naechsterIndex = (m) => String(zaehler.get(m) ?? 0);
   for (const [nameRoh, wert] of eintraege) {
     let name = String(nameRoh).replace(/^ +/, '');
     const auf = name.indexOf('[');
@@ -10372,6 +10375,7 @@ function digistore24PhpFelder(eintraege) {
     let knoten = daten.get(basis);
     segmente.forEach((s, i) => {
       const schluessel = s === '' ? naechsterIndex(knoten) : s;
+      merkeIndex(knoten, schluessel);
       if (i === segmente.length - 1) { knoten.set(schluessel, String(wert)); return; }
       if (!(knoten.get(schluessel) instanceof Map)) knoten.set(schluessel, new Map());
       knoten = knoten.get(schluessel);
@@ -10422,6 +10426,8 @@ function digistore24SignaturBasis(fields, passphrase, ohneGrossKlein = false, op
   return basis;
 }
 
+const DIGISTORE24_MAX_FELDER = 1000; // wie PHP max_input_vars
+
 /**
  * Verifiziert eine Digistore24-IPN-Signatur (SHA-512, siehe digistore24SignaturBasis) rein mit Web
  * Crypto. Anders als Stripes HMAC ist das kein Secret-Key-Verfahren, sondern ein einfacher Hash
@@ -10434,6 +10440,9 @@ function digistore24SignaturBasis(fields, passphrase, ohneGrossKlein = false, op
 async function verifyDigistore24Signature(fields, passphrase, eintraege = Object.entries(fields)) {
   const receivedSig = fields.sha_sign || fields.SHASIGN;
   if (!receivedSig) return { valid: false, reason: 'missing_signature', variante: 'keine' };
+  // Feldgrenze wie PHP max_input_vars (1000, ohne sha_sign/SHASIGN): darüber ablehnen, bevor irgendein Kandidat gerechnet wird.
+  const feldAnzahl = eintraege.filter(([k]) => k !== 'sha_sign' && k !== 'SHASIGN').length;
+  if (feldAnzahl > DIGISTORE24_MAX_FELDER) return { valid: false, reason: 'too_many_fields', variante: 'keine' };
 
   // Stufe 2a (h): erst die dokumentierte Sortierung (ohne Groß-/Kleinschreibung), dann die bisherige (Code-Einheiten). Alle Kandidaten verlangen die Passphrase im Hash:
   // wer sie nicht kennt, erzeugt in keiner Variante eine gültige Signatur (kein Sicherheitsverlust bei einer kleinen festen Kandidatenzahl). Gleiche Basen

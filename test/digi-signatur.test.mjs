@@ -84,3 +84,23 @@ test('offizielle Regel mit Array-Feldern: Basis von Hand (Groß/klein sortiert, 
   assert.match(z[0], /variante=offiziell/);
   assert.equal(belege('digistore24_webhook').length, 1);
 });
+
+test('Feldgrenze 1000 (wie PHP max_input_vars): mehr Felder werden vor jeder Rechnung abgelehnt, auch 50000 a[] schnell', async () => {
+  start();
+  const viele = Array.from({ length: 50000 }, (_, i) => ['a[]', String(i)]);
+  const t0 = Date.now();
+  const r = await post('digistore24', new URLSearchParams([...Object.entries(kauf), ...viele, ['sha_sign', 'A'.repeat(128)]]).toString(), { 'Content-Type': 'application/x-www-form-urlencoded' });
+  assert.equal(r.status, 400);
+  assert.ok(Date.now() - t0 < 3000, `zu langsam: ${Date.now() - t0} ms`);
+  start();
+  const genau = Array.from({ length: 1000 - Object.keys(kauf).length }, (_, i) => ['a[]', String(i)]);
+  const roh = [...Object.entries(kauf), ...genau];
+  const P = PASS;
+  const aTeil = genau.map(([, v], i) => `a[${i}]=${v}${P}`).join('');
+  const ks = [...Object.keys(kauf), 'a'].sort();
+  const voll = ks.map((k) => (k === 'a' ? aTeil : `${k}=${kauf[k]}${P}`)).join('');
+  const sig = crypto.createHash('sha512').update(voll).digest('hex').toUpperCase();
+  const ok = await post('digistore24', new URLSearchParams([...roh, ['sha_sign', sig]]).toString(), { 'Content-Type': 'application/x-www-form-urlencoded' });
+  assert.equal(ok.status, 200, 'genau 1000 Felder (ohne sha_sign) bleiben zulässig');
+  assert.equal(belege('digistore24_webhook').length, 1);
+});
