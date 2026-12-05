@@ -10474,6 +10474,8 @@ async function verifyCopecartSignature(rawBody, signatureHeader, secret) {
  * @returns {object}
  */
 const COPECART_ERSTATTUNG_EVENTS = new Set(['payment.refunded', 'payment.charged_back']);
+// Typen der IPN-Doku v1.6.7, die bewusst nichts buchen (payment.trial nur ohne payment_status 'paid'); payment.recurring.upcoming fehlt hier absichtlich (ungeklärt, wird protokolliert)
+const COPECART_BEKANNT_OHNE_BUCHUNG = new Set(['payment.trial', 'payment.failed', 'payment.pending', 'payment.recurring.cancelled']);
 
 /**
  * Stufe 2a (a): Zahlungsdatum einer CopeCart-IPN als Date. Vorher las new Date() eine Angabe ohne Zeitzone als UTC: "2026-06-25 23:30:00" landete in Berlin am 26.06.,
@@ -10573,7 +10575,12 @@ async function handleCopecartWebhook(request, url, env, cors) {
     const istZahlung = eventType === 'payment.made' || (eventType === 'payment.trial' && event.payment_status === 'paid');
     // Alles andere (pending, failed, recurring.cancelled, …) ist keine Buchung — trotzdem "OK",
     // sonst wiederholt CopeCart den Aufruf 10× in 3 Stunden.
-    if (!istZahlung && !istErstattung) return ipnOk(cors);
+    if (!istZahlung && !istErstattung) {
+      // Antwort unverändert "OK". Nur Protokoll (05.12.2026, Bericht DC C-S2/C-S5): payment.recurring.upcoming (ob Folgeraten zusätzlich als payment.made kommen,
+      // ist ungeklärt) und in der IPN-Doku v1.6.7 nicht genannte Typen (z. B. payment.charge_back aus einem Plugin) sollen nicht spurlos verschwinden.
+      if (!COPECART_BEKANNT_OHNE_BUCHUNG.has(eventType)) console.warn('CopeCart-IPN nicht gebucht, zu prüfen: event_type=', eventType.slice(0, 60), 'userId=', kurz(userId));
+      return ipnOk(cors);
+    }
 
     // Testzahlungen nie als echte Einnahme buchen.
     if (event.test_payment === true || event.test_payment === 'true' || String(event.payment_status || '').startsWith('test_') || event.payment_method === 'test') {
@@ -10780,6 +10787,17 @@ function paypalEventToBeleg(event) {
   };
 }
 
+// Capture-ID aus dem Link 'up' einer Refund-Ressource (PAYMENT.CAPTURE.REFUNDED und .REVERSED), sonst null
+function paypalCaptureAusLinks(resource) {
+  const up = (Array.isArray(resource?.links) ? resource.links : []).find((l) => l && l.rel === 'up' && typeof l.href === 'string');
+  const m = up ? /\/captures\/([A-Za-z0-9\-]+)/.exec(up.href) : null;
+  return m ? m[1] : null;
+}
+// Sichtbarer Hinweis an einer unklaren PayPal-Rückbuchung (mit Weg)
+function paypalRueckbuchungPruefen(id) {
+  return `zu prüfen: Rückbuchung ohne eindeutige Zahlung oder nicht abgeschlossen. Weg: in PayPal unter Aktivitäten die Rückbuchung${id ? ` (ID ${String(id).replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 40)})` : ''} öffnen, Betrag und ursprüngliche Zahlung abgleichen und den Beleg anpassen.`;
+}
+
 /**
  * Haupt-Handler für POST /webhook/paypal/{userId}/{urlSecret}. Kein Firebase-Token (externer
  * Server) — Auth läuft zweistufig wie bei den anderen Plattformen: der URL-Secret lehnt geratene/
@@ -10874,20 +10892,42 @@ async function handlePaypalWebhook(request, url, env, cors) {
     // trotzdem 200, sonst retryt PayPal sinnlos ein Event, das wir nie verarbeiten werden.
     // PAYMENT.CAPTURE.REFUNDED (seit 2026-09-26) bucht die Erstattung als Geldabfluss, analog zu
     // Stripes charge.refunded — vorher wurde sie ignoriert und die Einnahme blieb zu hoch.
-    const istErstattung = event.event_type === 'PAYMENT.CAPTURE.REFUNDED';
+    // PAYMENT.CAPTURE.REVERSED (05.12.2026, Bericht DC P-M1): "PayPal reverses a payment capture" (Rückbuchung/Streitfall), Ressource ist laut Doku
+    // (Webhook-Ereignisliste, Methode "Refund captured payment") ein Refund wie bei REFUNDED: derselbe Weg, Art 'rueckbuchung'. Vorher mit 200 ignoriert.
+    const istRueckbuchung = event.event_type === 'PAYMENT.CAPTURE.REVERSED';
+    const istErstattung = event.event_type === 'PAYMENT.CAPTURE.REFUNDED' || istRueckbuchung;
     if (event.event_type !== 'PAYMENT.CAPTURE.COMPLETED' && !istErstattung) {
       return new Response(JSON.stringify({ received: true, ignored: event.event_type || 'unknown' }), {
         status: 200, headers: { ...cors, 'Content-Type': 'application/json' }
       });
     }
+    // Kein Doppelbuchen: REFUNDED und REVERSED haben eigene event.id; melden beide dieselbe Refund-ID, bucht nur das erste (Merker je Refund-ID).
+    const rueckSchluessel = istErstattung && event.resource?.id ? `paypal_rueck_${String(event.resource.id).replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 100)}` : null;
+    if (rueckSchluessel && await isAlreadyProcessed(userId, rueckSchluessel, adminToken)) {
+      await markAsProcessed(userId, event.id, adminToken);
+      return new Response(JSON.stringify({ received: true, dedup: true }), {
+        status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'duplikat' }
+      });
+    }
+    const captureBezug = istErstattung ? paypalCaptureAusLinks(event.resource) : null;
 
     const belegData = paypalEventToBeleg(event);
+    if (istRueckbuchung) {
+      // Betrag der Umkehrung: amount.value (Vorzeichen egal), sonst seller_payable_breakdown.gross_amount.value (Refund-Felder laut Payments-v2-Schema)
+      const roh = event.resource?.amount?.value ?? event.resource?.seller_payable_breakdown?.gross_amount?.value;
+      belegData.betrag = Math.abs(parseFloat(roh)) || 0;
+      if (!(belegData.betrag > 0)) {
+        // Nie still als Erfolg: kein Beleg möglich (writeBelegAsAdmin schreibt keinen 0-Beleg), deshalb Fehlerprotokoll; event.id wird NICHT als verarbeitet markiert
+        console.error('PayPal-Webhook: Rückbuchung ohne Betrag, zu prüfen. userId=', kurz(userId), 'eventId=', event.id);
+        return new Response(JSON.stringify({ received: true, ignored: 'rueckbuchung_ohne_betrag_zu_pruefen' }), {
+          status: 200, headers: { ...cors, 'Content-Type': 'application/json' }
+        });
+      }
+    }
     if (!istErstattung) belegData.plattformRef = refBereinigen('paypal', event.resource?.id); // Stufe 2b-I S1: Capture-ID
     else {
-      // Stufe 2b-I S2: Capture der Zahlung aus dem Link 'up' der Erstattung
-      const up = (Array.isArray(event.resource?.links) ? event.resource.links : []).find((l) => l && l.rel === 'up' && typeof l.href === 'string');
-      const m = up ? /\/captures\/([A-Za-z0-9\-]+)/.exec(up.href) : null;
-      belegData.erstattungInfo = { art: 'erstattung', ref: refBereinigen('paypal', event.resource?.id), bezugRef: m ? refBereinigen('paypal', m[1]) : null, abgeleiteteIds: [] };
+      // Stufe 2b-I S2: Capture der Zahlung aus dem Link 'up' der Erstattung bzw. Rückbuchung
+      belegData.erstattungInfo = { art: istRueckbuchung ? 'rueckbuchung' : 'erstattung', ref: refBereinigen('paypal', event.resource?.id), bezugRef: captureBezug ? refBereinigen('paypal', captureBezug) : null, abgeleiteteIds: [] };
     }
     // BP-21a-W: Kundenland aus der Order (Capture hat keine Adresse), Erstattung mit Bezug auf die Capture (nur bei Feature 'plattform' an)
     const plattformAn = await plattformFeatureAktiv(adminToken, userId); // KX-EB A6
@@ -10897,9 +10937,7 @@ async function handlePaypalWebhook(request, url, env, cors) {
       const extra = {}; const hinweise = [];
       let bezugRef = null;
       if (istErstattung) {
-        const up = (Array.isArray(res.links) ? res.links : []).find((l) => l && l.rel === 'up' && typeof l.href === 'string');
-        const m = up ? /\/captures\/([A-Za-z0-9\-]+)/.exec(up.href) : null;
-        bezugRef = m ? refBereinigen('paypal', m[1]) : null;
+        bezugRef = captureBezug ? refBereinigen('paypal', captureBezug) : null;
       } else {
         const orderId = res.supplementary_data?.related_ids?.order_id;
         if (orderId) {
@@ -10918,8 +10956,14 @@ async function handlePaypalWebhook(request, url, env, cors) {
     }
     if (istErstattung) {
       belegData.typ = 'rechnung_eingehend';
-      belegData.name = belegData.name.replace(/^PayPal(-Zahlung|:)/, 'PayPal-Rückerstattung');
-      belegData.buchungstext = `PayPal-Rückerstattung${belegData.absender && belegData.absender !== 'PayPal-Kunde' ? ` an ${belegData.absender}` : ''}`;
+      const wort = istRueckbuchung ? 'PayPal-Rückbuchung' : 'PayPal-Rückerstattung';
+      belegData.name = belegData.name.replace(/^PayPal(-Zahlung|:)/, wort);
+      belegData.buchungstext = `${wort}${belegData.absender && belegData.absender !== 'PayPal-Kunde' ? ` an ${belegData.absender}` : ''}`;
+      // Unklare Rückbuchung nie still: ohne Capture-Bezug oder Status nicht COMPLETED (Refund-Status laut Doku: COMPLETED, PENDING, FAILED, CANCELLED)
+      const status = event.resource?.status;
+      if (istRueckbuchung && (!captureBezug || (status !== undefined && status !== 'COMPLETED'))) {
+        belegData.buchungstext += ` · ${paypalRueckbuchungPruefen(event.resource?.id)}`;
+      }
       fremdwaehrungAnwenden(belegData, event.resource?.amount?.currency_code, null); // Fremdwährung (Stufe 1): nur Hinweis
       fremdAbflussVormerken(belegData, 'paypal', { resource: event.resource }); // Stufe 2b-II W4: Abfluss in Euro (seller_payable_breakdown), nachgebaut
     } else {
@@ -10941,6 +10985,7 @@ async function handlePaypalWebhook(request, url, env, cors) {
     // Als verarbeitet markieren SOBALD der Beleg sicher gespeichert ist — identische Abwägung wie
     // bei den anderen Plattformen (siehe handleStripeWebhook für die ausführliche Begründung).
     await markAsProcessed(userId, event.id, adminToken);
+    if (rueckSchluessel) await markAsProcessed(userId, rueckSchluessel, adminToken);
 
     if (result.tagesbewegungWarnung) {
       console.error('PayPal-Webhook:', result.tagesbewegungWarnung, 'docId=', result.docId, 'userId=', kurz(userId));
