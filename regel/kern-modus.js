@@ -17,6 +17,21 @@ export function envModus(env) {
   return m === 'warnung' || m === 'an' ? m : 'aus';
 }
 
+// Testkonten (Worker-Secret WEBHOOK_TESTKONTEN, kommagetrennte UIDs; fehlt oder leer = niemand). Exakter Vergleich, kein Teilstring.
+export function istTestkontoUid(env, uid) {
+  const roh = typeof env?.WEBHOOK_TESTKONTEN === 'string' ? env.WEBHOOK_TESTKONTEN : '';
+  if (!uid || !roh.trim()) return false;
+  return roh.split(',').map((x) => x.trim()).filter(Boolean).includes(String(uid));
+}
+
+// Konto-Sicht des Kern-Modus: Für ein Testkonto gilt env-Modus 'an', sofern der globale Wert nicht 'aus' ist (env bleibt Notaus;
+// config kern_max gilt weiter, strengere Einstellung gewinnt). Für jedes andere Konto: exakt dasselbe env-Objekt (Verhalten byte-gleich).
+// uid NUR aus geprüftem Token (body.userId überschreibt der Worker) oder geprüfter Webhook-URL, nie aus dem Anfragekörper.
+export function kernEnvFuerKonto(env, uid) {
+  if (!istTestkontoUid(env, uid) || envModus(env) === 'aus') return env;
+  return new Proxy(env, { get: (z, k) => (k === 'STEUERKERN_MODUS' ? 'an' : Reflect.get(z, k)) });
+}
+
 // Reine Kombination. config: bereinigtes oder rohes config/features-Dokument, null = nicht lesbar/nicht vorhanden.
 export function effektiverKernModus(env, config) {
   const e = envModus(env);

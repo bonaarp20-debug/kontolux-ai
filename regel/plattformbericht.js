@@ -16,7 +16,7 @@ import {
 import { schreibe, zeitstempel, FirestoreFehler, kodiereFelder, kodiereWert, dekodiereWert } from './firestore.js';
 import { auditKette, kopfPfad } from './audit.js';
 import { profilBereit, v2Entscheiden, wirkPerioden } from './schreibweg-v2.js';
-import { effektiverKernModus } from './kern-modus.js';
+import { effektiverKernModus, kernEnvFuerKonto } from './kern-modus.js'; // uid = body.userId, vom Worker aus dem geprüften Token gesetzt
 import { legacyHash, steuerGueltig } from './drift.js';
 import { originalFinden, korrekturBauen, stornierteBerichtIds } from './erstattung-korrektur.js';
 import { planBilden, deckungBenoetigt, importId as importIdBilden, UNTERANFRAGEN_MAX } from './plattformbericht-plan.js';
@@ -111,7 +111,7 @@ export async function regelPlattformbericht(body, env, cors = {}, deps = {}) {
     if (f.aktion === 'einstellungen') return await mitWiederholung(c, () => aktionEinstellungen(c));
     if (f.aktion === 'zeile_vorschau') { const r = await aktionZeileVorschau(c, werkzeuge); return r.antwort; } // P5b: schreibt nichts
     // schreibende Aktionen: Kern an und Signaturschlüssel (fail-closed, vor jeder Arbeit)
-    if (effektiverKernModus(env, configRoh) !== 'an') return antwort({ ok: false, fehler: [{ code: 'VORUEBERGEHEND_ABGESCHALTET', grund: 'KERN_AUS' }] }, 503, cors);
+    if (effektiverKernModus(kernEnvFuerKonto(env, uid), configRoh) !== 'an') return antwort({ ok: false, fehler: [{ code: 'VORUEBERGEHEND_ABGESCHALTET', grund: 'KERN_AUS' }] }, 503, cors);
     if (!schluesselVorhanden(env)) return fehlerMit(503, 'SCHLUESSEL_FEHLT', cors);
     if (f.aktion === 'buchen') return await mitWiederholung(c, () => buchen(c));
     if (f.aktion === 'zeile_entscheiden') return await mitWiederholung(c, () => aktionZeileEntscheiden(c, werkzeuge));

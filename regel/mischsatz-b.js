@@ -11,7 +11,7 @@
 import * as Steuerkern from '../steuerkern/index.js';
 import { erzeugeSchicht } from './firestore.js';
 import { istObjekt, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, FEATURE_MISCHSATZ } from './gemeinsam.js';
-import { effektiverKernModus, envModus } from './kern-modus.js';
+import { effektiverKernModus, envModus, kernEnvFuerKonto } from './kern-modus.js';
 import { profilBereit } from './schreibweg-v2.js';
 import { zuCent, waehrungCode, kundenlandAusEvent } from './plattform.js';
 import { shopifyChannelLiable } from './fremd-feld.js';
@@ -236,6 +236,7 @@ export async function mischsatzBSchalterAn({ token, fetchFn, uid }) {
 // Schalter UND Kern-Modus 'an' (env und config kern_max) UND bestätigtes Steuerprofil: nur dann schreibt der Worker den Steuerteil, auf den sich der Hinweis bezieht. Eine Unteranfrage.
 export async function mischsatzBBereit({ env, token, fetchFn, uid }) {
   try {
+    env = kernEnvFuerKonto(env, uid); // Testkonten: Kern 'an' (uid aus der geprüften Webhook-URL)
     if (envModus(env) !== 'an') return false;
     const fs = erzeugeSchicht({ token, fetchFn, budget: 3 });
     const pp = `users/${uid}/steuerprofil/aktuell`;

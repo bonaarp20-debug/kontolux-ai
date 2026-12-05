@@ -39,6 +39,7 @@ import { datevBelegfeldBereinigen, datevFeldGequotet, datevNummerPruefen, datevK
 import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLesen, kiFeatureStandKonto, kiLandAbgleichen, kiKassenberichtText, kiKasseText } from './regel/prompts.js'; // BP-22B; KX-EC: kiLandAbgleichen (P4); Kassen-P0: kiKassenberichtText
 // BP-13: Sammlungen der Regelbesteuerung im Löschlauf/Archiv/Export samt Unterkollektionen (verlauf, versionen)
 // NP-05/BP-13: Schreibweg v2 im Kern-Modus 'an' (steuer im selben PATCH wie die Legacy-Felder)
+import { kernEnvFuerKonto, istTestkontoUid } from './regel/kern-modus.js'; // Kern 'an' nur für Testkonten (WEBHOOK_TESTKONTEN)
 import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren } from './regel/schreibweg-v2.js';
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
 import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse)
@@ -3544,7 +3545,7 @@ async function handleDocument(body, env, cors = {}, ctx) {
       }
 
       // Steuerkern-Warnmodus (AP1.8): nur zählen/loggen, ändert nichts (fail-open, bei 'aus' ohne Kernaufruf)
-      steuerkernWarnung(env, 'beleg_manuell', { typ, betrag, mwst_satz, datum, bezahlt, bezahlt_am: bezahlt_am_client }, v2 ? (v2.profil || null) : await steuerkernProfilLaden(env, userId, token));
+      steuerkernWarnung(kernEnvFuerKonto(env, userId), 'beleg_manuell', { typ, betrag, mwst_satz, datum, bezahlt, bezahlt_am: bezahlt_am_client }, v2 ? (v2.profil || null) : await steuerkernProfilLaden(env, userId, token));
 
       // Als bereits bezahlt markiert → direkt als Tageseinnahme/-ausgabe verbuchen, damit der
       // Betrag ohne Umweg über den Chat im Monatsabschluss auftaucht. Mahnungen sind rein
@@ -3755,7 +3756,7 @@ async function handleDocument(body, env, cors = {}, ctx) {
       }
 
       // Steuerkern-Warnmodus (AP1.8): nur zählen/loggen, ändert nichts (fail-open, bei 'aus' ohne Kernaufruf)
-      steuerkernWarnung(env, 'beleg_speichern', { typ, betrag, mwst_satz, datum, bezahlt, bezahlt_am: bezahlt_am_client }, v2 ? (v2.profil || null) : await steuerkernProfilLaden(env, userId, token));
+      steuerkernWarnung(kernEnvFuerKonto(env, userId), 'beleg_speichern', { typ, betrag, mwst_satz, datum, bezahlt, bezahlt_am: bezahlt_am_client }, v2 ? (v2.profil || null) : await steuerkernProfilLaden(env, userId, token));
 
       // Als bereits bezahlt markiert UND mit Betrag hochgeladen → direkt als Tageseinnahme/
       // -ausgabe verbuchen, damit der Betrag ohne Umweg über den Chat im Monatsabschluss auftaucht.
@@ -8028,8 +8029,9 @@ async function storageObjektVorhanden(env, pfad) {
 //              Lesezugriff je Schreibweg, fail-open: Fehler oder fehlendes Dokument ergeben profil null) und übergibt es dem Kern.
 //   'an':      derzeit wie 'warnung' (Erzwingung folgt in einem späteren Arbeitspaket, hier bewusst nicht aktiv).
 // Geloggt werden nur Weg (feste Kennung), Kern-Version und Codes (z. B. PF_LEISTUNG): keine Beträge, Namen, IDs, Texte.
-export function steuerkernModus(env) {
-  const m = String(env?.STEUERKERN_MODUS ?? 'aus').trim().toLowerCase();
+// uid (nur aus geprüftem Token oder geprüfter Webhook-URL): Konto-Sicht, Testkonten (WEBHOOK_TESTKONTEN) sehen 'an' (regel/kern-modus.js kernEnvFuerKonto)
+export function steuerkernModus(env, uid = null) {
+  const m = String(kernEnvFuerKonto(env, uid)?.STEUERKERN_MODUS ?? 'aus').trim().toLowerCase();
   return m === 'warnung' || m === 'an' ? m : 'aus';
 }
 
@@ -8068,7 +8070,7 @@ export function steuerkernEingabeAusBeleg(weg, b, stichtag, profil = null) {
 // Liest das Steuerprofil für den Warnmodus (AP1.8b, Fund M7). Bei 'aus' kein Zugriff. Wirft nie; null bei jedem Problem (fail-open).
 export async function steuerkernProfilLaden(env, userId, token) {
   try {
-    if (steuerkernModus(env) === 'aus' || !userId || !token) return null;
+    if (steuerkernModus(env, userId) === 'aus' || !userId || !token) return null;
     const doc = await firestoreGetDoc(`users/${encodeURIComponent(userId)}/steuerprofil/aktuell`, token);
     const p = doc && doc.fields ? firestoreFieldsToObject(doc.fields) : null;
     return p && typeof p === 'object' && Array.isArray(p.status_verlauf) ? p : null;
@@ -8216,6 +8218,7 @@ async function nachFestschreibungMarkieren(env, userId, v2, adminToken = null) {
 async function schreibwegV2(env, weg, userId, token, belegRoh, felder, { nieAblehnen = false, plattformDaten = null } = {}) {
   const wegKennung = String(weg || 'unbekannt').toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 40) || 'unbekannt';
   try {
+    env = kernEnvFuerKonto(env, userId); // Konto-Sicht auch für v2Vorbereiten (envModus/effektiverKernModus)
     if (steuerkernModus(env) !== 'an') return null;
     const e = await v2Vorbereiten({
       env, weg: wegKennung, uid: userId, token, felder, belegRoh, stichtag: berlinDatumAlsString(),
@@ -8445,7 +8448,7 @@ export async function writeBelegAsAdmin(userId, belegData, env, adminToken) {
     throw new Error(`writeBelegAsAdmin: Firestore-Write fehlgeschlagen (${firestoreRes.status} ${firestoreFehlerKlasse(errText)})`);
   }
   // Steuerkern-Warnmodus (AP1.8): deckt alle Plattform-Webhooks und den SumUp-Abruf ab; nur zählen/loggen
-  steuerkernWarnung(env, belegData.quelle || 'webhook', { ...belegData, herkunft: 'plattform' }, v2 ? (v2.profil || null) : await steuerkernProfilLaden(env, userId, adminToken));
+  steuerkernWarnung(kernEnvFuerKonto(env, userId), belegData.quelle || 'webhook', { ...belegData, herkunft: 'plattform' }, v2 ? (v2.profil || null) : await steuerkernProfilLaden(env, userId, adminToken));
 
   // Nur bei bezahlten Belegen — und in einem eigenen try/catch, damit ein Fehler hier NICHT
   // den bereits erfolgreich gespeicherten Beleg rückwirkend als Fehler meldet. Exakt dasselbe
@@ -8488,10 +8491,9 @@ function webhookTestmodus(env) {
 // Testkonten (Phase 3, Live-Test der Plattformen): Worker-Secret WEBHOOK_TESTKONTEN, kommagetrennte UIDs; fehlt oder leer = niemand.
 // NUR für diese Konten werden echte Testmodus-Ereignisse der Plattformen angenommen, mit voller Prüfung (Signatur bzw. Abruf über die
 // Test-API der Plattform), und wie echte gebucht. Anders als WEBHOOK_TESTMODUS gibt es keine Abkürzung. Alle anderen Konten: unverändert.
+// Dieselbe Liste schaltet den Kern-Modus 'an' nur für diese Konten (regel/kern-modus.js kernEnvFuerKonto).
 function istTestkonto(env, userId) {
-  const roh = typeof env?.WEBHOOK_TESTKONTEN === 'string' ? env.WEBHOOK_TESTKONTEN : '';
-  if (!userId || !roh.trim()) return false;
-  return roh.split(',').map((x) => x.trim()).filter(Boolean).includes(String(userId));
+  return istTestkontoUid(env, userId);
 }
 // Test-Belege sind über "TEST" im Buchungstext (und Namen) auffindbar
 const TEST_BELEG_PRAEFIX = 'TEST · ';
