@@ -64,3 +64,60 @@ curl -s -X POST $SB/v2/payments/captures/$CAPTURE_ID/refund -H "Authorization: B
 
 Erwartung: je Ereignis ein Beleg `TEST · PayPal…` (Einnahme 11,90 €, Ausgabe 5,00 € „PayPal-Rückerstattung“), Karte zeigt Empfang.
 `PAYMENT.CAPTURE.REVERSED` (Streitfall) lässt sich in der Sandbox nicht einfach auslösen; geprüft durch Tests.
+
+## Stripe (Testmodus)
+
+Weg: `livemode:false`-Ereignisse eines Testkontos werden nach Signaturprüfung mit dem hinterlegten **Test**-Signing-Secret gebucht.
+Abruf-Wege (Charge/Kundenland, Balance-Transaction/Fremdwährung) laufen mit dem hinterlegten API-Key gegen `api.stripe.com`; mit einem
+Test-Key (`sk_test_…`/`rk_test_…`) liefert Stripe dort die Testobjekte, keine Codeänderung nötig.
+
+- Stripe-Dashboard: **Testmodus/Sandbox** an → Entwickler → Webhooks → Endpunkt hinzufügen, URL aus Kontolux. *(Menüweg ungeprüft)*
+- Ereignisse: `payment_intent.succeeded`, `refund.created`, `refund.failed`, `refund.updated`, `invoice.payment_succeeded`, `invoice_payment.paid`.
+- Kontolux: Test-Signing-Secret (`whsec_…` des Test-Endpunkts) eintragen; optional Test-API-Key.
+- Erzeugen: Testzahlung mit Testkarte 4242 4242 4242 4242 (z. B. Payment Link im Testmodus), danach im Dashboard erstatten.
+- Nicht „Testwebhook senden“/`stripe trigger` mit Fantasiedaten erwarten: die werden zwar signiert gebucht, sind aber keine echte Zahlung.
+
+## Mollie (Testmodus)
+
+Weg: Zahlungs-ID wird für Testkonten **immer** über `api.mollie.com` mit dem hinterlegten Key abgerufen (keine `tr_test_`-Abkürzung);
+`mode:"test"` wird dann gebucht, Erstattungen/Rückbuchungen der Testzahlung ebenso.
+
+- Kontolux: **Test-API-Key** (`test_…`) eintragen. *(Mollie-Dashboard → Entwickler → API-Schlüssel, ungeprüft)*
+- Mollie ruft die Webhook-URL je Zahlung auf (`webhookUrl` bei der Zahlungserstellung bzw. im Shop-Plugin); keine Ereignisauswahl.
+- Erzeugen: Zahlung mit Test-Key anlegen (`POST https://api.mollie.com/v2/payments`, `webhookUrl` = Kontolux-URL), Checkout-Link öffnen,
+  im Testbildschirm „Paid“ wählen; Erstattung: `POST /v2/payments/{id}/refunds`.
+
+## Shopify (Testbestellungen)
+
+Weg: Bestellungen mit `test:true` (bzw. Erstattungen mit `transactions[].test`) eines Testkontos werden nach HMAC-Prüfung gebucht.
+
+- Shopify-Admin → Einstellungen → Benachrichtigungen → Webhooks: `Bestellungszahlung` (`orders/paid`) und `Rückerstattung erstellen`
+  (`refunds/create`), Format JSON, URL aus Kontolux; Signatur-Schlüssel in Kontolux eintragen. *(Menüweg ungeprüft)*
+- Erzeugen: Zahlungen → „Bogus Gateway“ bzw. Testmodus von Shopify Payments aktivieren, Bestellung mit Testkarte, danach erstatten.
+
+## Digistore24 (Testkäufe)
+
+Weg: IPN mit `api_mode=test` eines Testkontos wird nach SHA-512-Prüfung (Passphrase) gebucht (Kauf, Rebill, Erstattung, Rückbuchung).
+
+- Digistore24 → Einstellungen → Integrationen (IPN): URL aus Kontolux, dieselbe Passphrase wie in Kontolux. *(Menüweg ungeprüft)*
+- Ereignisse: `on_payment`, `on_refund`, `on_chargeback` (Rebill kommt als `on_payment`). „Verbindung testen“ bucht nie.
+- Erzeugen: Testkauf über den Testkauf-Link des Produkts, danach Testerstattung. *(ungeprüft)*
+
+## CopeCart (pausiert, Testzahlungen)
+
+Weg: Testzahlungen (`test_payment`, `payment_status test_…`, `payment_method test`) eines Testkontos werden nach HMAC-Prüfung gebucht.
+**Pausiert:** wie PayPal `integration_copecart` per Kontenliste für die UID freigeben.
+
+- CopeCart → Webhook-Einstellungen: URL aus Kontolux, Secret wie in Kontolux. *(Menüweg ungeprüft)*
+- Ereignisse: `payment.made`, `payment.refunded`, `payment.charged_back` (`payment.trial` bucht nur mit Status paid).
+
+## SumUp und Ablefy (keine Änderung)
+
+- **SumUp** hat keinen Webhook und keinen Testfilter: Kontolux holt per API-Key alle Transaktionen ab. Ein Key eines SumUp-Testkontos
+  bucht deshalb schon heute für jedes Konto, **ohne** „TEST“. Testbelege danach von Hand löschen. Ein Testkennzeichen der API ist nicht bekannt.
+- **Ablefy** (pausiert) verwirft heute keine Testereignisse; nicht Teil dieser Änderung.
+
+## Prüfung
+
+`node --test test/testkonten-paypal.test.mjs test/testkonten-plattformen.test.mjs` (Kontensperre, TEST-Kennzeichnung, Sandbox-Hosts,
+Rückfall: Antworten und Belege ohne bzw. mit fremden Testkonten byte-gleich, zusätzlich gegen main verglichen).
