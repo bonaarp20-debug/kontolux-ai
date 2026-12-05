@@ -336,7 +336,7 @@ test('Mail: Betreff, Empfänger, List-Unsubscribe (Link und One-Click), Abmeldel
   assert.equal(m.headers['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
   assert.ok(m.html.includes(link[1].replace(/&/g, '&amp;')) || m.html.includes(link[1]), 'derselbe Link steht im Text');
   assert.match(m.html, /Oktober 2026/); assert.match(m.html, /Stripe/);
-  assert.match(m.html, /zugestimmt/);
+  assert.match(m.html, /weil du die Erinnerung an fehlende Plattformberichte eingeschaltet hast/);
   assert.match(m.html, /Abmelden/);
   assert.doesNotMatch(m.html, /€|EUR|Tarif|Preis|Rabatt|Angebot|Upgrade|Pro-Tarif|neue Funktion|jetzt (testen|buchen|sichern)/i);
 });

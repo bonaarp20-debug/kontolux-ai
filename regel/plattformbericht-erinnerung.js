@@ -38,10 +38,13 @@ export const ABMELDE_BASIS = 'https://kontolux-main.jonadrews012.workers.dev';
 export const APP_URL = 'https://app.kontolux-ai.de';
 // B-M3 (AY, § 7 Abs. 2 Nr. 3 UWG, § 5 DDG): Anbieterkennzeichnung in der Mail. Name und ladungsfähige Anschrift legt der ANWALT fest (Frage 20); bis dahin stehen hier PLATZHALTER, die vor dem
 // Einschalten von bericht_erinnerung durch die echten Angaben zu ersetzen sind (die Mail trägt den Text dann unverändert). Der Impressum-Link ist die kanonische Seite der Landing.
+// Angaben wie im Impressum (KontoluxLanding/impressum.html), Zustimmung Jona 04./05.12.2026; Fußzeile nach CP-anwaltsfragen-empfehlungen.md, Frage (e)
 export const ANBIETER = Object.freeze({
-  name: 'PLATZHALTER Name des Anbieters (vom Anwalt festzulegen)',
-  anschrift: 'PLATZHALTER ladungsfähige Anschrift (vom Anwalt festzulegen)',
+  name: 'Jona Drews',
+  anschrift: 'Herrman-Bote-Str. 5, 23879 Mölln',
+  email: 'info@kontolux-ai.de',
   impressum: 'https://kontolux-ai.de/impressum',
+  datenschutz: 'https://kontolux-ai.de/datenschutz',
 });
 export const anbieterVollstaendig = (a) => !!a && nichtLeer(a.name) && nichtLeer(a.anschrift) && !/PLATZHALTER/i.test(`${a.name} ${a.anschrift}`);
 // Grenzen je Lauf. Der Lauf teilt sich den Cron-Aufruf mit anderen Aufgaben (Löschläufe, Fristen, Kurse): 800 Unteranfragen sind gut 8 % des Limits (Paid: 10.000).
@@ -108,13 +111,15 @@ export function erinnerungMail({ monat, plattformen, link, huelle = (v, h) => h,
   const name = monatsName(monat);
   const liste = plattformen.map((p) => `<strong>${esc(plattformName(p))}</strong>`).join(', ');
   const betreff = `Dein Auszahlungsbericht für ${name} fehlt noch`;
+  const email = anbieter.email || ANBIETER.email, impressum = anbieter.impressum || ANBIETER.impressum, datenschutz = anbieter.datenschutz || ANBIETER.datenschutz;
+  const ohneSchema = (u) => String(u).replace(/^https?:\/\//, '');
   const html = huelle(esc(betreff), `
         <h1 style="font-size:19px;color:#0f1f2e;margin:0 0 16px">${esc(betreff)}</h1>
         <p style="font-size:14px;color:#0f1f2e;line-height:1.6;margin:0 0 16px">Hallo,</p>
         <p style="font-size:14px;color:#0f1f2e;line-height:1.6;margin:0 0 24px">für ${esc(name)} ist der Bericht für ${liste} in Kontolux noch nicht vollständig. Du kannst ihn jederzeit in der App nachtragen.</p>
         <a href="${APP_URL}" style="display:inline-block;background:#1d5d96;color:#ffffff;padding:13px 28px;border-radius:10px;text-decoration:none;font-weight:600;font-size:14px">Kontolux AI öffnen</a>
-        <p style="font-size:12.5px;color:#5d6e7f;line-height:1.6;margin:24px 0 0">Du erhältst diese E-Mail, weil du der Erinnerung zugestimmt hast. <a href="${esc(link)}" style="color:#1d5d96">Abmelden</a></p>
-        <p style="font-size:12.5px;color:#5d6e7f;line-height:1.6;margin:8px 0 0">Anbieter: ${esc(anbieter.name)}, ${esc(anbieter.anschrift)}. Impressum: <a href="${esc(anbieter.impressum)}" style="color:#1d5d96">${esc(anbieter.impressum)}</a>. Fragen oder Widerruf auch per E-Mail an info@kontolux-ai.de.</p>
+        <p style="font-size:12.5px;color:#5d6e7f;line-height:1.6;margin:24px 0 0">Kontolux AI · ${esc(anbieter.name)} · ${esc(anbieter.anschrift)} · <a href="mailto:${esc(email)}" style="color:#1d5d96">${esc(email)}</a><br>Impressum: <a href="${esc(impressum)}" style="color:#1d5d96">${esc(ohneSchema(impressum))}</a> · Datenschutz: <a href="${esc(datenschutz)}" style="color:#1d5d96">${esc(ohneSchema(datenschutz))}</a></p>
+        <p style="font-size:12.5px;color:#5d6e7f;line-height:1.6;margin:8px 0 0">Du bekommst diese E-Mail, weil du die Erinnerung an fehlende Plattformberichte eingeschaltet hast. Abmelden: <a href="${esc(link)}" style="color:#1d5d96">Abmelden</a> (wirkt sofort). Widerruf auch per E-Mail an ${esc(email)}.</p>
       `);
   return { betreff, html };
 }

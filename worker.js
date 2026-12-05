@@ -4392,7 +4392,7 @@ async function handleKontoArchivieren(env, cors = {}, verifiedUid, verifiedEmail
 
     // Archiv-Markierung im Profil (Purge-Lauf und Nachweis)
     const jetzt = new Date();
-    const aufbewahrungBis = `${jetzt.getFullYear() + 10}-12-31`;
+    const aufbewahrungBis = archivAufbewahrungBis(jetzt);
     await firestorePatchFields(`users/${userId}/profil/konto_archiv`, {
       gesperrt_am: { stringValue: jetzt.toISOString() },
       aufbewahrung_bis: { stringValue: aufbewahrungBis },
@@ -7834,8 +7834,19 @@ async function handleAdminExportDatei(request, authHeader, env, cors = {}) {
   }
 }
 
+// Der Cron "0 8 1 * *" läuft am Monatsersten: gemeint ist der abgelaufene Vormonat nach Berliner Datum (Januar -> Dezember Vorjahr).
+// Live-Fehler bis 12/2026: hier stand der laufende Monat ("der Dezember 2026 ist vorbei" am 01.12.).
+export function vormonatNameBerlin(jetzt = new Date()) {
+  const [j, m] = berlinDatumAlsString(jetzt).split('-').map(Number);
+  return BERLIN_MONAT_JAHR_FORMATTER.format(new Date(Date.UTC(m === 1 ? j - 1 : j, m === 1 ? 11 : m - 2, 15, 12)));
+}
+// Aufbewahrungsende eines archivierten Kontos: Ende des Sperrjahres (Berliner Datum, nicht UTC) plus 10 Jahre
+export function archivAufbewahrungBis(jetzt = new Date()) {
+  return `${Number(berlinDatumAlsString(jetzt).slice(0, 4)) + 10}-12-31`;
+}
+
 async function sendMonthlyReminders(env) {
-  const monat = new Date().toLocaleDateString('de-DE', { month: 'long', year: 'numeric' });
+  const monat = vormonatNameBerlin();
   // Alle Adressen seitenweise holen (list liefert höchstens 1000 je Aufruf)
   const adressen = [];
   let cursor;
