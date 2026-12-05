@@ -64,7 +64,10 @@ test('Reihenfolge: Schalter vor Steuerprofil vor AGB-Fassung vor Formprüfung; G
 test('AGB-Mindestfassung ist fail-closed: ohne Konstante (null) 403 AGB_FASSUNG, auch bei vorhandener Zustimmung; zu alte Fassung ebenso', async () => {
   const fs = welt();
   const b = anfrage('vorschau', [verkauf()]);
-  assert.equal((await post(fs, b, { deps: { agbMindestfassungBericht: undefined } })).j.fehler[0].code, 'AGB_FASSUNG');
+  // Bericht-Import nur Testkonto (05.12.2026): die Konstante ist die heutige AGB-Fassung 2026-11-25-1; Zustimmung 2026-11-28-1 genügt, eine ältere nicht
+  assert.equal((await post(fs, b, { deps: { agbMindestfassungBericht: undefined } })).status, 200, 'Standardkonstante 2026-11-25-1');
+  const alt = welt({ agb: false }); alt.setze(`users/${UID}/agb_zustimmung/z1`, { version: '2026-11-24-1', zeitpunkt: '2026-11-21T08:00:00.000Z' });
+  assert.equal((await post(alt, anfrage('vorschau', [verkauf()]), { deps: { agbMindestfassungBericht: undefined } })).j.fehler[0].code, 'AGB_FASSUNG', 'Zustimmung vor der Standardkonstante');
   assert.equal((await post(fs, b, { deps: { agbMindestfassungBericht: null } })).status, 403);
   assert.equal((await post(fs, b, { deps: { agbMindestfassungBericht: '' } })).status, 403);
   assert.equal((await post(fs, b, { deps: { agbMindestfassungBericht: '2026-12-01-1' } })).j.fehler[0].code, 'AGB_FASSUNG', 'Zustimmung zu älterer Fassung');

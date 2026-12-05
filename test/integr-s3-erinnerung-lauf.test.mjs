@@ -2,9 +2,9 @@
 // Entscheidung Jona: für ALLE Konten standardmäßig AUS; nur ausdrückliches Ja (Zeitpunkt UND Fassung gespeichert) gilt als Einwilligung.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { erinnerungFenster, erinnerungMail } from '../regel/plattformbericht-erinnerung.js';
+import { erinnerungFenster, erinnerungMail, GRENZEN } from '../regel/plattformbericht-erinnerung.js';
 import { kettepruefen } from '../regel/audit.js';
-import { welt, lauf, konto, KONTO, abbild, mitKonsole, STATUS, GEHEIM, uidN, mailVon, MERKER, MONAT, FASSUNG, ZUSTIMMUNG, CONFIG_AN, HEUTE } from './integr-s3-erinnerung-helfer.mjs';
+import { welt, lauf, konto, KONTO, abbild, mitKonsole, STATUS, GEHEIM, uidN, mailVon, MERKER, MONAT, FASSUNG, ZUSTIMMUNG, CONFIG_AN, HEUTE, TESTKONTEN_LISTE } from './integr-s3-erinnerung-helfer.mjs';
 
 // ── Fenster ──────────────────────────────────────────────────────────────────────────────────────────────
 test('Fenster: nur der 8. bis 14. (Berliner Datum), Bezug ist der Vormonat, auch über den Jahreswechsel', () => {
@@ -239,11 +239,15 @@ test('Sendebudget: höchstens grenzen.mails Mails je Lauf, der Rest folgt im nä
   assert.equal(new Set(w.mails.map((m) => m.uid)).size, 7);
 });
 
-test('Standardgrenze: nie mehr als 100 Mails je Lauf', async () => {
+test('Standardgrenze: nie mehr als 100 Mails je Lauf; solange BERICHT_NUR_TESTKONTEN gilt, gehen Mails nur an die höchstens 50 Konten der Liste', async () => {
+  assert.equal(GRENZEN.mails, 100);
   const w = welt({ konten: 130 });
   const e = await lauf(w);
-  assert.equal(e.gesendet, 100); assert.equal(w.mails.length, 100);
-  assert.equal((await lauf(w)).gesendet, 30);
+  assert.equal(e.gesendet, 50); assert.equal(w.mails.length, 50);
+  assert.ok(w.mails.every((m) => TESTKONTEN_LISTE.includes(m.uid)));
+  assert.equal((await lauf(w)).gesendet, 0);
+  const g = welt({ konten: 50 });
+  assert.equal((await lauf(g, { grenzen: { mails: 30 } })).gesendet, 30, 'Grenze greift');
 });
 
 test('Unteranfragen-Budget: bei Erschöpfung Abbruch ohne Fehler; jede gesendete Mail hat ihren Merker (nie Mail ohne Merker)', async () => {

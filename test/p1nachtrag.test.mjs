@@ -61,13 +61,13 @@ const NEU = ['integrationen_verwalten', 'fremdwaehrung_sperre', 'fremdwaehrung',
 test('H3: alle Schalter ohne Liste stehen in FEATURES_KONTEN_NAMEN; Liste wirkt je Konto, ohne Eintrag unverändert, schaltet nie ein', () => {
   for (const n of NEU) assert.ok(FEATURES_KONTEN_NAMEN.includes(n), n);
   const features = Object.fromEntries(NEU.map((n) => [n, 'an']));
-  const ohne = configBereinigen({ kern_max: 'an', features });
-  assert.equal(configFuerKonto(ohne, FREMD), ohne, 'ohne Liste dasselbe Objekt');
+  const ohne = configBereinigen({ kern_max: 'an', features: Object.fromEntries(NEU.filter((n) => !n.startsWith('bericht_')).map((n) => [n, 'an'])) });
+  assert.equal(configFuerKonto(ohne, FREMD), ohne, 'ohne Liste dasselbe Objekt (Bericht-Schalter ausgenommen: ohne Liste aus, BERICHT_NUR_TESTKONTEN)');
   for (const n of NEU) {
     const c = configBereinigen({ kern_max: 'an', features, features_konten: { [n]: [TEST] } });
     assert.equal(featureAktiv(configFuerKonto(c, TEST), n), true, `${n} Testkonto`);
     assert.equal(featureAktiv(configFuerKonto(c, FREMD), n), false, `${n} Fremdkonto`);
-    for (const m of NEU.filter((x) => x !== n)) assert.equal(featureAktiv(configFuerKonto(c, FREMD), m), true, `${n}: ${m} unberührt`);
+    for (const m of NEU.filter((x) => x !== n)) assert.equal(featureAktiv(configFuerKonto(c, FREMD), m), !m.startsWith('bericht_'), `${n}: ${m} unberührt (Bericht-Schalter ohne eigene Liste aus)`);
     const aus = configBereinigen({ kern_max: 'an', features: {}, features_konten: { [n]: [TEST] } });
     assert.equal(featureAktiv(configFuerKonto(aus, TEST), n), false, `${n}: Liste schaltet nichts ein`);
   }

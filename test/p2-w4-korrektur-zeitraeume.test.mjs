@@ -47,5 +47,5 @@ test('W4 Rückfall: ohne Schalter (fehlt, aus, Konto nicht auf der Liste) ist di
   const basis = await roh(CONFIG_AN);
   assert.equal(basis.j.korrektur_zeitraeume, undefined);
   assert.deepEqual(await roh({ ...CONFIG_AN, features: { ...CONFIG_AN.features, korrektur_gefuehrt: 'aus' } }), basis);
-  assert.deepEqual(await roh({ ...AN, features_konten: { korrektur_gefuehrt: ['anderesKonto000000000000000'] } }), basis);
+  assert.deepEqual(await roh({ ...AN, features_konten: { ...CONFIG_AN.features_konten, korrektur_gefuehrt: ['anderesKonto000000000000000'] } }), basis);
 });

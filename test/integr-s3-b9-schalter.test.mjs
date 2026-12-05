@@ -17,22 +17,23 @@ const quelle = (datei) => readFileSync(new URL(`../${datei}`, import.meta.url), 
 
 test('Schalter: vier Namen (Version 6: bericht_import_ungeprueft), fehlender Name = aus, AGB-Mindestfassung ist leer (fail-closed)', () => {
   assert.deepEqual([...FEATURES_BERICHT], ['bericht_import', 'bericht_import_paypal', 'bericht_erinnerung', 'bericht_import_ungeprueft']);
-  assert.equal(AGB_MINDESTFASSUNG_BERICHT, null);
+  assert.equal(AGB_MINDESTFASSUNG_BERICHT, '2026-11-25-1'); // Bericht-Import nur Testkonto (05.12.2026): heutige AGB-Fassung
   for (const n of FEATURES_BERICHT) {
     assert.equal(featureAktiv(null, n), false, `${n} ohne Konfiguration`);
     assert.equal(featureAktiv({ kern_max: 'an', features: {} }, n), false, `${n} fehlt`);
     assert.equal(featureAktiv({ kern_max: 'an', features: { [n]: 'aus' } }, n), false);
-    assert.equal(featureAktiv({ kern_max: 'an', features: { [n]: 'an' } }, n), true);
+    assert.equal(featureAktiv({ kern_max: 'an', features: { [n]: 'an' } }, n), false, `${n} an ohne Kontenliste (BERICHT_NUR_TESTKONTEN)`);
+    assert.equal(featureAktiv({ kern_max: 'an', features: { [n]: 'an' }, features_konten: { [n]: [UID] } }, n), true);
     assert.equal(featureAktiv(configBereinigen({ kern_max: 'an', features: { [n]: 'vielleicht' } }), n), false, 'kaputter Wert gilt als aus');
   }
 });
 
 test('Schalter: bericht_import und bericht_import_paypal hängen am Kern (kern_max aus), bericht_erinnerung nicht', () => {
-  const k = (n) => ({ kern_max: 'aus', features: { [n]: 'an' } });
+  const k = (n) => ({ kern_max: 'aus', features: { [n]: 'an' }, features_konten: { [n]: [UID] } });
   assert.equal(featureAktiv(k('bericht_import'), 'bericht_import'), false);
   assert.equal(featureAktiv(k('bericht_import_paypal'), 'bericht_import_paypal'), false);
   assert.equal(featureAktiv(k('bericht_erinnerung'), 'bericht_erinnerung'), true);
-  assert.equal(featureAktiv({ kern_max: 'schatten', features: { bericht_import: 'an' } }, 'bericht_import'), true);
+  assert.equal(featureAktiv({ kern_max: 'schatten', features: { bericht_import: 'an' }, features_konten: { bericht_import: [UID] } }, 'bericht_import'), true);
 });
 
 test('Pilotkonten: features_konten wirkt für die drei Namen wie beim Kassenbuch (Hash oder Klar-UID, [] = niemand, kaputte Form = niemand)', () => {
@@ -41,14 +42,14 @@ test('Pilotkonten: features_konten wirkt für die drei Namen wie beim Kassenbuch
   assert.equal(f({ bericht_import: [kontoHash(UID)] }, UID, 'bericht_import'), true);
   assert.equal(f({ bericht_import: [kontoHash(UID)] }, FREMD, 'bericht_import'), false);
   assert.equal(f({ bericht_import: [UID] }, UID, 'bericht_import'), true, 'Klar-UID gilt weiter');
-  assert.equal(f({ bericht_import: [kontoHash(UID)] }, FREMD, 'bericht_erinnerung'), true, 'andere Funktionen ohne Liste unberührt');
+  assert.equal(f({ bericht_import: [kontoHash(UID)] }, FREMD, 'bericht_erinnerung'), false, 'Bericht-Schalter ohne eigene Liste: aus (BERICHT_NUR_TESTKONTEN)');
   assert.equal(f({ bericht_import_paypal: [kontoHash(UID)] }, FREMD, 'bericht_import_paypal'), false);
   assert.equal(f({ bericht_erinnerung: [] }, UID, 'bericht_erinnerung'), false);
   for (const kaputt of ['alle', 7, null, true, [UID]]) {
     for (const n of FEATURES_BERICHT) assert.equal(f(kaputt, UID, n), false, `${JSON.stringify(kaputt)} ${n}`); // keine lesbare Form: alle drei Funktionen mit leerer Liste
   }
   for (const kaputt of ['alle', { 0: UID }, 5, null]) assert.equal(f({ bericht_import: kaputt }, UID, 'bericht_import'), false, `Liste kaputt: ${JSON.stringify(kaputt)}`); // nur die genannte Funktion
-  assert.equal(f({ kasse: [kontoHash(UID)] }, UID, 'bericht_import'), true, 'Kassenliste berührt den Bericht-Import nicht');
+  assert.equal(f({ kasse: [kontoHash(UID)] }, UID, 'bericht_import'), false, 'Kassenliste schaltet den Bericht-Import nicht frei (ohne eigene Liste aus)');
   assert.deepEqual([...FEATURES_KONTEN_NAMEN], [...FEATURES_KASSE, ...FEATURES_BERICHT, 'klaerungsdialog', 'klaerung_fremd', // Phase-1-Nachtrag H3: alle übrigen Schalter des Drehbuchs
     'integrationen_verwalten', 'fremdwaehrung_sperre', 'fremdwaehrung', 'ust_kurse', 'erstattung_korrektur', 'erstattung_altfall', 'mischsatz', 'mischsatz_b', 'bericht_lesen', 'bericht_buchen', 'bericht_zeilen_entscheiden',
     ...FEATURES_PHASE2, 'ausland']); // PHASE2-P0: Schalter der Phase 2; W-1: ausland (Kern-Option je Konto)

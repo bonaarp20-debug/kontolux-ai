@@ -17,7 +17,9 @@ export const GEHEIM = (uid, plattform = 'stripe') => `users/${uid}/webhook_secre
 export const uidN = (n) => `TESTUID${String(n).padStart(4, '0')}`;
 export const mailVon = (uid) => `${uid.toLowerCase()}@example.com`;
 
-export const CONFIG_AN = { kern_max: 'an', features: { bericht_erinnerung: 'an', bericht_import: 'an' } };
+// Bericht-Import nur Testkonto (gemeinsam.js BERICHT_NUR_TESTKONTEN): beide Schalter brauchen eine Kontenliste (höchstens KONTEN_MAX = 50 Einträge); hier TESTUID0001 bis TESTUID0050
+export const TESTKONTEN_LISTE = Array.from({ length: 50 }, (_, i) => `TESTUID${String(i + 1).padStart(4, '0')}`);
+export const CONFIG_AN = { kern_max: 'an', features: { bericht_erinnerung: 'an', bericht_import: 'an' }, features_konten: { bericht_erinnerung: TESTKONTEN_LISTE, bericht_import: TESTKONTEN_LISTE } };
 
 // Ein Konto mit kontoweiter Einwilligung (_konto) und einer (oder mehreren) Plattformen, standardmäßig verbunden. einwilligung überschreibt Felder des Kontodokuments (Version 4: Einwilligung, Fassung
 // und Merker gelten kontoweit), plattformen die Statusdokumente je Plattform (monate usw.).

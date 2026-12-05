@@ -47,12 +47,12 @@ test('Router: ohne Token 401; Schalter aus (Standard, kein config) 503 FEATURE_A
   } finally { zurueck(); }
 });
 
-test('Router mit Schalter an, aber ohne gesetzte AGB-Mindestfassung (Standard null): jede Aktion außer dem Widerruf ist 403 AGB_FASSUNG (fail-closed), der Widerruf geht, nichts wird angelegt', async () => {
+test('Router mit Schalter an (Testkonten auf der Liste), aber Zustimmung älter als die AGB-Mindestfassung (Standard 2026-11-25-1): jede Aktion außer dem Widerruf ist 403 AGB_FASSUNG (fail-closed), der Widerruf geht, nichts wird angelegt', async () => {
   const fs = fakeFirestore();
-  fs.setze('config/features', { kern_max: 'an', features: { bericht_import: 'an' } });
+  fs.setze('config/features', { kern_max: 'an', features: { bericht_import: 'an' }, features_konten: { bericht_import: [A, 'berichtU000000000000000001'] } });
   for (const uid of [A, 'berichtU000000000000000001']) {
     fs.setze(`users/${uid}/steuerprofil/aktuell`, { version: 3, gewinnermittlung: 'euer', bestaetigt_am: '2026-01-02T00:00:00Z', status_verlauf: [{ gueltig_ab: '2024-01-01', status: 'regel', grund: 'beginn' }], versteuerung_verlauf: [{ gueltig_ab: '2024-01-01', art: 'soll' }], voranmeldung_verlauf: [{ gueltig_ab: '2024-01-01', zeitraum: 'quartal', quelle: 'elster_bestaetigt' }] });
-    fs.setze(`users/${uid}/agb_zustimmung/z1`, { version: '2026-11-28-1' });
+    fs.setze(`users/${uid}/agb_zustimmung/z1`, { version: '2026-11-24-1' });
   }
   const zurueck = installiere(fs);
   try {

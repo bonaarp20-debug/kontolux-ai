@@ -10,7 +10,9 @@ export const ENV = { PLATTFORMBERICHT_HMAC_KEY: SCHLUESSEL, STEUERKERN_MODUS: 'a
 export const JETZT = '2026-11-28T10:00:00.000Z';
 export const HEUTE = '2026-11-28';
 export const FASSUNG_BERICHT = '2026-11-28-1';
-export const CONFIG_AN = { kern_max: 'an', features: { bericht_import: 'an', bericht_buchen: 'an', bericht_import_paypal: 'an', bericht_erinnerung: 'an', erstattung_korrektur: 'an', plattform: 'an', zahlung: 'an', ausland: 'an', auszahlung: 'an', korrektur: 'an', anlagegut: 'an' } };
+// Bericht-Import nur Testkonto (gemeinsam.js BERICHT_NUR_TESTKONTEN): jeder Bericht-Schalter braucht eine Kontenliste; das Testkonto UID steht auf allen Listen
+export const TESTKONTEN = (uids = [UID]) => Object.fromEntries(['bericht_lesen', 'bericht_import', 'bericht_import_paypal', 'bericht_import_ungeprueft', 'bericht_erinnerung', 'bericht_buchen', 'bericht_zeilen_entscheiden'].map((n) => [n, [...uids]]));
+export const CONFIG_AN = { kern_max: 'an', features: { bericht_import: 'an', bericht_buchen: 'an', bericht_import_paypal: 'an', bericht_erinnerung: 'an', erstattung_korrektur: 'an', plattform: 'an', zahlung: 'an', ausland: 'an', auszahlung: 'an', korrektur: 'an', anlagegut: 'an' }, features_konten: TESTKONTEN() };
 export const PROFIL_REGEL = {
   version: 3, gewinnermittlung: 'euer', beruf_art: 'gewerbe', bestaetigt_am: '2026-11-14T08:00:00.000Z',
   status_verlauf: [{ gueltig_ab: '2024-01-01', status: 'regel', grund: 'beginn' }],
