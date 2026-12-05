@@ -54,8 +54,9 @@ test('W3 (2) Mutationswächter: Stripe-Beleg ohne re_ und ohne den Namen wird NI
   }
   const m = await rufe(AN, ALT({ quelle: 'mollie_webhook', name: 'Mollie-Beleg' }), { orig: ORIG('mollie_webhook') });
   assert.deepEqual([m.status, m.json.fehler[0].code], [409, 'KEINE_ERSTATTUNG']);
-  // Mit Markierung ist es kein Altfall (Normalweg), mit Einnahme-Satz auch nicht
-  assert.equal((await rufe(AN, ALT({ mwst_satz: '19' }))).status, 409);
+  // Mit Markierung ist es kein Altfall (Normalweg), mit offenem Mischsatz auch nicht. Satz 19/7/0 von Hand: seit dashboard-erstattung zuordenbar (test/dash-erstattung-handsatz.test.mjs), nur mit diesem Schalter
+  assert.equal((await rufe(AN, ALT({ mwst_satz: 'gemischt' }))).status, 409);
+  assert.equal((await rufe(OHNE_P2, ALT({ mwst_satz: '19' }))).status, 409);
   assert.equal((await rufe(AN, ALT({ erstattung_status: 'ohne_bezug' }))).status, 409);
 });
 
