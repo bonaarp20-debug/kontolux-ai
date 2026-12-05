@@ -198,6 +198,7 @@ export function protokollFortschreiben({ alt, a, uid, importIdWert, plan, zeilen
   const b = a.bestaetigungen || {};
   const bestaetigungen = { ...(istObjekt(p0.bestaetigungen) ? p0.bestaetigungen : {}) };
   if (b.gebuehr_steuerart) bestaetigungen.gebuehr_steuerart = { wert: b.gebuehr_steuerart.wert, hinweis_version: b.gebuehr_steuerart.hinweis_version, am: zeit };
+  if (b.einnahme_satz) bestaetigungen.einnahme_satz = { wert: b.einnahme_satz.wert, text_version: b.einnahme_satz.text_version, am: zeit }; // Vertrag v8: zuletzt gegebene Antwort auf die Satzfrage (je Beleg steht sie in der Klärungsmarke)
   if (b.einnahme_fehlt === true) bestaetigungen.einnahme_fehlt = true;
   if (b.erstattung_tag === true) bestaetigungen.erstattung_tag = true;
   if (Array.isArray(b.rueckbuchungen) && b.rueckbuchungen.length) bestaetigungen.rueckbuchungen = b.rueckbuchungen.map((r) => ({ z: r.z, bestritten: r.bestritten }));
