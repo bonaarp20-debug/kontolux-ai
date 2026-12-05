@@ -8720,6 +8720,30 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
       return new Response(JSON.stringify({ error: 'Diese Anbindung ist vorübergehend pausiert. Erfasse Zahlungen bis dahin von Hand oder lade den Beleg hoch.', code: 'PLATTFORM_PAUSIERT' }), { status: 409, headers: { ...cors, 'Content-Type': 'application/json' } });
     }
 
+    // SumUp „Jetzt abrufen“ (05.12.2026): Abruf auf Knopfdruck, nur für das eigene Konto (UID aus dem Token). Wartezeit je Konto (KV, 60 s) gegen Dauerklicken;
+    // gleichzeitige Läufe (Knopf und Cron) buchen nicht doppelt: writeBelegAsAdmin legt die Beleg-ID aus dem dedupKey an (currentDocument.exists=false).
+    if (action === 'jetzt_abrufen') {
+      const antw = (status, daten) => new Response(JSON.stringify(daten), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
+      if (plattform !== 'sumup') return antw(400, { error: 'Abruf auf Knopfdruck gibt es nur für SumUp.' });
+      if (pausiert) return antw(409, { error: 'Diese Anbindung ist vorübergehend pausiert.', code: 'PLATTFORM_PAUSIERT' });
+      const cfg = (await firestoreGetDoc(docPath, adminToken))?.fields || {};
+      if (firestoreValue(cfg.enabled) !== true || !firestoreValue(cfg.merchant_code)) return antw(409, { error: 'SumUp ist nicht verbunden. Trage zuerst deinen SumUp API-Key ein und speichere.', code: 'NICHT_VERBUNDEN' });
+      const sperrKey = SUMUP_ABRUF_SPERRE_PRAEFIX + verifiedUid;
+      const zuletzt = parseInt(await env.PROFIL_KV.get(sperrKey), 10) || 0;
+      const rest = zuletzt + SUMUP_ABRUF_WARTEN_MS - Date.now();
+      if (rest > 0) { const sek = Math.ceil(rest / 1000); return antw(429, { error: `Bitte warte noch ${sek} Sekunden, dann kannst du erneut abrufen.`, code: 'ABRUF_WARTEN', wartenSek: sek }); }
+      await env.PROFIL_KV.put(sperrKey, String(Date.now()), { expirationTtl: 120 });
+      try {
+        const r = await syncSumupFuerNutzer(verifiedUid, env, adminToken);
+        if (r.uebersprungen) return antw(409, { error: 'SumUp ist nicht verbunden. Trage zuerst deinen SumUp API-Key ein und speichere.', code: 'NICHT_VERBUNDEN' });
+        return antw(200, { success: true, gebucht: r.gebucht });
+      } catch (e) {
+        await merkeEmpfang(env, verifiedUid, 'sumup', 'abruf_fehler', e.message);
+        if (/SumUp-API 40[13]\b/.test(String(e.message))) return antw(502, { error: 'SumUp hat den API-Key abgelehnt. Erstelle im SumUp-Dashboard (Einstellungen → API-Schlüssel) einen neuen Schlüssel und trage ihn hier ein.', code: 'SUMUP_SCHLUESSEL' });
+        return antw(502, { error: 'SumUp ist gerade nicht erreichbar. Versuch es in ein paar Minuten erneut; der automatische Abruf alle 3 Stunden läuft weiter.', code: 'SUMUP_NICHT_ERREICHBAR' });
+      }
+    }
+
     if (action === 'get') {
       const doc = await firestoreGetDoc(docPath, adminToken);
       const fields = doc?.fields || {};
@@ -11137,6 +11161,8 @@ const SUMUP_SYNC_KV_KEY = 'sumup_sync_uids';
 // überschrieben (lesen, ändern, schreiben ohne Sperre). Ein eigener Schlüssel je Nutzer kann nicht durch das Schreiben eines anderen verloren gehen;
 // der Cron ruft die Vereinigung beider Quellen ab. Die Sammelliste bleibt für Bestandsnutzer und das Trennen (regel/loeschlaeufe-konto.js) erhalten.
 const SUMUP_SYNC_KV_PRAEFIX = 'sumup_sync_u:';
+const SUMUP_ABRUF_SPERRE_PRAEFIX = 'sumup_abruf_sperre:'; // „Jetzt abrufen“: Zeitpunkt des letzten Abrufs je Konto
+const SUMUP_ABRUF_WARTEN_MS = 60 * 1000;
 // Eine PENDING-Zahlung hält den Abruf-Cursor an, damit sie mit ihrem Endstatus gebucht wird. Hängt sie länger als diese Frist (Stufe 1, Fehler 12),
 // blockiert sie den Cursor nicht mehr; sie wird nicht gebucht, und die Karte weist darauf hin.
 const SUMUP_PENDING_FRIST_MS = 48 * 3600 * 1000;
@@ -11251,9 +11277,9 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
       // Stufe 2b-I S2: Ob ein REFUND die Ursprungstransaktion nennt, ist nicht belegt: kein Bezug, die Erstattung wird (mit Schalter) zur Zuordnung markiert
       if (belegData.typ === 'rechnung_eingehend') belegData.erstattungInfo = { art: String(item.type || '').toUpperCase() === 'CHARGE_BACK' ? 'rueckbuchung' : 'erstattung', ref: refBereinigen('sumup', item.transaction_id || item.id || item.transaction_code), bezugRef: null, abgeleiteteIds: [] };
       belegData.dedupKey = dedupKey;
-      await writeBelegAsAdmin(userId, belegData, env, adminToken);
+      const erg = await writeBelegAsAdmin(userId, belegData, env, adminToken);
       await markAsProcessed(userId, dedupKey, adminToken);
-      gebucht++;
+      if (!erg?.duplicate && !erg?.skipped) gebucht++; // ein paralleler Lauf (Knopf und Cron) hat den Beleg schon angelegt: nicht als neu zählen
     }
     const next = (daten?.links || []).find(l => l.rel === 'next')?.href;
     query = next ? (next.includes('?') ? next.slice(next.indexOf('?')) : null) : null;
