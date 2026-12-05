@@ -451,11 +451,11 @@ export async function stripeChargeLaden({ chargeId, schluessel, fetchFn }) {
   }
 }
 
-// PayPal-Order (Orders v2) mit dem Zugriffstoken aus der Signaturprüfung. Fehler -> null.
-export async function paypalOrderLaden({ orderId, accessToken, fetchFn }) {
+// PayPal-Order (Orders v2) mit dem Zugriffstoken aus der Signaturprüfung. Fehler -> null. sandbox: nur für Testkonten (Sandbox-Ereignis).
+export async function paypalOrderLaden({ orderId, accessToken, fetchFn, sandbox = false }) {
   if (!accessToken || typeof orderId !== 'string' || !/^[A-Za-z0-9\-]{1,64}$/.test(orderId)) return null;
   try {
-    const res = await (fetchFn || fetch)(`https://api-m.paypal.com/v2/checkout/orders/${orderId}`, { headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' } });
+    const res = await (fetchFn || fetch)(`${sandbox === true ? 'https://api-m.sandbox.paypal.com' : 'https://api-m.paypal.com'}/v2/checkout/orders/${orderId}`, { headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' } });
     if (!res.ok) return null;
     const o = await res.json();
     return istObjekt(o) ? o : null;

@@ -8485,6 +8485,22 @@ function webhookTestmodus(env) {
   return env?.WEBHOOK_TESTMODUS === '1';
 }
 
+// Testkonten (Phase 3, Live-Test der Plattformen): Worker-Secret WEBHOOK_TESTKONTEN, kommagetrennte UIDs; fehlt oder leer = niemand.
+// NUR für diese Konten werden echte Testmodus-Ereignisse der Plattformen angenommen, mit voller Prüfung (Signatur bzw. Abruf über die
+// Test-API der Plattform), und wie echte gebucht. Anders als WEBHOOK_TESTMODUS gibt es keine Abkürzung. Alle anderen Konten: unverändert.
+function istTestkonto(env, userId) {
+  const roh = typeof env?.WEBHOOK_TESTKONTEN === 'string' ? env.WEBHOOK_TESTKONTEN : '';
+  if (!userId || !roh.trim()) return false;
+  return roh.split(',').map((x) => x.trim()).filter(Boolean).includes(String(userId));
+}
+// Test-Belege sind über "TEST" im Buchungstext (und Namen) auffindbar
+const TEST_BELEG_PRAEFIX = 'TEST · ';
+function testBelegKennzeichnen(belegData) {
+  belegData.buchungstext = TEST_BELEG_PRAEFIX + (belegData.buchungstext || '');
+  belegData.name = TEST_BELEG_PRAEFIX + (belegData.name || '');
+  return belegData;
+}
+
 // Digistore24 und CopeCart sind Wiederverkäufer: Vertragspartner des Endkunden ist die Plattform,
 // der Verkäufer erhält eine Gutschrift über seinen Anteil. Einnahme des Nutzers ist deshalb NICHT
 // der Kundenpreis, sondern sein Netto-Anteil — bei Regelbesteuerung zuzüglich der USt, die die
@@ -10715,8 +10731,11 @@ async function handleCopecartWebhook(request, url, env, cors) {
  * @throws bei jedem Fehlschlag — Aufrufer (verifyPaypalWebhookSignature) fängt das ab und
  *   behandelt es als 'verification_unavailable' (siehe Sektions-Kommentar).
  */
-async function getPaypalAccessToken(clientId, clientSecret) {
-  const res = await fetch('https://api-m.paypal.com/v1/oauth2/token', {
+// Testkonten: Sandbox-API statt Live-API (nur für Sandbox-Ereignisse eines Testkontos, siehe istTestkonto)
+const PAYPAL_API_LIVE = 'https://api-m.paypal.com';
+const PAYPAL_API_SANDBOX = 'https://api-m.sandbox.paypal.com';
+async function getPaypalAccessToken(clientId, clientSecret, basis = PAYPAL_API_LIVE) {
+  const res = await fetch(`${basis === PAYPAL_API_SANDBOX ? PAYPAL_API_SANDBOX : PAYPAL_API_LIVE}/v1/oauth2/token`, {
     method: 'POST',
     headers: {
       // Standard-Base64 (nicht URL-safe) — HTTP Basic Auth verlangt das klassische Alphabet,
@@ -10769,7 +10788,7 @@ async function verifyPaypalWebhookSignature(request, event, config) {
   // "PayPal down" und "falsche Zugangsdaten" wäre hier ohnehin nur an groben HTTP-Codes zu raten.
   let accessToken;
   try {
-    accessToken = await getPaypalAccessToken(config.clientId, config.clientSecret);
+    accessToken = await getPaypalAccessToken(config.clientId, config.clientSecret, config.basis);
   } catch (e) {
     console.error('PayPal-Webhook: Access-Token-Abruf fehlgeschlagen:', e.message);
     return { status: 'verification_unavailable' };
@@ -10777,7 +10796,7 @@ async function verifyPaypalWebhookSignature(request, event, config) {
 
   let res;
   try {
-    res = await fetch('https://api-m.paypal.com/v1/notifications/verify-webhook-signature', {
+    res = await fetch(`${config.basis === PAYPAL_API_SANDBOX ? PAYPAL_API_SANDBOX : PAYPAL_API_LIVE}/v1/notifications/verify-webhook-signature`, {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
       // Stufe 1 (Fehler 15): PayPal rechnet die Prüfsumme (CRC32) über den Body nach. Deshalb geht der ORIGINAL-Rohtext als webhook_event in die Anfrage,
@@ -10916,9 +10935,12 @@ async function handlePaypalWebhook(request, url, env, cors) {
     // Sandbox-Ereignisse (Zertifikat von api.sandbox.paypal.com) sind Testdaten: nie buchen. Das Ignorieren braucht
     // keine Signaturprüfung, weil weder Beleg noch Nachweis geschrieben wird — und die Live-Prüfung würde sie ohnehin ablehnen
     // bzw. mit 503 endlos wiederholen lassen. Echte Live-Ereignisse tragen ein Zertifikat von api.paypal.com.
-    if (!webhookTestmodus(env)) {
-      let sandbox = false;
-      try { const c = new URL(request.headers.get('PAYPAL-CERT-URL') || ''); sandbox = c.protocol === 'https:' && c.hostname === 'api.sandbox.paypal.com'; } catch (e) { /* kein gültiger Link */ }
+    // Testkonten: Sandbox-Ereignisse werden gegen die Sandbox-API voll geprüft und gebucht (ohne WEBHOOK_TESTMODUS-Abkürzung).
+    let sandbox = false;
+    try { const c = new URL(request.headers.get('PAYPAL-CERT-URL') || ''); sandbox = c.protocol === 'https:' && c.hostname === 'api.sandbox.paypal.com'; } catch (e) { /* kein gültiger Link */ }
+    const paypalTest = sandbox && istTestkonto(env, userId);
+    const paypalBasis = paypalTest ? PAYPAL_API_SANDBOX : PAYPAL_API_LIVE;
+    if (!webhookTestmodus(env) && !paypalTest) {
       if (sandbox) {
         // Header 'intern': kein Empfangsnachweis, denn der Aufruf ist unsigniert und darf kein "Verbindung funktioniert" auslösen.
         return new Response(JSON.stringify({ received: true, ignored: 'testmodus' }), {
@@ -10927,7 +10949,7 @@ async function handlePaypalWebhook(request, url, env, cors) {
       }
     }
 
-    const verifyResult = await verifyPaypalWebhookSignature(request, event, { clientId, clientSecret, webhookId, rohBody, testmodus: webhookTestmodus(env) });
+    const verifyResult = await verifyPaypalWebhookSignature(request, event, { clientId, clientSecret, webhookId, rohBody, testmodus: webhookTestmodus(env) && !paypalTest, basis: paypalBasis });
     if (verifyResult.status === 'invalid') {
       console.warn('PayPal-Webhook Signaturprüfung fehlgeschlagen: userId=', kurz(userId), 'eventId=', event.id);
       return new Response(JSON.stringify({ error: 'Invalid signature' }), {
@@ -11002,8 +11024,8 @@ async function handlePaypalWebhook(request, url, env, cors) {
         const orderId = res.supplementary_data?.related_ids?.order_id;
         if (orderId) {
           let tok = verifyResult.accessToken || null;
-          if (!tok) { try { tok = await getPaypalAccessToken(clientId, clientSecret); } catch (e) { tok = null; } }
-          extra.order = await paypalOrderLaden({ orderId: String(orderId), accessToken: tok, fetchFn: (...a) => fetch(...a) });
+          if (!tok) { try { tok = await getPaypalAccessToken(clientId, clientSecret, paypalBasis); } catch (e) { tok = null; } }
+          extra.order = await paypalOrderLaden({ orderId: String(orderId), accessToken: tok, fetchFn: (...a) => fetch(...a), sandbox: paypalTest });
           if (!extra.order) hinweise.push('abruf_fehlgeschlagen');
         }
       }
@@ -11043,6 +11065,7 @@ async function handlePaypalWebhook(request, url, env, cors) {
     // Erstattung/Rückbuchung: Beleg-ID aus der Refund-ID (Gegenlesung 05.12.), damit currentDocument.exists=false atomar gegen Doppelbuchung schützt, auch bei
     // gleichzeitiger Zustellung von REFUNDED und REVERSED oder Abbruch vor dem Merker. Alte Belege (ID aus event.id) schützt bei Wiederholung der event.id-Merker.
     belegData.dedupKey = rueckSchluessel || event.id;
+    if (paypalTest) testBelegKennzeichnen(belegData);
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
     // Als verarbeitet markieren SOBALD der Beleg sicher gespeichert ist — identische Abwägung wie
     // bei den anderen Plattformen (siehe handleStripeWebhook für die ausführliche Begründung).
