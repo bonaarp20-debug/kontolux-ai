@@ -57,6 +57,36 @@ test('REVERSED und REFUNDED zur selben Refund-ID buchen nur einmal (beide Reihen
   assert.match(w(ausgaben()[0], 'name'), /Rückerstattung/, 'die zuerst gebuchte Erstattung bleibt');
 });
 
+test('Gleichzeitige Zustellung REFUNDED und REVERSED zur selben Refund-ID bucht nur einmal (atomar über die Beleg-ID)', async () => {
+  zuruecksetzen(); cfg();
+  await capture();
+  const [a, b] = await Promise.all([
+    ereignis('PAYMENT.CAPTURE.REFUNDED', 'E3', refundRes('R1', 'CAP1', '119.00')),
+    ereignis('PAYMENT.CAPTURE.REVERSED', 'E2', refundRes('R1', 'CAP1', '119.00')),
+  ]);
+  assert.equal(a.status, 200); assert.equal(b.status, 200);
+  assert.equal(ausgaben().length, 1);
+});
+
+test('Abbruch vor dem Merker je Refund-ID: das zweite Ereignis bucht trotzdem nicht doppelt', async () => {
+  zuruecksetzen(); cfg();
+  await capture();
+  await ereignis('PAYMENT.CAPTURE.REFUNDED', 'E3', refundRes('R1', 'CAP1', '119.00'));
+  for (const p of [...docs.keys()].filter((k) => k.includes('/webhook_processed/') && k.includes('paypal_rueck_'))) docs.delete(p); // Merker nie geschrieben
+  const r = await ereignis('PAYMENT.CAPTURE.REVERSED', 'E2', refundRes('R1', 'CAP1', '119.00'));
+  assert.equal(r.status, 200);
+  assert.equal(ausgaben().length, 1);
+});
+
+test('Zustellungswiederholung einer alten Erstattung (Beleg-ID aus event.id, Merker event.id gesetzt) bucht nicht neu', async () => {
+  zuruecksetzen(); cfg();
+  await capture();
+  await ereignis('PAYMENT.CAPTURE.REFUNDED', 'E3', refundRes('R1', 'CAP1', '19.00'));
+  for (const p of [...docs.keys()].filter((k) => k.includes('paypal_rueck_'))) docs.delete(p); // Zustand vor dem Fix: nur event.id-Merker
+  await ereignis('PAYMENT.CAPTURE.REFUNDED', 'E3', refundRes('R1', 'CAP1', '19.00'));
+  assert.equal(ausgaben().length, 1);
+});
+
 test('Erstattung und Rückbuchung mit verschiedenen Refund-IDs buchen beide', async () => {
   zuruecksetzen(); cfg();
   await capture();
