@@ -42,7 +42,7 @@ import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLese
 // NP-05/BP-13: Schreibweg v2 im Kern-Modus 'an' (steuer im selben PATCH wie die Legacy-Felder)
 import { kernEnvFuerKonto, istTestkontoUid } from './regel/kern-modus.js'; // Kern 'an' nur für Testkonten (WEBHOOK_TESTKONTEN)
 import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren, profilBereit } from './regel/schreibweg-v2.js';
-import { meldungBauen, meldungSchreiben } from './regel/plattform-meldung.js'; // A6a (06.12.): Plattform-Meldung ohne Buchung
+import { meldungBauen, meldungSchreiben, meldungenLesen, meldungErledigen, MELDUNG_PLATTFORMEN } from './regel/plattform-meldung.js'; // A6a (06.12.): Plattform-Meldung ohne Buchung
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
 import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse)
 import { shopifyErstattungVorbelegung } from './regel/erstattung-anteilig.js'; // Phase 2 W8
@@ -8772,6 +8772,27 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
   if (!verifiedUid) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: { ...cors, 'Content-Type': 'application/json' } });
   }
+  // A6a (06.12.): Plattform-Meldungen ohne Buchung (regel/plattform-meldung.js), plattformübergreifend für Dashboard und Karte. Nur das eigene Konto (UID aus dem Token).
+  if (action === 'meldungen' || action === 'meldung_erledigt') {
+    const antw = (status, daten) => new Response(JSON.stringify(daten), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
+    if (!checkRateLimit(`webhook-settings|meldungen|uid|${verifiedUid}`, 60, 10 * 60 * 1000)) return antw(429, { error: 'Too Many Requests' });
+    try {
+      const adminTokenM = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
+      if (action === 'meldungen') {
+        const r = await meldungenLesen({ uid: verifiedUid, token: adminTokenM });
+        if (!r.ok) return antw(503, { error: 'Die Hinweise der Anbindungen konnten gerade nicht gelesen werden.', code: 'LESEFEHLER' });
+        return antw(200, { meldungen: r.meldungen, offen: r.offen });
+      }
+      const r = await meldungErledigen({ uid: verifiedUid, token: adminTokenM, id: body.id });
+      if (r.ok) return antw(200, { success: true, id: body.id, status: 'erledigt' });
+      if (r.code === 'FORM') return antw(400, { error: 'Die Anfrage war nicht gültig.', code: 'FORM' });
+      if (r.code === 'NICHT_GEFUNDEN') return antw(404, { error: 'Diesen Hinweis gibt es nicht (mehr).', code: 'NICHT_GEFUNDEN' });
+      return antw(503, { error: 'Der Hinweis konnte gerade nicht gespeichert werden. Bitte versuche es gleich noch einmal.', code: 'SCHREIBFEHLER' });
+    } catch (e) {
+      console.error('Plattform-Meldungen:', String(e?.message || '').slice(0, 200));
+      return antw(503, { error: 'Die Hinweise der Anbindungen konnten gerade nicht gelesen werden.', code: 'LESEFEHLER' });
+    }
+  }
   const plattformConfig = WEBHOOK_SECRET_FELDER[plattform];
   if (!plattformConfig) {
     return new Response(JSON.stringify({ error: 'Unbekannte Plattform' }), { status: 400, headers: { ...cors, 'Content-Type': 'application/json' } });
@@ -8851,6 +8872,8 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         ...(plattform === 'ablefy' ? { verkaufsmodell: firestoreValue(fields.verkaufsmodell) || null, nurBestellereignisse: !!firestoreValue(fields.ablefy_nur_bestellung) } : {}),
         // Digistore24: weist die Gutschrift Umsatzsteuer aus? 'ja' | 'nein' | 'unbekannt' (Standard bei Bestandsintegrationen)
         ...(plattform === 'digistore24' ? { gutschriftMitUst: gutschriftMitUstWert(firestoreValue(fields.gutschrift_mit_ust)) } : {}),
+        // A6a (06.12.): offene Plattform-Meldungen dieser Anbindung (nur PayPal und Digistore24; Lesefehler: null, die Karte zeigt dann nichts statt eines Fehlers)
+        ...(MELDUNG_PLATTFORMEN.includes(plattform) ? { meldungen: await (async () => { const r = await meldungenLesen({ uid: verifiedUid, token: adminToken, plattform }); return r.ok ? r.meldungen : null; })() } : {}),
         letzterEmpfang: firestoreValue(fields.letzter_empfang)
           ? { zeit: firestoreValue(fields.letzter_empfang), art: firestoreValue(fields.letzter_empfang_art) || 'nachricht', info: firestoreValue(fields.letzter_empfang_info) || '' }
           : null,

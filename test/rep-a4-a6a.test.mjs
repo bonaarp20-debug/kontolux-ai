@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { kodiereFelder, dekodiereFelder } from '../regel/firestore.js';
 import { meldungBauen, MELDUNG_SAMMLUNG } from '../regel/plattform-meldung.js';
-import { zuruecksetzen, config, post, belege, w, S, docs, USER } from './integr-s1-helfer.mjs';
+import { zuruecksetzen, config, post, belege, w, S, docs, USER, settings } from './integr-s1-helfer.mjs';
 
 const PASS = 'digistore_passphrase_test';
 const zahlung = (extra = {}) => ({ event: 'on_payment', api_mode: 'live', transaction_id: 't1', order_id: 'O1', transaction_date: '2026-09-21', product_name: 'Kurs', email: 'k@example.com', transaction_amount: '97.00', amount_vendor: '51.00', currency: 'EUR', ...extra });
@@ -124,4 +124,33 @@ test('A6a PayPal-Rückbuchung ohne Betrag: Meldung (Erstattung von Hand, Tag, Be
   assert.equal(m.length, 1);
   assert.deepEqual([m[0].d.art, m[0].d.plattform, m[0].d.ref, m[0].d.bezug_ref, m[0].d.tag, m[0].d.weg, m[0].d.betrag_cent], ['rueckbuchung_ohne_betrag', 'paypal', 'R8', 'CAP1', '2026-05-12', 'erstattung_von_hand', null]);
   assert.equal(belege('paypal_webhook').filter((f) => w(f, 'typ') === 'rechnung_eingehend').length, 0);
+});
+
+// ── App-Zugriff über /webhook-settings (Firestore-Regeln bleiben unverändert) ─────────────────────────────────────
+test('A6a App: get (Digistore24/PayPal) liefert offene Meldungen der Plattform; meldungen liefert alle offenen; meldung_erledigt setzt erledigt (idempotent), danach nicht mehr offen', async () => {
+  zuruecksetzen(); cfg('19', 'ja'); cfgPP();
+  await sende(zahlung({ amount_vendor: undefined }));
+  await post('paypal', JSON.stringify({ id: 'E8', event_type: 'PAYMENT.CAPTURE.REVERSED', create_time: '2026-05-12T09:00:00Z', resource: { id: 'R8', status: 'COMPLETED' } }), H());
+  let r = await settings({ action: 'get', plattform: 'digistore24' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.meldungen.length, 1);
+  const m = r.body.meldungen[0];
+  assert.deepEqual(Object.keys(m).sort(), ['affiliate_angabe', 'art', 'betrag_cent', 'bezug_ref', 'erledigt_am', 'erstellt_am', 'id', 'plattform', 'ref', 'richtung', 'status', 'tag', 'waehrung', 'weg']);
+  assert.deepEqual([m.art, m.plattform, m.ref, m.bezug_ref, m.weg, m.betrag_cent, m.status], ['anteil_fehlt', 'digistore24', 't1', 'O1', 'einnahme_von_hand', 9700, 'offen']);
+  assert.match(m.id, /^m_[0-9a-f]{32}$/);
+  assert.equal((await settings({ action: 'get', plattform: 'stripe' })).body.meldungen, undefined, 'andere Plattformen: Feld fehlt');
+  r = await settings({ action: 'meldungen' });
+  assert.equal(r.status, 200);
+  assert.deepEqual([r.body.offen, r.body.meldungen.map((x) => x.plattform).sort()], [2, ['digistore24', 'paypal']]);
+  r = await settings({ action: 'meldung_erledigt', id: m.id });
+  assert.deepEqual([r.status, r.body.status], [200, 'erledigt']);
+  r = await settings({ action: 'meldung_erledigt', id: m.id });
+  assert.equal(r.status, 200, 'idempotent');
+  assert.equal((await settings({ action: 'get', plattform: 'digistore24' })).body.meldungen.length, 0);
+  assert.equal((await settings({ action: 'meldungen' })).body.offen, 1);
+  // Wiederholung derselben Nachricht macht eine erledigte Meldung nicht wieder offen
+  await sende(zahlung({ amount_vendor: undefined }));
+  assert.equal((await settings({ action: 'get', plattform: 'digistore24' })).body.meldungen.length, 0);
+  assert.equal((await settings({ action: 'meldung_erledigt', id: 'x' })).status, 400);
+  assert.equal((await settings({ action: 'meldung_erledigt', id: 'm_' + '0'.repeat(32) })).status, 404);
 });

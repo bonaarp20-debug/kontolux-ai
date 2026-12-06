@@ -66,3 +66,62 @@ export async function meldungSchreiben({ uid, token, fetchFn = (...a) => fetch(.
     return { ok: false, grund: 'fehler' };
   }
 }
+
+// ── Lesen und „erledigt“ für die App (A6a). Firestore-Regeln bleiben unverändert (kein Client-Zugriff auf die Sammlung): die App fragt über /webhook-settings
+// (Aktionen meldungen, meldung_erledigt und im Feld meldungen der Aktion get). Ausgegeben werden nur die Felder des Datenvertrags.
+export const MELDUNG_ID_MUSTER = /^m_[0-9a-f]{32}$/;
+const AUSGABE_FELDER = ['art', 'plattform', 'ref', 'bezug_ref', 'richtung', 'weg', 'tag', 'betrag_cent', 'waehrung', 'affiliate_angabe', 'status', 'erstellt_am', 'erledigt_am'];
+const decode = (v) => {
+  if (!v || typeof v !== 'object') return null;
+  if ('stringValue' in v) return v.stringValue;
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return v.doubleValue;
+  if ('booleanValue' in v) return v.booleanValue;
+  if ('timestampValue' in v) return v.timestampValue;
+  return null;
+};
+export function meldungAusgabe(name, fields) {
+  const out = { id: String(name || '').split('/').pop() };
+  for (const k of AUSGABE_FELDER) out[k] = fields && k in fields ? decode(fields[k]) : null;
+  out.affiliate_angabe = out.affiliate_angabe === true;
+  return out;
+}
+
+// Offene (oder alle) Meldungen des Kontos, neueste zuerst, höchstens max. plattform: nur diese Plattform. Ergebnis { ok, meldungen, offen } | { ok: false }.
+export async function meldungenLesen({ uid, token, fetchFn = (...a) => fetch(...a), plattform = null, nurOffen = true, max = 50 }) {
+  try {
+    const alle = [];
+    let seite = '';
+    for (let i = 0; i < 5; i++) { // höchstens 5 Seiten zu 100 (Meldungen sind selten; Grenze gegen Schleifen)
+      const res = await fetchFn(`${FIRESTORE_BASIS}/users/${encodeURIComponent(uid)}/${MELDUNG_SAMMLUNG}?pageSize=100${seite ? `&pageToken=${encodeURIComponent(seite)}` : ''}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (res.status === 404) break;
+      if (!res.ok) return { ok: false };
+      const j = await res.json();
+      for (const d of Array.isArray(j.documents) ? j.documents : []) alle.push(meldungAusgabe(d.name, d.fields || {}));
+      if (!j.nextPageToken) break;
+      seite = j.nextPageToken;
+    }
+    const passend = alle.filter((m) => (!plattform || m.plattform === plattform) && (!nurOffen || m.status === 'offen'));
+    passend.sort((a, b) => String(b.erstellt_am || '').localeCompare(String(a.erstellt_am || '')));
+    return { ok: true, meldungen: passend.slice(0, max), offen: passend.filter((m) => m.status === 'offen').length };
+  } catch {
+    return { ok: false };
+  }
+}
+
+// Setzt eine Meldung auf erledigt (nur status und erledigt_am, Vorbedingung: existiert). Ergebnis { ok, status } | { ok: false, code }.
+export async function meldungErledigen({ uid, token, fetchFn = (...a) => fetch(...a), id, jetzt = new Date().toISOString() }) {
+  if (!MELDUNG_ID_MUSTER.test(String(id || ''))) return { ok: false, code: 'FORM' };
+  try {
+    const maske = ['status', 'erledigt_am'].map((k) => `updateMask.fieldPaths=${k}`).join('&');
+    const res = await fetchFn(`${FIRESTORE_BASIS}/users/${encodeURIComponent(uid)}/${MELDUNG_SAMMLUNG}/${id}?${maske}&currentDocument.exists=true`, {
+      method: 'PATCH', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: kodiereFelder({ status: 'erledigt', erledigt_am: zeitstempel(jetzt) }) }),
+    });
+    if (res.ok) return { ok: true, status: 'erledigt' };
+    if (res.status === 404) return { ok: false, code: 'NICHT_GEFUNDEN' };
+    return { ok: false, code: 'FEHLER' };
+  } catch {
+    return { ok: false, code: 'FEHLER' };
+  }
+}
