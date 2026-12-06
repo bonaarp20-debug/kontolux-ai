@@ -14,8 +14,12 @@ export const MELDUNG_VERSION = 1;
 export const MELDUNG_ARTEN = Object.freeze({
   rueckbuchung_ohne_betrag: 'erstattung_von_hand', // PayPal: Rückbuchung (Käuferschutz, Chargeback) ohne Betrag in der Nachricht
   anteil_fehlt: null, // Digistore24: Verkäuferanteil fehlt oder ist 0; Weg nach richtung (Einnahme oder Erstattung)
+  // AWIN (Zweig awin, 06.12.2026, regel/awin.js): Auszahlung ohne zugeordneten Beleg (Gutschrift hochladen oder Bankeingang zuordnen); ref = paymentId
+  awin_auszahlung_offen: 'gutschrift_zuordnen',
+  // AWIN: Verbindung gestört (Schlüssel abgelehnt, kein Zugriff auf die Publisher-ID); ref = Monat (eine Meldung je Monat), kein Betrag
+  awin_verbindung: 'verbindung_pruefen',
 });
-export const MELDUNG_PLATTFORMEN = Object.freeze(['paypal', 'digistore24']);
+export const MELDUNG_PLATTFORMEN = Object.freeze(['paypal', 'digistore24', 'awin']);
 const REF_MUSTER = /^[A-Za-z0-9_.\-]{1,80}$/;
 const TAG_MUSTER = /^\d{4}-\d{2}-\d{2}$/;
 
