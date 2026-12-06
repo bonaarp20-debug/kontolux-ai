@@ -11145,6 +11145,20 @@ async function handleCopecartWebhook(request, url, env, cors) {
     const dedupKey = `copecart_${transactionId}_${eventType}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
     if (await isAlreadyProcessed(userId, dedupKey, adminToken)) return ipnOk(cors, 200, 'duplikat');
 
+    // Welle A (06.12.2026), wie Digistore24 (A4): ohne Verkäuferanteil (transaction_earned_amount/earned_amount fehlt oder 0) nie den Kundenpreis buchen, sondern eine Plattform-Meldung
+    // (A6a, Einnahme bzw. Erstattung von Hand). Nicht als verarbeitet markiert (eine spätere Nachricht mit Anteil geht in die Prüfung S2 unten); die Meldung ist idempotent.
+    // 0-€-Bestellung ohne Anteil: nichts zu buchen wie bisher, keine Meldung.
+    const anteilRoh = parseFloat(event.transaction_earned_amount ?? event.earned_amount);
+    const tagCope = berlinDatumAlsString(copecartZahlungsdatum(event.transaction_date || event.transaction_processed_at || event.order_date));
+    if (!(Number.isFinite(anteilRoh) && anteilRoh !== 0)) {
+      const kundeCent = Math.round(Math.abs(parseFloat(event.transaction_amount) || 0) * 100);
+      if (kundeCent === 0) return ipnOk(cors);
+      const mErg = await meldungSchreiben({ uid: userId, token: adminToken, meldung: meldungBauen({ art: 'anteil_fehlt', plattform: 'copecart', ref: transactionId, bezugRef: event.order_id,
+        richtung: istErstattung ? 'erstattung' : 'einnahme', tag: tagCope, betragCent: kundeCent, waehrung: String(event.transaction_currency || event.currency || '').toUpperCase() || null }) });
+      console.warn('CopeCart-Webhook: Verkäuferanteil fehlt, nicht gebucht, Meldung', JSON.stringify({ ok: mErg.ok, neu: !!mErg.neu }), 'userId=', kurz(userId));
+      return ipnOk(cors, 200, null);
+    }
+
     const mwstSetting = firestoreValue(configFields.mwst_setting) || null; // R2: kein Standard '19'
     const belegData = copecartEventToBeleg(event, mwstSetting, istErstattung);
     if (!istErstattung) belegData.plattformRef = refBereinigen('copecart', event.order_id); // Stufe 2b-I S1
@@ -11168,6 +11182,14 @@ async function handleCopecartWebhook(request, url, env, cors) {
     }
 
     if (!(belegData.betrag > 0)) return ipnOk(cors);
+
+    // Welle A, A6a-Nachtrag S2 (06.12.): wie Digistore24: nach einer Meldung ohne Anteil zu dieser Transaktion nicht automatisch buchen (der Nutzer kann von Hand gebucht haben)
+    const nachCope = await meldungNachlieferung({ uid: userId, token: adminToken, alt: { art: 'anteil_fehlt', plattform: 'copecart', ref: transactionId, richtung: istErstattung ? 'erstattung' : 'einnahme' },
+      betragCent: Math.round(belegData.betrag * 100), waehrung: String(waehrungCope || '').toUpperCase() || null, bezugRef: event.order_id, tag: tagCope });
+    if (nachCope.gefunden) {
+      console.warn('CopeCart-Webhook: Anteil nach früherer Meldung nachgeliefert, nicht automatisch gebucht', JSON.stringify({ neu: !!nachCope.neu }), 'userId=', kurz(userId));
+      return ipnOk(cors, 200, null);
+    }
 
     belegData.dedupKey = dedupKey;
     if (copecartTest) testBelegKennzeichnen(belegData);

@@ -19,7 +19,7 @@ export const MELDUNG_ARTEN = Object.freeze({
   betrag_nachgeliefert: null,
 });
 export const MELDUNG_VERSION_NACHGELIEFERT = 2;
-export const MELDUNG_PLATTFORMEN = Object.freeze(['paypal', 'digistore24']);
+export const MELDUNG_PLATTFORMEN = Object.freeze(['paypal', 'digistore24', 'copecart']); // copecart: Welle A (06.12.2026), wie Digistore24 (anteil_fehlt)
 const REF_MUSTER = /^[A-Za-z0-9_.\-]{1,80}$/;
 const TAG_MUSTER = /^\d{4}-\d{2}-\d{2}$/;
 
