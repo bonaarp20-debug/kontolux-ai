@@ -21,7 +21,8 @@ import { legacyHash, steuerGueltig } from './drift.js';
 import { originalFinden, korrekturBauen, stornierteBerichtIds } from './erstattung-korrektur.js';
 import { planBilden, deckungBenoetigt, importId as importIdBilden, UNTERANFRAGEN_MAX } from './plattformbericht-plan.js';
 import { anfrageFormPruefen } from './plattformbericht-form.js';
-import { PROFILE_V6, UNGEPRUEFT_FASSUNGEN } from './plattformbericht-profile-v6-daten.js';
+import { UNGEPRUEFT_FASSUNGEN } from './plattformbericht-profile-v6-daten.js';
+import { PROFILE_UNGEPRUEFT as PROFILE_V6 } from './plattformbericht-profile-etsy-daten.js'; // Zweig etsy (Vertrag v9): Opt-in und Korrekturweg gelten für die fünf Profile der Version 6 UND Etsy
 import { paketSignieren, belegSignieren, schluesselVorhanden } from './plattformbericht-signatur.js';
 import { heuteBerlin } from './oss-meldung.js';
 import {

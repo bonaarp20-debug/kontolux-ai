@@ -8,7 +8,9 @@
 // Fehler haben die Form { code, feld?, zeile? }: feld ist ein Name (nie ein Wert), zeile der Index. Keine Beträge, keine Werte in Fehlern.
 import { POSITIVLISTE } from './plattformbericht-positivliste-daten.js';
 import { NEGATIVLISTE } from './plattformbericht-negativliste-daten.js';
-import { PLATTFORMEN_V6, PROFIL_V6_NACH_ID, POSITIVLISTE_V6_PROFILE, UNGEPRUEFT_FASSUNGEN } from './plattformbericht-profile-v6-daten.js';
+import { UNGEPRUEFT_FASSUNGEN } from './plattformbericht-profile-v6-daten.js';
+// Zweig etsy (Vertrag v9): die Tabellen der ungeprüften Profile umfassen die fünf der Version 6 und Etsy (gleiche Regeln, 4.9); Namen bleiben, damit der Code gleich bleibt.
+import { PLATTFORMEN_UNGEPRUEFT as PLATTFORMEN_V6, PROFIL_UNGEPRUEFT_NACH_ID as PROFIL_V6_NACH_ID, POSITIVLISTE_UNGEPRUEFT_PROFILE as POSITIVLISTE_V6_PROFILE } from './plattformbericht-profile-etsy-daten.js';
 import { einnahmeSatzFormFehler } from './plattformbericht-satz-form.js';
 import { AKTIONEN_ZEILEN, FELDER_ZEILEN_AKTIONEN, PFLICHT_ZEILEN_AKTIONEN, zeilenAnfragePruefen, LOKAL_CODES } from './plattformbericht-zeilen-form.js';
 

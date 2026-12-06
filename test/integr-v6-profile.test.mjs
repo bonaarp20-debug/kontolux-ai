@@ -366,5 +366,5 @@ test('V6 aktuelleProfilVersion: Stripe und PayPal wie PROFIL_VERSIONEN (Version 
   assert.equal(aktuelleProfilVersion('stripe'), PROFIL_VERSIONEN.stripe_payout_itemized);
   assert.equal(aktuelleProfilVersion('paypal'), PROFIL_VERSIONEN.paypal_aktivitaet);
   for (const [p, d] of Object.entries(PROFILE_V6)) assert.equal(aktuelleProfilVersion(p), d.profil_version, p);
-  for (const p of ['etsy', 'constructor', '__proto__', 'toString', '', undefined, 5]) assert.equal(aktuelleProfilVersion(p), undefined, String(p));
+  for (const p of ['ebay', 'constructor', '__proto__', 'toString', '', undefined, 5]) assert.equal(aktuelleProfilVersion(p), undefined, String(p));
 });
