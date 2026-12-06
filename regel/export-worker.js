@@ -8,7 +8,7 @@
 import { antwort, fehlerAntwort, grundpruefung, schichtFuer, listeAlle, regelFehler } from './gemeinsam.js';
 
 export const EXPORT_WORKER_AKTION = 'export_worker_sammlungen';
-export const EXPORT_WORKER_SAMMLUNGEN = Object.freeze(['tageskurs_gestattung', 'tagesbuchungen']);
+export const EXPORT_WORKER_SAMMLUNGEN = Object.freeze(['tageskurs_gestattung', 'tagesbuchungen', 'elster_dateien']); // ELSTER E2: Protokoll der ELSTER-Dateien (keine Client-Leseregel)
 
 export async function regelExportWorkerSammlungen(body, env, cors = {}, deps = {}) {
   const gp = grundpruefung(body, { anfrageIdPflicht: true });

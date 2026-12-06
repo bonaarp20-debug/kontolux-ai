@@ -16,6 +16,7 @@ import { regelMigration } from './regel/migration.js';
 import { regelKlaerungBeleg } from './regel/klaerung-beleg.js'; // KX-VD
 import { regelBelegKlaeren, regelBelegKlaerungZuruecknehmen, regelGlobalEEntscheiden, KLAER_QUELLEN } from './regel/beleg-klaeren.js';
 import { regelExportWorkerSammlungen, EXPORT_WORKER_AKTION } from './regel/export-worker.js'; // DA H-1: Nutzer-Datenexport der reinen Worker-Sammlungen
+import { regelElsterDateien, AKTIONEN as ELSTER_DATEIEN_AKTIONEN } from './regel/elster-dateien.js'; // ELSTER E2: Protokoll der erzeugten ELSTER-Dateien (Schalter elster_dateien)
 import { regelTageskursGestattung } from './regel/tageskurs.js'; // Phase 2 W10 // Klärungsweg P2 (Schalter klaerungsdialog)
 import { regelBelegFremdKlaeren, regelBelegFremdKlaerungZuruecknehmen } from './regel/fremd-klaeren.js'; // Klärungsweg P6 (Schalter klaerung_fremd)
 import { sammelbelegDoppelt, klaerungsdialogAn, DOPPELT_HINWEIS, DOPPELT_NETZ_HINWEIS, DOPPELT_FEHLER_HINWEIS } from './regel/klaerung-bericht.js'; // Klärungsweg P5a Teil 2
@@ -849,6 +850,8 @@ export default {
       if (url.pathname === '/migration' && body?.aktion === 'beleg_fremd_klaeren') return regelBelegFremdKlaeren(body, env, cors, regelAbhaengigkeiten(env));
       if (url.pathname === '/migration' && body?.aktion === 'beleg_fremd_klaerung_zuruecknehmen') return regelBelegFremdKlaerungZuruecknehmen(body, env, cors, regelAbhaengigkeiten(env));
       if (url.pathname === '/migration' && body?.aktion === EXPORT_WORKER_AKTION) return regelExportWorkerSammlungen(body, env, cors, regelAbhaengigkeiten(env)); // DA H-1: Datenexport, nur lesen
+      // ELSTER E2: Protokoll elster_dateien (eintragen, abgegeben, Liste); Token, E-Mail und Ratenlimit wie /migration; Schalter elster_dateien (fehlt = aus: 503, Liste bleibt lesbar)
+      if (url.pathname === '/migration' && ELSTER_DATEIEN_AKTIONEN.includes(body?.aktion)) return regelElsterDateien(body, env, cors, regelAbhaengigkeiten(env));
       if (url.pathname === '/migration' && body?.aktion === 'tageskurs_gestattung') return regelTageskursGestattung(body, env, cors, regelAbhaengigkeiten(env)); // Phase 2 W10 (Schalter tageskurs_antrag)
       // Stufe 2b-I S5 (Worker-Teil): Nutzer ordnet eine Plattform-Erstattung ohne Bezug einem Verkauf zu (regel/erstattung-zuordnen.js, Schalter erstattung_korrektur)
       if (url.pathname === '/migration' && body?.aktion === 'erstattung_zuordnen') return regelErstattungZuordnen(body, env, cors, regelAbhaengigkeiten(env));
@@ -6900,7 +6903,7 @@ export async function fristErinnerungenSenden(env, optionen = {}) {
 // Aufbewahrungsende ist Ende des Jahres der Sperre plus 10 Jahre. Das ist konservativ: alle
 // Belege sind höchstens im Sperrjahr entstanden, also reicht ein Datum für das ganze Konto.
 const ARCHIV_VORWARN_TAGE = 30;
-const UMZUG_OHNE_URLS = ['tagesbuchungen', 'klaerliste_kurs', 'tageskurs_gestattung', 'plattformbericht_status', 'plattform_meldungen', 'plattformimporte', 'plattformpakete', 'plattformtage', 'plattformauszahlungen', 'plattformbank']; // Sammlungen ohne Speicher-URLs: der Speicher-Umzug liest sie nicht
+const UMZUG_OHNE_URLS = ['tagesbuchungen', 'klaerliste_kurs', 'tageskurs_gestattung', 'plattformbericht_status', 'plattform_meldungen', 'plattformimporte', 'plattformpakete', 'plattformtage', 'plattformauszahlungen', 'plattformbank', 'elster_dateien']; // Sammlungen ohne Speicher-URLs: der Speicher-Umzug liest sie nicht
 const ARCHIV_SAMMLUNGEN = [
   'chats', 'dokumente', 'monatsabschluesse', 'abschreibungen', 'privatvorgaenge', 'tagesdaten',
   'audit_log', 'angebote', 'kunden', 'zeiteintraege', 'reisekosten', 'sammelbelege',

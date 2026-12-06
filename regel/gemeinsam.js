@@ -53,7 +53,7 @@ export const CONFIG_PFAD = 'config/features';
 export const KERN_MAX_WERTE = ['aus', 'schatten', 'an'];
 export const FEATURE_WERTE = ['aus', 'an'];
 export const FEATURE_NAME_MUSTER = /^[a-z][a-z0-9_]{0,39}$/;
-export const FEATURES_MAX = 64; // 04.12.2026 (CU M-5: 45 App- plus 6 reine Worker-Namen = 51): von 50 auf 64. Davor 02.12.2026 (P5b Einbau, 36. App-Feature bericht_zeilen_entscheiden): von 40 auf 50, wie in scripts/test-features-anzahl.mjs der App verlangt (Reserve 5)
+export const FEATURES_MAX = 80; // 06.12.2026 (ELSTER E1+E2: App 55 plus 5 reine Worker-Namen = 60, Reserve bleibt, Puffer für Markt-Schalter): von 64 auf 80. Davor 04.12.2026 (CU M-5: 45 App- plus 6 reine Worker-Namen = 51): von 50 auf 64. Davor 02.12.2026 (P5b Einbau, 36. App-Feature bericht_zeilen_entscheiden): von 40 auf 50, wie in scripts/test-features-anzahl.mjs der App verlangt (Reserve 5)
 // Diese Funktionen hängen am Kern und gehen bei kern_max 'aus' mit aus
 // KASSE-P1b: auch das Kassenbuch (Tagesabschluss-Belege sind reine Kern-Belege v2, ohne Kern gäbe es keine Wirkung)
 // Stufe 2b-II (W6): auch fremdwaehrung (Umrechnung und Kursdifferenz sind Kern-Wirkungen K5 bis K8). ust_kurse (Kurstabelle) hängt nicht am Kern: sie hat keine Zahlenwirkung.
@@ -245,7 +245,10 @@ export function plattformPausiert(config, plattform) {
   if (!name) return false;
   return !(config && config.features && config.features[name] === 'an');
 }
-export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG, ...FEATURES_KONTEN_SCHALTER, ...FEATURES_PHASE2, ...FEATURES_KONTEN_OPTIONEN, ...FEATURES_PLATTFORM_PAUSE]);
+// ELSTER E2: Schalter elster_dateien (Protokoll elster_dateien, regel/elster-dateien.js; in der App die Karte „Angaben für ELSTER-Dateien“). Fehlt = aus (featureAktiv), Kontenliste für
+// Pilotkonten; gleicher Name im Lader der App (regel/loader.js FEATURES, STANDARD_AUS, FEATURES_KONTEN). regel/elster-dateien.js prüft die Liste zusätzlich selbst (fail-closed).
+export const FEATURES_ELSTER = Object.freeze(['elster_dateien', 'dauerfrist_hilfe']); // dauerfrist_hilfe: Meldehilfe Dauerfrist/Sondervorauszahlung (nur App; hier nur für die Kontenliste)
+export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG, ...FEATURES_KONTEN_SCHALTER, ...FEATURES_PHASE2, ...FEATURES_KONTEN_OPTIONEN, ...FEATURES_PLATTFORM_PAUSE, ...FEATURES_ELSTER]);
 // Mindestfassung der Nutzungsbedingungen für den Berichtsimport (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS und Kassenbuch). Datenvertrag 7.1 Schritt 4: FAIL-CLOSED:
 // null (leer) schaltet nichts frei, der Endpunkt antwortet 403 AGB_FASSUNG. Die Paid-Start-Fassung bestimmen Jona und B2 (Frage O5); sie wird hier an EINER Stelle gesetzt.
 // Bericht-Import nur Testkonto (Jona 05.12.2026): gesetzt auf die heutige AGB-Fassung (App AGB_VERSION, gleich AGB_MINDESTFASSUNG_KASSE), damit Jonas Testkonto mit seiner
