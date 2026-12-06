@@ -30,7 +30,7 @@ let aufrufNr = 0;
 async function exportiere(belege, { ku = false, schalter = false, agb = true, kern = 'an' } = {}) {
   const f = fakeFirestore();
   aktuellesFs = f;
-  f.setze(`users/${UID}/steuerprofil/aktuell`, REGEL);
+  f.setze(`users/${UID}/steuerprofil/aktuell`, ku ? { ...REGEL, status_verlauf: REGEL.status_verlauf.map((e) => ({ ...e, status: 'ku' })) } : REGEL); // A2: Profil passt zum Profilfeld (Status je Beleg aus dem Profil)
   f.setze(`users/${UID}/profil/settings`, { datev_skr: 'SKR03', datev_bankkonto: '1200', datev_berater_nr: '1001', datev_mandanten_nr: '1', kleinunternehmer: ku ? 'Ja' : 'Nein' });
   if (schalter) f.setze('config/features', { kern_max: kern, features: { erstattung_korrektur: 'an' }, version: 1, schema: 1 });
   if (schalter && agb) f.setze(`users/${UID}/agb_zustimmung/z1`, { version: '2026-11-15-1' });

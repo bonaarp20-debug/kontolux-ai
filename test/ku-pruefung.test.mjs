@@ -167,13 +167,49 @@ test('Wechsel im Jahr: Kern rechnet je Tag (März A_KU ohne USt, August A_INLAND
   assert.equal(k.kz(112), 10000);
   assert.equal(k.kz(140), 1900);
 });
-test('FUND KU-1 DATEV nach Wechsel (Altfeld heute "Nein"): der Kleinunternehmer-Verkauf vom März muss auf 8192 (§ 19), nicht auf 8200', { todo: 'FUND KU-1 (nur gemeldet)' }, async () => {
+test('A2 (KU-1) DATEV nach Wechsel (Altfeld heute "Nein"): der Kleinunternehmer-Verkauf vom März steht auf 8192 (§ 19) ohne Schlüssel, der August auf 8400; Protokoll nennt den Wechsel', async () => {
   const { d } = await wechselLauf(false);
-  assert.equal(d.zeilen.find((z) => z[5] === '100326')[3], '8192');
+  const m = d.zeilen.find((z) => z[5] === '100326');
+  assert.equal(m[3], '8192'); assert.equal(m[4], '');
+  assert.equal(d.zeilen.find((z) => z[5] === '100826')[3], '8400');
+  assert.match(d.warnung || '', /Statuswechsel im Zeitraum am 01\.07\.2026/);
 });
-test('FUND KU-1 DATEV nach Wechsel (Altfeld noch "Ja"): der Verkauf vom August (regelbesteuert, 19 %) muss auf 8400, nicht steuerfrei auf 8192', { todo: 'FUND KU-1 (nur gemeldet)' }, async () => {
+test('A2 (KU-1) DATEV nach Wechsel (Altfeld noch "Ja"): der Verkauf vom August (regelbesteuert, 19 %) steht auf 8400, der März auf 8192', async () => {
   const { d } = await wechselLauf(true);
   assert.equal(d.zeilen.find((z) => z[5] === '100826')[3], '8400');
+  assert.equal(d.zeilen.find((z) => z[5] === '100326')[3], '8192');
+});
+// Jahresexport eines Vorjahres nach einem Wechsel zum 01.01.: 2025 Kleinunternehmer, ab 2026 Regel (Altfeld heute "Nein"), und umgekehrt (Altfeld heute "Ja")
+const VERLAUF_JW = [{ gueltig_ab: '2024-01-01', status: 'ku', grund: 'beginn' }, { gueltig_ab: '2026-01-01', status: 'regel', grund: 'wechsel' }];
+const VERLAUF_JW2 = [{ gueltig_ab: '2024-01-01', status: 'regel', grund: 'beginn' }, { gueltig_ab: '2026-01-01', status: 'ku', grund: 'wechsel' }];
+test('A2 Jahresexport 2025 nach Wechsel KU -> Regel zum 01.01.2026 (Altfeld heute "Nein"): 2025er Verkauf auf dem § 19-Konto (bis 2025: 8195) ohne Schlüssel; Export 2026 auf 8400', async () => {
+  aufbau({ kern: 'an', profil: PROFIL(VERLAUF_JW), profilSettingsKu: false, features: ['erstattung_korrektur'] });
+  const P = PLATTFORMEN.stripe;
+  P.einrichten('keine'); await P.zahlen('1', 119, '2025-11-10');
+  P.einrichten('19'); await P.zahlen('2', 119, '2026-02-10');
+  const d25 = await datevExport(2025);
+  assert.deepEqual(d25.zeilen.map((z) => [z[0], z[3], z[4]]), [['119,00', '8195', '']], 'Kontenrahmen bis 2025: § 19 auf 8195 (E-M9)');
+  assert.doesNotMatch(d25.warnung || '', /Statuswechsel/, 'kein Wechsel im Jahr 2025');
+  const d26 = await datevExport(2026);
+  assert.deepEqual(d26.zeilen.map((z) => [z[0], z[3]]), [['119,00', '8400']]);
+});
+test('A2 Jahresexport 2025 nach Wechsel Regel -> KU zum 01.01.2026 (Altfeld heute "Ja"): 2025er Verkauf mit 19 % auf 8400, nicht steuerfrei 8192; 2026 auf 8192', async () => {
+  aufbau({ kern: 'an', profil: PROFIL(VERLAUF_JW2), profilSettingsKu: true, features: ['erstattung_korrektur'] });
+  const P = PLATTFORMEN.stripe;
+  P.einrichten('19'); await P.zahlen('1', 119, '2025-11-10');
+  P.einrichten('keine'); await P.zahlen('2', 119, '2026-02-10');
+  const d25 = await datevExport(2025);
+  assert.deepEqual(d25.zeilen.map((z) => [z[0], z[3]]), [['119,00', '8400']]);
+  const d26 = await datevExport(2026);
+  assert.deepEqual(d26.zeilen.map((z) => [z[0], z[3], z[4]]), [['119,00', '8192', '']]);
+});
+test('A2 ohne bestätigtes Steuerprofil gilt weiter das Profilfeld für den ganzen Stapel (Rückfall, wie bisher)', async () => {
+  const p = PROFIL(VERLAUF); delete p.bestaetigt_am;
+  aufbau({ kern: 'warnung', profil: p, profilSettingsKu: true, features: ['erstattung_korrektur'] });
+  const P = PLATTFORMEN.stripe;
+  P.einrichten('19'); await P.zahlen('2', 119, '2026-08-10');
+  const d = await datevExport();
+  assert.equal(d.zeilen.find((z) => z[5] === '100826')[3], '8192');
 });
 test('FUND KU-2 Erstattung eines KU-Verkaufs nach dem Wechsel: bleibt ohne Bezug (status_nicht_regel), fehlt in der EÜR, Zuordnen lehnt ab', { todo: 'FUND KU-2 (Rechts-/Ermessensfrage, nur gemeldet)' }, async () => {
   aufbau({ kern: 'an', profil: PROFIL(VERLAUF), features: ['erstattung_korrektur'] });

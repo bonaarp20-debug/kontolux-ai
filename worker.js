@@ -32,6 +32,7 @@ import { datevOssPlanLaden, datevOssVorbereiten, datevOssBuchungen } from './reg
 import { rechnungsnrDuplikat, rechnungsnrAbfragen, RECHNUNGSNR_DUPLIKAT_WARNUNG } from './regel/duplikat.js'; // Kassen-P0 0.5(c); O11 N2 Varianten; O12a N1 gemeinsame Abfragen
 import { datevMischsatzGruppen, datevKorrekturGruppen, KORREKTUR_BELEG_ARTEN } from './regel/datev-mischsatz.js'; // Branch datev-mischsatz: Belege mit mehreren Steuersätzen je Satz buchen
 import { dekodiereFelder as datevDekodiereFelder } from './regel/firestore.js';
+import { datevKuStatus, datevStatusTag } from './regel/datev-ku-status.js'; // A2 (06.12.): Kleinunternehmer-Status je Beleg nach Belegdatum
 import { abfrageStrom, batchGetStrom, lesenMitEinerWiederholung, StromAbbruch } from './regel/firestore-strom.js'; // O18a M1: Fehlerelemente im Antwortstrom von runQuery/batchGet brechen ab (fail-closed)
 import { DOK_VOLL_MAX, DOK_VORAB_SEITE, DOK_VORAB_FELDER, datevNachName, datevDokId, datevBelegDatum, datevJahrNamen, datevSatzJeQuelle, datevBelegIdZuNr, datevBerichtNummern } from './regel/datev-lesen.js'; // W3 DATEV: Belege nur für das Exportjahr lesen
 import { DATEV_KASSE_KONTEN, KASSE_UMSATZ_STEUERFAELLE, KASSE_DURCHLAUF_KONTO, KASSE_ERLOES_0_KONTO, KASSE_MEHRZWECK_KONTO, kassenKontoWahl, istKasseTagesbeleg, kasseBelegPlan, kasseBewegungBuchung, kasseBewegungOhneBuchung, kasseGeldtransitGegenbein, kasseTagesPosten, istSumupBarbeleg, sumupKasseWahl } from './regel/datev-kasse.js'; // Kassenbuch P1b-5: DATEV-Kassenzweig
@@ -5393,19 +5394,23 @@ async function handleDatevExport(body, env, cors = {}) {
     // (für die Debitorennummer im Feld "Diverse Adressnummer") parallel laden.
     let dokDocs; let vorabDocs = null; let kundenDocs = null;
     const lesenZeitraum = lesemodus === 'zeitraum';
-    let profilRes;
+    let profilRes; let steuerprofilRes = null;
+    // A2: Steuerprofil (Statusverlauf Kleinunternehmer/Regel) für den Status je Beleg; Lesefehler = Rückfall auf das Profilfeld (wie bisher)
+    const steuerprofilLesen = () => fetch(`${base}/steuerprofil/aktuell`, { headers: { 'Authorization': `Bearer ${authHeader}` } }).catch(() => null);
     if (lesemodus === 'zeitraum') {
       let zeitraum;
-      [profilRes, zeitraum] = await Promise.all([
+      [profilRes, zeitraum, steuerprofilRes] = await Promise.all([
         fetch(`${base}/profil/settings`, { headers: { 'Authorization': `Bearer ${authHeader}` } }),
-        datevDokumenteZeitraum(base, userId, jahr, authHeader)
+        datevDokumenteZeitraum(base, userId, jahr, authHeader),
+        steuerprofilLesen()
       ]);
       dokDocs = zeitraum.dokDocs; vorabDocs = zeitraum.vorab;
     } else {
-      [profilRes, dokDocs, kundenDocs] = await Promise.all([
+      [profilRes, dokDocs, kundenDocs, steuerprofilRes] = await Promise.all([
         fetch(`${base}/profil/settings`, { headers: { 'Authorization': `Bearer ${authHeader}` } }),
         firestoreListAll(`${base}/dokumente`, authHeader),
-        firestoreListAll(`${base}/kunden`, authHeader)
+        firestoreListAll(`${base}/kunden`, authHeader),
+        steuerprofilLesen()
       ]);
     }
 
@@ -5443,7 +5448,15 @@ async function handleDatevExport(body, env, cors = {}) {
     for (const kDoc of kundenDocs || []) kundeEintragen(kDoc); // Zeitraum-Modus: nur die referenzierten Kunden, nach dem Nachladen der Originale (unten)
 
     const profilFields = profilRes.ok ? ((await profilRes.json()).fields || {}) : {};
-    const kleinunternehmer = isKleinunternehmer(profilFields);
+    // A2 (Fund KU-1): Kleinunternehmer-Status je Beleg am maßgeblichen Tag (Leistungs-, sonst Rechnungs-, sonst Zahltag) aus dem bestätigten Steuerprofil (Kern statusAm).
+    // Ohne bestätigtes Profil oder ohne Status für den Tag: das Profilfeld kleinunternehmer (heutiger Stand) wie bisher für alle Belege.
+    let steuerprofilDaten = null;
+    try { if (steuerprofilRes && steuerprofilRes.ok) steuerprofilDaten = datevDekodiereFelder((await steuerprofilRes.json()).fields || {}); } catch { steuerprofilDaten = null; }
+    const kuStatus = datevKuStatus(steuerprofilDaten, isKleinunternehmer(profilFields));
+    const kuFuerFelder = (f, belegDatumF) => {
+      const st = f && f.steuer ? datevDekodiereFelder({ steuer: f.steuer }).steuer : null;
+      return kuStatus.kuAm(datevStatusTag({ steuer: st, leistungsdatum: firestoreValue(f && f.leistungsdatum), datum: firestoreValue(f && f.datum), bezahlt_am: firestoreValue(f && f.bezahlt_am) }, belegDatumF));
+    };
     // Default = Istversteuerung, siehe Onboarding/Einstellungen ("versteuerungsart"-Feld,
     // Standard für die meisten Selbstständigen unter 800.000€ Vorjahresumsatz).
     const istSollversteuerung = (firestoreValue(profilFields.versteuerungsart) || '').toString().startsWith('Soll');
@@ -5971,10 +5984,11 @@ async function handleDatevExport(body, env, cors = {}) {
           // A-N4: Import-Konto des Originals gilt auch für die Gegenbuchung; Kleinunternehmer nach Profil (wie das Original im selben Stapel) mit einer Zeile ohne Satz
           const impKonto = firestoreValue(of.datev_konto) || '';
           const impGilt = impKonto && (firestoreValue(of.datev_skr) || '') === skr && (firestoreValue(of.datev_kategorie_import) || '') === katOrig;
-          const einSatz = kleinunternehmer || kg.ku === true;
+          const kuOrig = kuFuerFelder(of, rzDatum); // A2: die Gegenbuchung folgt dem Status des Originals an dessen Tag (wie das Original im Stapel)
+          const einSatz = kuOrig || kg.ku === true;
           const gruppenListe = einSatz ? [{ satz: 'keine', brutto_cent: kg.rueckzahlung_cent }] : kg.gruppen;
           bucheGruppen({
-            gruppen: gruppenListe, korrektur: true, ku: kleinunternehmer, istEinnahme: origEinnahme,
+            gruppen: gruppenListe, korrektur: true, ku: kuOrig, istEinnahme: origEinnahme,
             // G3-N5: das Import-Konto nur bei einer Gruppe (sonst bekäme der 7-%-Anteil ohne Schlüssel auf einem Automatikkonto 19 %)
             kategorie: katOrig, importKonto: impGilt && gruppenListe.length === 1 ? impKonto : '', belegDatum: rzDatum, belegfeld1: nr,
             textBasis: freiOrig ? `${basisOrig} ${freiOrig}`.trim() : basisOrig,
@@ -6017,6 +6031,7 @@ async function handleDatevExport(body, env, cors = {}) {
       if (String(belegDatum.getFullYear()) !== String(jahr) && !(kasseMarke && kasseMarke.stornoImJahr)) continue; // stornierte Kassenausgabe aus dem Vorjahr: Gegenbuchung dieses Jahres
 
       if (!bezahlt) { skippedUnpaid++; continue; }
+      const kleinunternehmer = kuFuerFelder(fields, belegDatum); // A2: Status dieses Belegs (Leistungs-/Rechnungs-/Zahltag), nicht der heutige Stand für das ganze Jahr
 
       // Kategorie und Importkonto früh (AfA-Belege brauchen keine Rechnungsnummer, Finanzamt-Belege dürfen keine haben).
       const kategorie = firestoreValue(fields.kategorie) || '';
@@ -6350,6 +6365,12 @@ async function handleDatevExport(body, env, cors = {}) {
       }), { status: 422, headers: { ...cors, 'Content-Type': 'application/json' } });
     }
 
+    // A2: Statuswechsel Kleinunternehmer/Regel im Exportjahr (aus dem bestätigten Steuerprofil)
+    const kuWechsel = kuStatus.wechselImJahr(jahr);
+    if (kuWechsel.length) {
+      const tt = (t) => `${t.slice(8, 10)}.${t.slice(5, 7)}.${t.slice(0, 4)}`;
+      datevWarning = (datevWarning ? datevWarning + ' ' : '') + `Statuswechsel im Zeitraum am ${kuWechsel.map((w) => `${tt(w.tag)} (ab dann ${w.status === 'ku' ? 'Kleinunternehmer' : 'Regelbesteuerung'})`).join(', ')}: Jeder Beleg steht mit dem Status an seinem Leistungs- bzw. Rechnungstag im Stapel (Kleinunternehmer auf dem Konto für § 19 UStG ohne Steuerschlüssel).`;
+    }
     if (ohneSatzAusgelassen > 0) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${ohneSatzAusgelassen} Einnahme(n) ohne Steuersatz wurden NICHT exportiert (der Satz wird nicht geraten). Bitte den Steuersatz in der App ergänzen und erneut exportieren.`;
     }
