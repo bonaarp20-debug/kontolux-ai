@@ -121,3 +121,37 @@ test('S2 Lesefehler der Meldung: nicht buchen, Fehler (Plattform wiederholt), ke
   assert.equal(r2.status, 200);
   assert.equal(belege('digistore24_webhook').length, 1, 'danach normal');
 });
+
+// Gegenlesung Welle A (06.12.2026): nie still verloren. Kann die Meldung ohne Buchung nicht geschrieben werden (Firestore-Fehler), antwortet der Webhook mit 500, die Plattform
+// wiederholt; danach steht die Meldung da. Vorher: 200 „OK“ und nur ein Protokolleintrag (Vorgang für den Nutzer unsichtbar).
+const meldungSchreibfehler = () => { api.fsFehler = (url, method) => (method === 'PATCH' && url.includes(`/${MELDUNG_SAMMLUNG}/`) ? new Response('{}', { status: 500 }) : null); };
+test('Gegenlesung: Meldung nicht schreibbar → 500 (Digistore24, CopeCart, PayPal), Wiederholung schreibt sie, nie ein Beleg', async () => {
+  zuruecksetzen(); cfg();
+  meldungSchreibfehler();
+  const r = await sende(zahlung({ amount_vendor: undefined }));
+  api.fsFehler = null;
+  assert.equal(r.status, 500);
+  assert.equal(meldungen().length, 0);
+  assert.equal((await sende(zahlung({ amount_vendor: undefined }))).status, 200);
+  assert.equal(nach('anteil_fehlt').length, 1); assert.equal(belege('digistore24_webhook').length, 0);
+
+  zuruecksetzen();
+  const SECRET = 'copecart_shared_secret_test';
+  config('copecart', { webhook_secret: S(SECRET) }, '19');
+  const sendeCope = (obj) => { const body = JSON.stringify(obj); return post('copecart', body, { 'Content-Type': 'application/json', 'X-Copecart-Signature': crypto.createHmac('sha256', SECRET).update(body).digest('base64') }); };
+  const ev = { event_type: 'payment.made', transaction_id: 'c1', order_id: 'OC1', transaction_amount: '119.00', transaction_date: '2026-09-22', payment_status: 'paid', product_name: 'Kurs' };
+  meldungSchreibfehler();
+  const rc = await sendeCope(ev);
+  api.fsFehler = null;
+  assert.equal(rc.status, 500);
+  assert.equal((await sendeCope(ev)).status, 200);
+  assert.equal(nach('anteil_fehlt').length, 1); assert.equal(belege('copecart_webhook').length, 0);
+
+  zuruecksetzen(); cfgPP();
+  meldungSchreibfehler();
+  const rp = await reversed('E8');
+  api.fsFehler = null;
+  assert.equal(rp.status, 500);
+  assert.equal((await reversed('E8')).status, 200);
+  assert.equal(nach('rueckbuchung_ohne_betrag').length, 1); assert.equal(erstattungen().length, 0);
+});

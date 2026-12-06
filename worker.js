@@ -10828,6 +10828,9 @@ function digistore24EventToBeleg(fields, mwstSetting = null, istErstattung = fal
  * Pfade billig ab (generische 404, verrät nicht welcher Teil falsch war), die eigentliche
  * Sicherheitsgrenze ist die Signaturprüfung danach (siehe verifyDigistore24Signature).
  */
+// Gegenlesung Welle A (06.12.2026): Plattform-Meldung ohne Buchung nicht geschrieben (Firestore-Fehler) → Webhook antwortet mit Fehler, die Plattform wiederholt (nie still verloren).
+// Nicht bei grund 'ungueltig' (Meldung nicht baubar, z. B. leere Kennung): eine Wiederholung änderte daran nichts, es bleibt beim Protokoll.
+function meldungFehlgeschlagen(erg) { return !!erg && erg.ok !== true && erg.grund !== 'ungueltig'; }
 async function handleDigistore24Webhook(request, url, env, cors) {
   const segments = url.pathname.split('/').filter(Boolean); // ['webhook','digistore24',userId,urlSecret]
   const userId = segments[2];
@@ -10893,6 +10896,7 @@ async function handleDigistore24Webhook(request, url, env, cors) {
       const mErg = await meldungSchreiben({ uid: userId, token: adminToken, meldung: meldungBauen({ art: 'anteil_fehlt', plattform: 'digistore24', ref: transactionId, bezugRef: digistore24FieldValue(fields, 'order_id'),
         richtung: istErstattung ? 'erstattung' : 'einnahme', tag: tagDigi, betragCent: kundeCent || null, waehrung: String(digistore24FieldValue(fields, 'currency') || '').toUpperCase() || null, affiliate }) });
       console.warn('Digistore24-Webhook: Verkäuferanteil fehlt, nicht gebucht, Meldung', JSON.stringify({ ok: mErg.ok, neu: !!mErg.neu, grund: mErg.grund || null, affiliate }), 'userId=', kurz(userId));
+      if (meldungFehlgeschlagen(mErg)) return ipnFehler(cors, 500, 'server error'); // Gegenlesung Welle A: nie still verloren, Digistore24 wiederholt
       return ipnOk(cors, 200, null);
     }
 
@@ -11156,6 +11160,7 @@ async function handleCopecartWebhook(request, url, env, cors) {
       const mErg = await meldungSchreiben({ uid: userId, token: adminToken, meldung: meldungBauen({ art: 'anteil_fehlt', plattform: 'copecart', ref: transactionId, bezugRef: event.order_id,
         richtung: istErstattung ? 'erstattung' : 'einnahme', tag: tagCope, betragCent: kundeCent, waehrung: String(event.transaction_currency || event.currency || '').toUpperCase() || null }) });
       console.warn('CopeCart-Webhook: Verkäuferanteil fehlt, nicht gebucht, Meldung', JSON.stringify({ ok: mErg.ok, neu: !!mErg.neu }), 'userId=', kurz(userId));
+      if (meldungFehlgeschlagen(mErg)) return ipnFehler(cors, 500, 'server error'); // Gegenlesung Welle A: nie still verloren, CopeCart wiederholt
       return ipnOk(cors, 200, null);
     }
 
@@ -11507,6 +11512,7 @@ async function handlePaypalWebhook(request, url, env, cors) {
         const tagPP = (() => { const d = new Date(event.create_time || event.resource?.create_time || Date.now()); return berlinDatumAlsString(isNaN(d.getTime()) ? new Date() : d); })();
         const mErg = await meldungSchreiben({ uid: userId, token: adminToken, meldung: meldungBauen({ art: 'rueckbuchung_ohne_betrag', plattform: 'paypal', ref: event.resource?.id || event.id, bezugRef: captureBezug, tag: tagPP }) });
         if (!mErg.ok) console.error('PayPal-Webhook: Meldung nicht geschrieben', JSON.stringify({ grund: mErg.grund }), 'userId=', kurz(userId));
+        if (meldungFehlgeschlagen(mErg)) return new Response(JSON.stringify({ error: 'Server error' }), { status: 500, headers: { ...cors, 'Content-Type': 'application/json' } }); // Gegenlesung Welle A: PayPal wiederholt
         return new Response(JSON.stringify({ received: true, ignored: 'rueckbuchung_ohne_betrag_zu_pruefen' }), {
           status: 200, headers: { ...cors, 'Content-Type': 'application/json' }
         });
