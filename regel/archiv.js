@@ -20,7 +20,9 @@ export const REGEL_SAMMLUNGEN = Object.freeze(['steuerprofil', 'festschreibung',
   // Integration Phase 2 (L2-Merge): tageskurs_gestattung (W10, Antrag/Gestattung je Währung, Nachweis zum Kurs) gehört in Archiv, Kontolöschung und Export
   'tageskurs_gestattung',
   // Stufe 3 (B9, Vertrag 10.7, AY B-N10): Bericht-Import (Protokolle, Tagespakete, Tagesindex, Auszahlungen, Bankzuordnung, Einstellungen und Einwilligung); Archiv, Kontolöschung und Export
-  'plattformbericht_status', 'plattformimporte', 'plattformpakete', 'plattformtage', 'plattformauszahlungen', 'plattformbank']);
+  'plattformbericht_status', 'plattformimporte', 'plattformpakete', 'plattformtage', 'plattformauszahlungen', 'plattformbank',
+  // ELSTER E2: Protokoll der erzeugten ELSTER-Dateien (regel/elster-dateien.js, nur der Worker schreibt); Archiv, Kontolöschung und Export
+  'elster_dateien']);
 // FIX-L (G-RECHT-B F-D3): Profil-Dokumente ohne Aufbewahrungspflicht, die schon die Kontolöschung (/konto-archivieren) entfernt.
 // selbsttest: Ergebnis des Abgleichs im Hintergrund (Zählwerte, Zeitpunkt, Version, Fingerabdruck), keine Unterlage nach § 147 AO.
 // Für vorher archivierte Konten räumt der Nachlauf nach der Kontolöschung es ab (NACHLAUF_PROFIL in regel/loeschlaeufe-konto.js).
