@@ -164,9 +164,9 @@ test('Shopify Kleinunternehmer: nie ein Plattformsatz (auch bei Einstellung "pla
 });
 
 // ── Mollie ──────────────────────────────────────────────────────────────────────────────────────────
-test('Mollie lines 19 + 7, Kreditkarte, Kern an: aufgeteilt gebucht (Kern-Positionen, Kz 81 und 86), DATEV zwei Zeilen, Hinweis "Sätze laut Mollie"', async () => {
+test('Mollie lines 19 + 7, Kreditkarte, Kern an, Einstellung "plattform": aufgeteilt gebucht (Kern-Positionen, Kz 81 und 86), DATEV zwei Zeilen, Hinweis "Sätze laut Mollie"', async () => {
   einrichten({ satz: 'an' });
-  config('mollie', { api_key: S('live_mollie_integrationstest') }, '19');
+  config('mollie', { api_key: S('live_mollie_integrationstest') }, 'plattform');
   api.mollie.set('tr_g', mollieZahlung('tr_g', { lines: MOLLIE_GEMISCHT, betrag: '34.50' }));
   await mollie('tr_g');
   const e = einnahme('mollie_webhook');
@@ -182,9 +182,16 @@ test('Mollie lines 19 + 7, Kreditkarte, Kern an: aufgeteilt gebucht (Kern-Positi
   assert.equal(await signaturOk(e), true);
 });
 
-test('Mollie gemischt: Klarna (Zahlung nach Lieferung) offen sperre_zahlart; Kern aus offen gemischt_ohne_kern; beides Variante A', async () => {
+test('Mollie gemischt: Klarna (Zahlung nach Lieferung) offen sperre_zahlart; Kern aus offen gemischt_ohne_kern; Einstellung 19 statt "plattform" offen; alles Variante A', async () => {
   einrichten({ satz: 'an' });
-  config('mollie', { api_key: S('live_mollie_integrationstest') }, '19');
+  await SZENARIEN.mollie_gemischt('19');
+  const e19 = einnahme('mollie_webhook');
+  assert.equal(sq(e19).grund, 'gemischt_ohne_kern');
+  assert.equal(e19.d.mwst_satz, 'gemischt');
+  assert.equal(e19.d.steuer.steuerfall, 'UNBEKANNT');
+  assert.equal(sq(erstattung('mollie_webhook')).grund, 'original_ohne_satz');
+  einrichten({ satz: 'an' });
+  config('mollie', { api_key: S('live_mollie_integrationstest') }, 'plattform');
   api.mollie.set('tr_k', mollieZahlung('tr_k', { lines: MOLLIE_GEMISCHT, betrag: '34.50', method: 'klarnapaylater' }));
   await mollie('tr_k');
   let e = einnahme('mollie_webhook');
@@ -192,7 +199,7 @@ test('Mollie gemischt: Klarna (Zahlung nach Lieferung) offen sperre_zahlart; Ker
   assert.equal(e.d.mwst_satz, 'gemischt');
   assert.ok(e.d.buchungstext.includes(WK.MISCHSATZ_HINWEIS));
   einrichten({ kern: 'aus', satz: 'an' });
-  config('mollie', { api_key: S('live_mollie_integrationstest') }, '19');
+  config('mollie', { api_key: S('live_mollie_integrationstest') }, 'plattform');
   api.mollie.set('tr_g', mollieZahlung('tr_g', { lines: MOLLIE_GEMISCHT, betrag: '34.50' }));
   await mollie('tr_g');
   e = einnahme('mollie_webhook');
@@ -203,7 +210,7 @@ test('Mollie gemischt: Klarna (Zahlung nach Lieferung) offen sperre_zahlart; Ker
 
 test('Mollie gemischt, Kern schreibt den Steuerteil nicht (Lesefehler): Rückfall auf Variante A, satz_quelle offen gemischt_ohne_kern, Signatur gültig', async () => {
   einrichten({ satz: 'an' });
-  config('mollie', { api_key: S('live_mollie_integrationstest') }, '19');
+  config('mollie', { api_key: S('live_mollie_integrationstest') }, 'plattform');
   api.mollie.set('tr_r', mollieZahlung('tr_r', { lines: MOLLIE_GEMISCHT, betrag: '34.50' }));
   await mitFetch((url) => (url.endsWith(':batchGet') ? jsonAntwort(500, {}) : null), () => mollie('tr_r'));
   const e = einnahme('mollie_webhook');
@@ -366,7 +373,7 @@ test('Erstattungen: Buchung (Korrekturweg, Kern) wie ohne Schalter; nur satz_que
 test('Erstattung: Teilbetrag einer gemischten Mollie-Zahlung: satz_quelle offen teilerstattung_gemischt; mit erstattung_anteilig bleibt der A6b-Weg aufteilung_offen', async () => {
   for (const extra of [[], ['erstattung_anteilig']]) {
     einrichten({ satz: 'an', extra });
-    config('mollie', { api_key: S('live_mollie_integrationstest') }, '19');
+    config('mollie', { api_key: S('live_mollie_integrationstest') }, 'plattform');
     await mollieMitErstattung('tr_t', mollieZahlung('tr_t', { lines: MOLLIE_GEMISCHT, betrag: '34.50' }), '10.00');
     const r = erstattung('mollie_webhook');
     assert.deepEqual(sq(r), { version: 1, art: 'offen', grund: 'teilerstattung_gemischt', saetze: [1900, 700] });
@@ -377,7 +384,7 @@ test('Erstattung: Teilbetrag einer gemischten Mollie-Zahlung: satz_quelle offen 
 
 test('Erstattung: volle Erstattung einer gemischten Mollie-Zahlung: original voll_mischsatz; Original ohne gültige Signatur (Schlüssel fehlt): original_fehlt', async () => {
   einrichten({ satz: 'an' });
-  await SZENARIEN.mollie_gemischt();
+  await SZENARIEN.mollie_gemischt('plattform');
   assert.deepEqual(sq(erstattung('mollie_webhook')), { version: 1, art: 'original', grund: 'voll_mischsatz', saetze: [1900, 700] });
   einrichten({ satz: 'an' });
   delete env.PLATTFORM_DATEN_HMAC_KEY;

@@ -10449,7 +10449,8 @@ async function handleMollieWebhook(request, url, env, cors) {
       const satzAbweichtMollie = abweichRohMollie && mischsatzSchalterMollie;
       const kategorie = plattformAn
         ? (await steuerfallFuerPlattformBeleg('mollie', belegData, payment, { env, userId, adminToken, mwstSetting: mollieSetting, ref: refBereinigen('mollie', payment.id), waehrung: payment.amount?.currency || null, mischsatz: mischsatzMollie, satzAbweicht: satzAbweichtMollie,
-          ...(satzM ? { satz: satzM, satzOpts: { mischsatzMoeglich: true, adapterSperre: mollieAdapterSperre(payment), zeilenJeSatz: mollieZeilenJeSatz(payment) } } : {}) })).kategorie
+          // Mischung aufgeteilt buchen nur mit der Einstellung "Satz von Mollie übernehmen" (sie ist bei Mollie die Freigabe, Gegenstück zur Shopify-Freigabe von Variante B); sonst Variante A (offen)
+          ...(satzM ? { satz: satzM, satzOpts: { mischsatzMoeglich: mollieSetting === MWST_SETTING_PLATTFORM, adapterSperre: mollieAdapterSperre(payment), zeilenJeSatz: mollieZeilenJeSatz(payment) } } : {}) })).kategorie
         : mwstSettingAnwenden(belegData, mollieSetting, { mischsatz: mischsatzMollie, satzAbweicht: satzAbweichtMollie }); // R2: ohne Wahl kein Satz (satz_offen)
       // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
       const fremdKategorie = fremdwaehrungAnwenden(belegData, payment.amount?.currency, firestoreValue(fields.mwst_setting)) ? (belegData.kategorie || null) : kategorie;
