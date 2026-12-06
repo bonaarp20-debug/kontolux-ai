@@ -59,6 +59,7 @@ import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG
 import { kodiereWert as kodiereFirestoreWert, kodiereFelder as kodiereFirestoreFelder, erzeugeSchicht as featuresSchicht, schreibe, zeitstempel } from './regel/firestore.js';
 import { fremdInfoVormerken, fremdPlattformVormerken, fremdAbflussVormerken, abflussAngaben, fremdFeldBauen, stripeBalanceTransaktionLaden, shopifyPresentment, istManagedMarkets, shopifyFremdFreigegeben, shopifyChannelLiable, shopifyGatewayUnbekannt } from './regel/fremd-feld.js'; // Stufe 2b-II W2: Feld fremd an Einnahmen in Fremdwährung
 import { regelPlattformbericht, PLATTFORMBERICHT_PFAD } from './regel/plattformbericht.js'; // Stufe 3 B9: Bericht-Import (Schalter bericht_import, Standard aus)
+import { regelAwin, awinCronLauf, AWIN_PFAD } from './regel/awin.js'; // AWIN (Zweig awin, 06.12.2026): Publisher-Provisionen als „erwartet“, Schalter awin (fehlt = aus)
 import { erinnerungLauf, erinnerungAbmelden, abmeldeTokenPruefen, adresseFuerErinnerung, ABMELDE_PFAD } from './regel/plattformbericht-erinnerung.js'; // Stufe 3 B13: Erinnerung an fehlende Plattformberichte
 import { kursNachtragFuerKonto, kursNachtragLauf, kursNachtragCron, kursOffenMerken, fremdwaehrungOptionen } from './regel/kurs-nachtrag.js'; // Stufe 2b-II W3: Kursnachtrag
 import { SIGFEHLER_HEADER, konfigAusEnv as integrationKonfigAusEnv, zaehleSignaturfehler, werteAusFields as ueberwachungWerteAusFields, ueberwachungZustand } from './regel/integr-fundament.js'; // Integrationen Stufe 2a
@@ -493,6 +494,8 @@ const UID_LIMITS = {
   [KASSE_ZBON_PFAD]:                 { limit: 10, windowMs: 10 * 60 * 1000 },
   // Stufe 3 (B9): Bericht-Import. Technische Bremse, kein Kundenlimit: ein Jahr Berichte sind rund 400 Tage mit je Vorschau und Buchung (Abstand von 1 Sekunde zwischen den Buchungen)
   [PLATTFORMBERICHT_PFAD]:           { limit: 1000, windowMs: 10 * 60 * 1000 },
+  // AWIN (Zweig awin): Status, Verbinden, Zuordnen; „Jetzt abrufen“ bremst das Modul zusätzlich (5 Minuten je Konto)
+  [AWIN_PFAD]:                       { limit: 30, windowMs: 10 * 60 * 1000 },
   // G6-M5: kostenpflichtige Datei-Aufrufe je Nutzer (zusätzlich zum atomaren Monatskontingent)
   '/image':                          { limit: 30, windowMs: 10 * 60 * 1000 },
   '/document':                       { limit: 300, windowMs: 10 * 60 * 1000 },
@@ -702,6 +705,7 @@ export default {
       protectedPaths.push(...KASSE_PFADE); // KASSE-P1b
       protectedPaths.push(KASSE_ZBON_PFAD); // KASSE-P5-KI
       protectedPaths.push(PLATTFORMBERICHT_PFAD); // Stufe 3 B9
+      protectedPaths.push(AWIN_PFAD); // AWIN (Zweig awin)
 
       if (protectedPaths.includes(url.pathname)) {
         try {
@@ -744,6 +748,7 @@ export default {
           emailVerifiedRequiredPaths.push('/send-email-change-verification'); // F-N13: Änderungsmail nur von bestätigter Adresse
           emailVerifiedRequiredPaths.push(...KASSE_PFADE); // KASSE-P1b
           emailVerifiedRequiredPaths.push(KASSE_ZBON_PFAD); // KASSE-P5-KI
+          emailVerifiedRequiredPaths.push(AWIN_PFAD); // AWIN (Zweig awin): Zugangsdaten eines Drittanbieters nur mit bestätigter Adresse
           emailVerifiedRequiredPaths.push(PLATTFORMBERICHT_PFAD); // Stufe 3 B9: Bericht-Import; Ausnahme einstellungen (der Widerruf braucht keine bestätigte Adresse; die Einwilligung prüft der Endpunkt, EMAIL_NICHT_BESTAETIGT)
           if (emailVerifiedRequiredPaths.includes(url.pathname) && !verified.emailVerified && !(url.pathname === PLATTFORMBERICHT_PFAD && body.aktion === 'einstellungen')) {
             const errorCors = getCORS(origin);
@@ -869,6 +874,8 @@ export default {
       if (KASSE_PFADE.includes(url.pathname)) return regelKasse(url.pathname, body, env, cors, regelAbhaengigkeiten(env));
       // Stufe 3 (B9): Bericht-Import (Datenvertrag docs/plattformbericht-vertrag.md); Schalter bericht_import, Standard aus (503), emailBestaetigt aus dem geprüften Token
       if (url.pathname === PLATTFORMBERICHT_PFAD) return regelPlattformbericht(body, env, cors, { ...regelAbhaengigkeiten(env), emailBestaetigt: verifiedEmailVerified });
+      // AWIN (Zweig awin, regel/awin.js): Publisher-Provisionen (nur „erwartet“, bucht nie), Schalter awin (fehlt = aus: 503, außer trennen). bremse: Speicher-Bremse je Isolate für konten/verbinden
+      if (url.pathname === AWIN_PFAD) return regelAwin(body, env, cors, { ...regelAbhaengigkeiten(env), kv: env.PROFIL_KV, bremse: (k, l, ms) => checkRateLimit(k, l, ms) });
       // KASSE-P5-KI (2.14): Z-Bon lesen. Der Anthropic-Aufruf läuft über den Durchreicher anthropicFetchMitKontingent (ohne Upload-Kontingent, Nr. 28); das Tageslimit 5 zählt
       // genau einmal das Modul selbst (reserviereKasseZbon, Sammlung kassezbonlimit), nicht zusätzlich reserviereZaehler. Kein Eintrag in GLOBALE_LIMITS wie bei /image (siehe dort).
       if (url.pathname === KASSE_ZBON_PFAD) return regelKasseZbonLesen(body, env, cors, { ...regelAbhaengigkeiten(env), kiAufruf: (uid, init) => anthropicFetchMitKontingent(uid, env, 'https://api.anthropic.com/v1/messages', init), estimateCostCents, agbMindestfassungKasse: AGB_MINDESTFASSUNG_KASSE });
@@ -907,7 +914,10 @@ export default {
     // Mehrere Zeitpläne (wrangler.toml [triggers]) — nur der Monats-Cron verschickt Erinnerungen,
     // sonst gingen sie bei jedem SumUp-Abruf erneut raus.
     if (event.cron === SUMUP_SYNC_CRON) {
-      await syncAlleSumupNutzer(env);
+      // AWIN (Zweig awin): gleicher Zeitplan wie SumUp (alle 3 Stunden); läuft auch, wenn der SumUp-Abruf scheitert; ohne Schalter awin fragt er nichts ab
+      try { await syncAlleSumupNutzer(env); } finally {
+        await awinCronLauf({ ...regelAbhaengigkeiten(env), kv: env.PROFIL_KV, tokenSchluessel: env.TOKEN_ENCRYPTION_KEY }).catch((e) => console.error('AWIN-Abruf:', String(e && e.message).slice(0, 80)));
+      }
       return;
     }
     // KX-N7 (A6): eigener stündlicher Lauf für alle Speicherdauer-Löschläufe; Fehler brechen den Cron nie ab
@@ -4362,7 +4372,7 @@ async function handleDeleteAccountData(body, env, cors = {}) {
 // bleibt das Konto aktiv und der Nutzer kann es erneut versuchen.
 // Das Aufbewahrungsdatum ist konservativ: Ende des Jahres der Sperre plus 10 Jahre. Ein späterer
 // Purge-Lauf muss je Beleg gegen das Belegdatum prüfen (Stichtag mit dem Steuerberater abstimmen).
-const ARCHIV_LOESCHEN_COLLECTIONS = ['eigenefristen', 'absender_kategorien', 'webhook_secrets', 'webhook_processed', 'plattformbericht_status', 'plattform_meldungen']; // plattform_meldungen (A6a, 06.12.): Hinweise ohne Buchung, keine Unterlage; plattformbericht_status (Stufe 3, B9): Einwilligung zur Erinnerungsmail, Merker, Einstellungen: keine Buchungsunterlage, geht mit der Kontolöschung (AY B-N10)
+const ARCHIV_LOESCHEN_COLLECTIONS = ['eigenefristen', 'absender_kategorien', 'webhook_secrets', 'webhook_processed', 'plattformbericht_status', 'plattform_meldungen', 'awin_stand']; // awin_stand (AWIN, Zweig awin): erwartete Provisionen und Auszahlungen, keine Unterlage (die Gutschrift ist der Beleg), geht sofort mit der Kontolöschung; // plattform_meldungen (A6a, 06.12.): Hinweise ohne Buchung, keine Unterlage; plattformbericht_status (Stufe 3, B9): Einwilligung zur Erinnerungsmail, Merker, Einstellungen: keine Buchungsunterlage, geht mit der Kontolöschung (AY B-N10)
 
 // Löscht viele Dokumente mit EINER Anfrage (batchWrite, bis 500 je Aufruf). Einzelne DELETE-Aufrufe zählen je als Unteranfrage;
 // auf dem Free-Plan von Cloudflare sind nur 50 je Aufruf erlaubt, ein Konto mit vielen Dokumenten ließ sich so nicht löschen.
