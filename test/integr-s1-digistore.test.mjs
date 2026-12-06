@@ -74,18 +74,35 @@ test('Kein Rückfall auf den Kundenpreis (kein amount_vendor): A4 (06.12.) bucht
   assert.equal([...docs.keys()].filter((p) => p.startsWith(`users/${USER}/plattform_meldungen/`)).length, 1);
 });
 
-test('Rückfall auf den Kundenpreis bei CopeCart (kein transaction_earned_amount): Hinweis am Beleg', async () => {
+// Welle A (06.12.2026): CopeCart wie Digistore24 (A4): ohne transaction_earned_amount nie den Kundenpreis buchen, sondern eine Plattform-Meldung (anteil_fehlt, Einnahme bzw.
+// Erstattung von Hand); kommt die Transaktion später mit Anteil, bucht der Worker nicht automatisch nach (S2: betrag_nachgeliefert). Mit Anteil unverändert.
+test('CopeCart ohne transaction_earned_amount: kein Beleg mit dem Kundenpreis, sondern Meldung; mit Anteil unverändert; 0-€-Bestellung ohne Meldung; später mit Anteil: Meldung statt Buchung', async () => {
   zuruecksetzen();
   const SECRET = 'copecart_shared_secret_test';
   config('copecart', { webhook_secret: S(SECRET) }, '19');
   const sendeCope = (obj) => { const body = JSON.stringify(obj); return post('copecart', body, { 'Content-Type': 'application/json', 'X-Copecart-Signature': crypto.createHmac('sha256', SECRET).update(body).digest('base64') }); };
+  const meld = () => [...docs.entries()].filter(([p]) => p.startsWith(`users/${USER}/plattform_meldungen/`)).map(([, f]) => f);
   const basis = { event_type: 'payment.made', order_id: 'o1', transaction_type: 'sale', transaction_amount: 119.0, transaction_date: '2026-09-22T20:40:07+02:00', payment_status: 'paid', product_name: 'Kurs', buyer_email: 'm@example.com' };
-  await sendeCope({ ...basis, transaction_id: 'a1' });
+  const r = await sendeCope({ ...basis, transaction_id: 'a1' });
+  assert.equal(r.status, 200);
+  await sendeCope({ ...basis, transaction_id: 'a1' }); // Wiederholung: dieselbe Meldung
   await sendeCope({ ...basis, transaction_id: 'a2', transaction_earned_amount: 85.0 });
+  await sendeCope({ ...basis, transaction_id: 'a3', transaction_amount: 0 }); // Gratisbestellung
+  await sendeCope({ ...basis, event_type: 'payment.refunded', transaction_id: 'a4' });
   const liste = belege('copecart_webhook');
-  const ohne = liste.find((b) => w(b, 'betrag') === 119), mit = liste.find((b) => w(b, 'betrag') === 101.15);
-  assert.match(w(ohne, 'buchungstext'), /Verkäuferanteil nicht gesendet: Kundenpreis gebucht, bitte prüfen/);
-  assert.ok(!/nicht gesendet/.test(w(mit, 'buchungstext')));
+  assert.deepEqual(liste.map((b) => w(b, 'betrag')), [101.15], 'nur die Zahlung mit Anteil');
+  assert.ok(!/nicht gesendet/.test(w(liste[0], 'buchungstext')));
+  let m = meld();
+  assert.deepEqual(m.map((f) => [w(f, 'art'), w(f, 'plattform'), w(f, 'ref'), w(f, 'richtung'), w(f, 'weg'), w(f, 'tag'), f.betrag_cent?.integerValue, w(f, 'status')]).sort(),
+    [['anteil_fehlt', 'copecart', 'a1', 'einnahme', 'einnahme_von_hand', '2026-09-22', '11900', 'offen'], ['anteil_fehlt', 'copecart', 'a4', 'erstattung', 'erstattung_von_hand', '2026-09-22', '11900', 'offen']]);
+  assert.ok(!JSON.stringify(m).includes('m@example.com'), 'keine Kundendaten');
+  // später dieselbe Transaktion mit Anteil: kein Beleg, Meldung mit Betrag
+  await sendeCope({ ...basis, transaction_id: 'a1', transaction_earned_amount: 85.0 });
+  assert.equal(belege('copecart_webhook').length, 1);
+  m = meld();
+  assert.deepEqual(m.filter((f) => w(f, 'art') === 'betrag_nachgeliefert').map((f) => [w(f, 'ref'), f.betrag_cent?.integerValue]), [['a1', '10115']]);
+  // App: Karte CopeCart zeigt die offenen Meldungen
+  assert.equal((await settings({ action: 'get', plattform: 'copecart' })).body.meldungen.length, 2);
 });
 
 test('Einstellung: save speichert gutschriftMitUst, get liefert sie (Standard unbekannt), Satz ändern ohne Zugangsdaten und nur diese Einstellung ändern lässt den Empfangsnachweis stehen', async () => {
