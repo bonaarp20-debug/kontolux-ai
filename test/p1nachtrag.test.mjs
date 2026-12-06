@@ -56,7 +56,7 @@ test('S-B: Lesefehler bei der Prüfung der Minderung: Gegenbuchung ohne Satz, oh
 // ---------------------------------------------------------------------------------------------
 const TEST = 'testKonto0000000000000001';
 const FREMD = 'fremdKonto000000000000001';
-const NEU = ['integrationen_verwalten', 'fremdwaehrung_sperre', 'fremdwaehrung', 'ust_kurse', 'erstattung_korrektur', 'erstattung_altfall', 'mischsatz', 'mischsatz_b', 'bericht_lesen', 'bericht_buchen', 'bericht_zeilen_entscheiden'];
+const NEU = ['integrationen_verwalten', 'fremdwaehrung_sperre', 'fremdwaehrung', 'ust_kurse', 'erstattung_korrektur', 'erstattung_altfall', 'mischsatz', 'mischsatz_b', 'satz_plattform', 'bericht_lesen', 'bericht_buchen', 'bericht_zeilen_entscheiden'];
 
 test('H3: alle Schalter ohne Liste stehen in FEATURES_KONTEN_NAMEN; Liste wirkt je Konto, ohne Eintrag unverändert, schaltet nie ein', () => {
   for (const n of NEU) assert.ok(FEATURES_KONTEN_NAMEN.includes(n), n);
