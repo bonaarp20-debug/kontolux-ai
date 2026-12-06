@@ -70,6 +70,7 @@ for (const name of Object.keys(PLATTFORMEN)) {
 
 // ── Kleinunternehmer wählt in der Integration 19 % (Fehleinstellung, die App lässt sie ohne Warnung zu) ──────────────────────────────
 for (const name of Object.keys(PLATTFORMEN)) {
+  if (name === 'digistore24') continue; // A4 (06.12.): Digistore24 bucht beim Kleinunternehmer ohne Aufschlag und ohne USt (eigener Test unten)
   test(`KU an ${name}: Integrationssatz 19 -> nie still A_KU und nie USt; Einnahme gesperrt (§ 14c-Hinweis), Erstattung offen (original_satz_unklar)`, async () => {
     const { P, l } = await lauf(name, { status: 'ku', satz: '19', kern: 'an' });
     const ein = einnahmen(P.quelle)[0];
@@ -95,7 +96,18 @@ test('KU warnung: Integrationssatz 19 -> Altfelder 19 % und Netto, Steuerteil fe
   assert.deepEqual(d.zeilen.map((z) => [z[0], z[3], z[4]]), [['119,00', '8192', ''], ['30,00', '8192', '']]);
 });
 
-test('FUND KU-3 Digistore24: Kleinunternehmer mit Integrationssatz 19 und unbestätigter Gutschrift-USt bucht den Verkäuferanteil mit 19 % Aufschlag (119 statt 100)', { todo: 'FUND KU-3 (Fehleinstellung, nur gemeldet)' }, async () => {
+test('A4 (KU-3) KU an digistore24: Integrationssatz 19, Gutschrift-USt unbekannt -> Verkäuferanteil ohne Aufschlag, A_KU mit Hinweis (nicht still), keine USt, DATEV 8192 ohne Schlüssel', async () => {
+  const { P, l } = await lauf('digistore24', { status: 'ku', satz: '19', kern: 'an' });
+  const ein = einnahmen(P.quelle)[0];
+  assert.equal(ein.d.betrag, 100);
+  assert.equal(ein.d.steuer.steuerfall, 'A_KU');
+  assert.match(ein.d.buchungstext, /passt nicht zu deinem Status/);
+  const k = kernSicht(l, PROFIL('ku'));
+  assert.deepEqual(k.ustBerechnet, [], 'keine Umsatzsteuer gerechnet');
+  const d = await datevExport();
+  for (const z of d.zeilen) { assert.equal(z[3], '8192'); assert.equal(z[4], ''); }
+});
+test('A4 (KU-3) Digistore24: Kleinunternehmer mit Integrationssatz 19 und unbestätigter Gutschrift-USt bucht den Verkäuferanteil ohne Aufschlag (100)', async () => {
   const { P } = await lauf('digistore24', { status: 'ku', satz: '19', kern: 'warnung' });
   assert.equal(einnahmen(P.quelle)[0].d.betrag, 100, 'Kleinunternehmer erhält von Digistore24 keine USt auf der Gutschrift');
 });

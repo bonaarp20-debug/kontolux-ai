@@ -41,7 +41,8 @@ import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLese
 // BP-13: Sammlungen der Regelbesteuerung im Löschlauf/Archiv/Export samt Unterkollektionen (verlauf, versionen)
 // NP-05/BP-13: Schreibweg v2 im Kern-Modus 'an' (steuer im selben PATCH wie die Legacy-Felder)
 import { kernEnvFuerKonto, istTestkontoUid } from './regel/kern-modus.js'; // Kern 'an' nur für Testkonten (WEBHOOK_TESTKONTEN)
-import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren } from './regel/schreibweg-v2.js';
+import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren, profilBereit } from './regel/schreibweg-v2.js';
+import { meldungBauen, meldungSchreiben } from './regel/plattform-meldung.js'; // A6a (06.12.): Plattform-Meldung ohne Buchung
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
 import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse)
 import { shopifyErstattungVorbelegung } from './regel/erstattung-anteilig.js'; // Phase 2 W8
@@ -4357,7 +4358,7 @@ async function handleDeleteAccountData(body, env, cors = {}) {
 // bleibt das Konto aktiv und der Nutzer kann es erneut versuchen.
 // Das Aufbewahrungsdatum ist konservativ: Ende des Jahres der Sperre plus 10 Jahre. Ein späterer
 // Purge-Lauf muss je Beleg gegen das Belegdatum prüfen (Stichtag mit dem Steuerberater abstimmen).
-const ARCHIV_LOESCHEN_COLLECTIONS = ['eigenefristen', 'absender_kategorien', 'webhook_secrets', 'webhook_processed', 'plattformbericht_status']; // plattformbericht_status (Stufe 3, B9): Einwilligung zur Erinnerungsmail, Merker, Einstellungen: keine Buchungsunterlage, geht mit der Kontolöschung (AY B-N10)
+const ARCHIV_LOESCHEN_COLLECTIONS = ['eigenefristen', 'absender_kategorien', 'webhook_secrets', 'webhook_processed', 'plattformbericht_status', 'plattform_meldungen']; // plattform_meldungen (A6a, 06.12.): Hinweise ohne Buchung, keine Unterlage; plattformbericht_status (Stufe 3, B9): Einwilligung zur Erinnerungsmail, Merker, Einstellungen: keine Buchungsunterlage, geht mit der Kontolöschung (AY B-N10)
 
 // Löscht viele Dokumente mit EINER Anfrage (batchWrite, bis 500 je Aufruf). Einzelne DELETE-Aufrufe zählen je als Unteranfrage;
 // auf dem Free-Plan von Cloudflare sind nur 50 je Aufruf erlaubt, ein Konto mit vielen Dokumenten ließ sich so nicht löschen.
@@ -5067,6 +5068,26 @@ function firestoreFieldsToObject(fields) {
 function isKleinunternehmer(profilFields) {
   const v = firestoreValue(profilFields?.kleinunternehmer);
   return v === true || v === 'ja' || (typeof v === 'string' && v.startsWith('Ja'));
+}
+
+// A4/A5 (06.12.): Kleinunternehmer am Tag? true | false | null (unbekannt). Bestätigtes Steuerprofil (Kern statusAm) geht vor, sonst das Profilfeld kleinunternehmer
+// (heutiger Stand); fehlt beides oder ist es nicht lesbar: null. Wirft nie. Höchstens zwei Lesezugriffe.
+async function kuStatusAmTag(userId, token, tag) {
+  try {
+    const sp = await firestoreGetDoc(`users/${userId}/steuerprofil/aktuell`, token);
+    const p = sp && sp.fields ? datevDekodiereFelder(sp.fields) : null;
+    if (profilBereit(p)) {
+      const st = Steuerkern.statusAm(p, tag).status;
+      if (st === 'ku') return true;
+      if (st === 'regel') return false;
+    }
+  } catch { /* Rückfall Profilfeld */ }
+  try {
+    const d = await firestoreGetDoc(`users/${userId}/profil/settings`, token);
+    const v = firestoreValue(d?.fields?.kleinunternehmer);
+    if (v === undefined || v === null || v === '') return null;
+    return isKleinunternehmer(d.fields);
+  } catch { return null; }
 }
 
 // Steuerschlüssel für den DATEV-Export (Korrektur 2026-09-26): DATEV-Automatikkonten rechnen die
@@ -6862,7 +6883,7 @@ export async function fristErinnerungenSenden(env, optionen = {}) {
 // Aufbewahrungsende ist Ende des Jahres der Sperre plus 10 Jahre. Das ist konservativ: alle
 // Belege sind höchstens im Sperrjahr entstanden, also reicht ein Datum für das ganze Konto.
 const ARCHIV_VORWARN_TAGE = 30;
-const UMZUG_OHNE_URLS = ['tagesbuchungen', 'klaerliste_kurs', 'tageskurs_gestattung', 'plattformbericht_status', 'plattformimporte', 'plattformpakete', 'plattformtage', 'plattformauszahlungen', 'plattformbank']; // Sammlungen ohne Speicher-URLs: der Speicher-Umzug liest sie nicht
+const UMZUG_OHNE_URLS = ['tagesbuchungen', 'klaerliste_kurs', 'tageskurs_gestattung', 'plattformbericht_status', 'plattform_meldungen', 'plattformimporte', 'plattformpakete', 'plattformtage', 'plattformauszahlungen', 'plattformbank']; // Sammlungen ohne Speicher-URLs: der Speicher-Umzug liest sie nicht
 const ARCHIV_SAMMLUNGEN = [
   'chats', 'dokumente', 'monatsabschluesse', 'abschreibungen', 'privatvorgaenge', 'tagesdaten',
   'audit_log', 'angebote', 'kunden', 'zeiteintraege', 'reisekosten', 'sammelbelege',
@@ -8726,6 +8747,8 @@ export const GUTSCHRIFT_MIT_UST_WERTE = Object.freeze(['ja', 'nein', 'unbekannt'
 export const gutschriftMitUstWert = (v) => (GUTSCHRIFT_MIT_UST_WERTE.includes(v) ? v : 'unbekannt');
 export const HINWEIS_GUTSCHRIFT_UNBEKANNT = 'USt auf der Gutschrift unbestätigt: bitte in den Einstellungen der Digistore24-Integration angeben.';
 export const HINWEIS_ANTEIL_FEHLT = 'Verkäuferanteil nicht gesendet: Kundenpreis gebucht, bitte prüfen.';
+// A4 (06.12.): Kleinunternehmer mit Integrationssatz 19/7 (Digistore24): ohne USt gebucht
+export const HINWEIS_KU_SATZ_FALSCH = 'Satz der Integration passt nicht zu deinem Status Kleinunternehmer: ohne USt gebucht. Bitte die Einstellung der Integration prüfen.';
 
 async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin) {
   const { action, plattform, mwstSetting } = body;
@@ -10627,9 +10650,32 @@ async function handleDigistore24Webhook(request, url, env, cors) {
     const dedupKey = istErstattung ? `${transactionId}_${eventRaw}` : transactionId;
     if (await isAlreadyProcessed(userId, dedupKey, adminToken)) return ipnOk(cors);
 
-    const mwstSetting = firestoreValue(configFields.mwst_setting) || null; // R2: kein Standard '19'
+    // A4 (06.12.): ohne Verkäuferanteil (fehlt oder 0, auch bei gesetztem amount_affiliate) nie ersatzweise den Kundenpreis buchen. Stattdessen eine Plattform-Meldung
+    // (Baustein M, A6a): der Nutzer sieht sie in der App und bucht von Hand. Nicht als verarbeitet markiert (eine spätere Nachricht mit Anteil bucht normal); die Meldung ist idempotent.
+    const vendorRoh = parseFloat(fields.amount_vendor);
+    if (!(Number.isFinite(vendorRoh) && vendorRoh !== 0)) {
+      const kundeCent = Math.round(Math.abs(parseFloat(digistore24FieldValue(fields, 'transaction_amount', 'amount_brutto', 'amount')) || 0) * 100);
+      const tagDigi = berlinDatumAlsString(parseDigistore24Date(digistore24FieldValue(fields, 'transaction_date', 'transaction_processed_at', 'order_date', 'payment_date')));
+      const affiliate = (parseFloat(fields.amount_affiliate) || 0) !== 0;
+      const mErg = await meldungSchreiben({ uid: userId, token: adminToken, meldung: meldungBauen({ art: 'anteil_fehlt', plattform: 'digistore24', ref: transactionId, bezugRef: digistore24FieldValue(fields, 'order_id'),
+        richtung: istErstattung ? 'erstattung' : 'einnahme', tag: tagDigi, betragCent: kundeCent || null, waehrung: String(digistore24FieldValue(fields, 'currency') || '').toUpperCase() || null, affiliate }) });
+      console.warn('Digistore24-Webhook: Verkäuferanteil fehlt, nicht gebucht, Meldung', JSON.stringify({ ok: mErg.ok, neu: !!mErg.neu, grund: mErg.grund || null, affiliate }), 'userId=', kurz(userId));
+      return ipnOk(cors, 200, null);
+    }
+
+    const mwstSettingRoh = firestoreValue(configFields.mwst_setting) || null; // R2: kein Standard '19'
+    // A4 (Fund KU-3): Kleinunternehmer am Zahltag mit Integrationssatz 19/7: kein USt-Aufschlag auf den Verkäuferanteil, Beleg ohne USt mit Hinweis (Einstellung passt nicht zum Status).
+    // Gelesen wird der Status nur bei Satz 19/7 (sonst keine zusätzliche Unteranfrage). Unbekannter Status: wie bisher.
+    // Ausnahme gutschrift_mit_ust 'ja': Digistore24 hat laut Nutzer USt auf der Gutschrift ausgezahlt; dann bleibt es beim bisherigen Weg (Betrag mit USt, der Kern sperrt mit § 14c-Hinweis).
+    let kuFalschSatz = false;
+    if ((mwstSettingRoh === '19' || mwstSettingRoh === '7') && !istErstattung && gutschriftMitUstWert(firestoreValue(configFields.gutschrift_mit_ust)) !== 'ja') {
+      const tagKu = berlinDatumAlsString(parseDigistore24Date(digistore24FieldValue(fields, 'transaction_date', 'transaction_processed_at', 'order_date', 'payment_date')));
+      kuFalschSatz = (await kuStatusAmTag(userId, adminToken, tagKu)) === true;
+    }
+    const mwstSetting = kuFalschSatz ? 'keine' : mwstSettingRoh;
     const gutschriftMitUst = gutschriftMitUstWert(firestoreValue(configFields.gutschrift_mit_ust));
     const belegData = digistore24EventToBeleg(fields, mwstSetting, istErstattung, gutschriftMitUst);
+    if (kuFalschSatz) belegData.buchungstext = `${belegData.buchungstext} · ${HINWEIS_KU_SATZ_FALSCH}`;
     if (!istErstattung) belegData.plattformRef = refBereinigen('digistore24', digistore24FieldValue(fields, 'order_id')); // Stufe 2b-I S1
     // Stufe 2b-I S2: Original über die transaction_id (Dedup-Schlüssel der Zahlung; ob Digistore24 sie bei der Erstattung wiederholt, ist nicht belegt, geprüft wird das Original selbst), sonst order_id
     else belegData.erstattungInfo = { art: /charge_?back/i.test(String(eventRaw)) ? 'rueckbuchung' : 'erstattung', ref: refBereinigen('digistore24', transactionId), bezugRef: refBereinigen('digistore24', digistore24FieldValue(fields, 'order_id')), abgeleiteteIds: [await belegIdAusSchluessel(userId, transactionId)] };
@@ -11188,6 +11234,10 @@ async function handlePaypalWebhook(request, url, env, cors) {
       if (!(belegData.betrag > 0)) {
         // Nie still als Erfolg: kein Beleg möglich (writeBelegAsAdmin schreibt keinen 0-Beleg), deshalb Fehlerprotokoll; event.id wird NICHT als verarbeitet markiert
         console.error('PayPal-Webhook: Rückbuchung ohne Betrag, zu prüfen. userId=', kurz(userId), 'eventId=', event.id);
+        // A6a (06.12.): für den Nutzer sichtbar als Plattform-Meldung (Integrationskarte, Dashboard) mit dem Weg „Erstattung von Hand buchen“; idempotent je Refund-ID
+        const tagPP = (() => { const d = new Date(event.create_time || event.resource?.create_time || Date.now()); return berlinDatumAlsString(isNaN(d.getTime()) ? new Date() : d); })();
+        const mErg = await meldungSchreiben({ uid: userId, token: adminToken, meldung: meldungBauen({ art: 'rueckbuchung_ohne_betrag', plattform: 'paypal', ref: event.resource?.id || event.id, bezugRef: captureBezug, tag: tagPP }) });
+        if (!mErg.ok) console.error('PayPal-Webhook: Meldung nicht geschrieben', JSON.stringify({ grund: mErg.grund }), 'userId=', kurz(userId));
         return new Response(JSON.stringify({ received: true, ignored: 'rueckbuchung_ohne_betrag_zu_pruefen' }), {
           status: 200, headers: { ...cors, 'Content-Type': 'application/json' }
         });
