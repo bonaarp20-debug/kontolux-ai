@@ -5,6 +5,7 @@
 // mit Bezug, Stripe-Abruf mit Fehlerpfad, PayPal-Order-Abruf, Kern-Modus 'an' (UNBEKANNT/auslandskunde, keine Kz-81-Wirkung), Feature aus =
 // Dokumente byte-gleich zu heute (Differenztest), Feldliste gegen Adressdaten, CPU-Messung. Echter Router (worker.fetch), In-Memory-Firestore,
 // keine Netzanfragen.
+import { satzQuelleGueltig } from '../regel/satzquelle.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -203,6 +204,7 @@ function pruefeFeldliste(pd, wo) {
   }
   if (pd.leistung) for (const k of Object.keys(pd.leistung)) assert.ok(LEISTUNG_SCHLUESSEL.includes(k));
   if (pd.bezug) for (const k of Object.keys(pd.bezug)) assert.ok(BEZUG_SCHLUESSEL.includes(k));
+  if (pd.satz_quelle !== undefined) assert.ok(satzQuelleGueltig(pd.satz_quelle), `${wo}: satz_quelle ${JSON.stringify(pd.satz_quelle)}`); // Schritt 2 (Schalter satz_plattform)
   for (const h of pd.hinweise || []) assert.ok(HINWEIS_CODES.includes(h), `${wo}: Hinweis ${h}`);
   const tief = (o, pfad) => {
     if (Array.isArray(o)) { o.forEach((x, i) => tief(x, `${pfad}[${i}]`)); return; }
