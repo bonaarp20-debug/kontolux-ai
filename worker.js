@@ -8129,11 +8129,14 @@ export function steuerkernEingabeAusBeleg(weg, b, stichtag, profil = null) {
   if (iso(b?.datum)) eingabe.rechnungsdatum = iso(b.datum);
   // Klärungsweg P1 (K6): Webhook-Einnahme im Kern-Modus 'an' bringt ihr Rechnungs- und Leistungsdatum (Bestelltag, sonst Zahltag) mit; nur im Speicher (webhookDatumFuerKern), nie ein Dokumentfeld
   if (iso(b?.webhookTag)) { eingabe.rechnungsdatum = iso(b.webhookTag); eingabe.leistungsdatum = iso(b.webhookTag); }
+  // Welle A, A3-S1 (06.12.2026): nur im Kursnachtrag (kursNachtragDeps.v2Neu) mit eigenem Leistungsdatum des Nutzers neben seinem datum: Leistung getrennt vom Rechnungsdatum (nur im Speicher)
+  const leistungstag = iso(b?.webhookTag) && iso(b?.webhookLeistungstag) ? iso(b.webhookLeistungstag) : null;
+  if (leistungstag) eingabe.leistungsdatum = leistungstag;
   // P1b: Kleinunternehmer-Webhook-Einnahme mit Integrationssatz 'keine': Status am Leistungstag 'ku' (bestätigtes Profil, Kern statusAm) -> Steuerwahl ohne_ust_ausgewiesen (A_KU). Nie geraten:
   // Regelbesteuerte, unklarer Status, Fremdwährung (Betrag nicht in Euro) und Auslandskunde bleiben bei weiss_nicht (offen wie bisher). Nur mit webhookTag (Webhook-Einnahmen).
   if (iso(b?.webhookTag) && satz === 'keine' && ausgang && profil && typeof profil === 'object'
       && !istFremdwaehrungsText(b.buchungstext) && !b.fremdInfo && !(b.plattform_daten && b.plattform_daten.fall === 'auslandskunde')
-      && Steuerkern.statusAm(profil, iso(b.webhookTag)).status === 'ku') eingabe.steuerwahl = 'ohne_ust_ausgewiesen';
+      && Steuerkern.statusAm(profil, leistungstag || iso(b.webhookTag)).status === 'ku') eingabe.steuerwahl = 'ohne_ust_ausgewiesen';
   if (b?.bezahlt && brutto !== null) eingabe.zahlung = { datum: iso(b.bezahlt_am) || stichtag, betrag_cent: brutto };
   return eingabe;
 }
@@ -8386,11 +8389,16 @@ function kursNachtragDeps(env, token) {
     // A3 (06.12.): wie der normale Webhook-Weg (writeBelegAsAdmin, webhookTag) bekommt der Kern das Rechnungs- und Leistungsdatum, sonst bliebe der umgerechnete Beleg im Modus 'an'
     // UNBEKANNT / datum_fehlt (Sackgasse). Vorrang hat ein vom Nutzer gesetztes Leistungsdatum, dann ein schon gespeichertes datum, dann Bestell- bzw. Zahltag (webhookDatumFuerKern; ust_unklar
     // ist zu diesem Zeitpunkt schon entfernt). Das Altfeld datum geht mit in den Fingerabdruck und wird nur geschrieben, wenn der Kern wirklich einen Steuerteil bildet (Rückgabe datum).
+    // Welle A, A3-S1 (06.12.): stehen Leistungsdatum UND ein anderes datum am Beleg (beide vom Nutzer), bleibt datum das Rechnungsdatum (nie überschrieben); das Leistungsdatum geht nur als
+    // Leistung an den Kern (webhookLeistungstag). Sonst wie A3.
     v2Neu: async (uid, id, dok) => {
-      const eigen = [dok.leistungsdatum, dok.datum].find((v) => typeof v === 'string' && istKalenderDatum(v));
+      const gueltig = (v) => typeof v === 'string' && istKalenderDatum(v);
+      const beide = !dok.mischsatzB && gueltig(dok.leistungsdatum) && gueltig(dok.datum) && dok.leistungsdatum !== dok.datum && webhookDatumFuerKern({ ...dok, bestelltag: dok.datum }) === dok.datum;
+      const eigen = beide ? dok.datum : [dok.leistungsdatum, dok.datum].find(gueltig);
       const tag = dok.mischsatzB ? null : webhookDatumFuerKern(eigen ? { ...dok, bestelltag: eigen } : dok);
+      const leistungstag = beide && webhookDatumFuerKern({ ...dok, bestelltag: dok.leistungsdatum }) === dok.leistungsdatum ? dok.leistungsdatum : null;
       const dokK = tag ? { ...dok, datum: tag } : dok;
-      const e = await schreibwegV2(env, dok.quelle || 'webhook', uid, token, { ...dokK, herkunft: 'plattform', ...(tag ? { webhookTag: tag } : {}) }, kodiereFirestoreFelder(dokK), { nieAblehnen: true, plattformDaten: dok.plattform_daten || null });
+      const e = await schreibwegV2(env, dok.quelle || 'webhook', uid, token, { ...dokK, herkunft: 'plattform', ...(tag ? { webhookTag: tag } : {}), ...(leistungstag ? { webhookLeistungstag: leistungstag } : {}) }, kodiereFirestoreFelder(dokK), { nieAblehnen: true, plattformDaten: dok.plattform_daten || null });
       return e && e.steuer ? { steuer: e.steuer, ...(tag ? { datum: tag } : {}) } : null;
     },
   };
