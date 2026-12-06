@@ -10214,11 +10214,18 @@ async function handleMollieWebhook(request, url, env, cors) {
 
       // ── MwSt-Setting + Sachkonto — identisches Muster wie handleStripeWebhook ──────────
       // BP-21a-W: Kundenland aus shippingAddress/billingAddress/countryCode, Steuerzeilen aus lines (nur bei Feature 'plattform' an)
-      const mischsatzMollie = !fremdwaehrungCode(payment.amount?.currency) && firestoreValue(fields.mwst_setting) !== 'keine' && mollieMischsatz(payment)
-        && await mischsatzAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId }); // Mischsatz A: lines mit verschiedenen Sätzen, nur mit Schalter mischsatz
+      // A4 (06.12.): meldet Mollie in lines genau EINEN Satz, der von der Einstellung 19/7 abweicht (auch 0 %), bleibt der Satz offen wie bei Shopify (satzAbweicht). Ohne lines wie bisher.
+      // Der Schalter mischsatz wird nur gelesen, wenn eine Mischung oder Abweichung erkannt ist (sonst keine zusätzliche Unteranfrage).
+      const mollieSetting = firestoreValue(fields.mwst_setting);
+      const mollieSz = !fremdwaehrungCode(payment.amount?.currency) && mollieSetting !== 'keine' ? mollieSaetze(payment) : [];
+      const mischRohMollie = mollieSz.length > 1;
+      const abweichRohMollie = mollieSz.length === 1 && (mollieSetting === '19' || mollieSetting === '7') && mollieSz[0] !== Number(mollieSetting) * 100;
+      const mischsatzSchalterMollie = (mischRohMollie || abweichRohMollie) && await mischsatzAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId }); // Mischsatz A, nur mit Schalter mischsatz
+      const mischsatzMollie = mischRohMollie && mischsatzSchalterMollie;
+      const satzAbweichtMollie = abweichRohMollie && mischsatzSchalterMollie;
       const kategorie = plattformAn
-        ? (await steuerfallFuerPlattformBeleg('mollie', belegData, payment, { env, userId, adminToken, mwstSetting: firestoreValue(fields.mwst_setting), ref: refBereinigen('mollie', payment.id), waehrung: payment.amount?.currency || null, mischsatz: mischsatzMollie })).kategorie
-        : mwstSettingAnwenden(belegData, firestoreValue(fields.mwst_setting), { mischsatz: mischsatzMollie }); // R2: ohne Wahl kein Satz (satz_offen)
+        ? (await steuerfallFuerPlattformBeleg('mollie', belegData, payment, { env, userId, adminToken, mwstSetting: mollieSetting, ref: refBereinigen('mollie', payment.id), waehrung: payment.amount?.currency || null, mischsatz: mischsatzMollie, satzAbweicht: satzAbweichtMollie })).kategorie
+        : mwstSettingAnwenden(belegData, mollieSetting, { mischsatz: mischsatzMollie, satzAbweicht: satzAbweichtMollie }); // R2: ohne Wahl kein Satz (satz_offen)
       // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
       const fremdKategorie = fremdwaehrungAnwenden(belegData, payment.amount?.currency, firestoreValue(fields.mwst_setting)) ? (belegData.kategorie || null) : kategorie;
       fremdPlattformVormerken(belegData, 'mollie', { payment }); // Stufe 2b-II W2: settlementAmount in EUR (wirkt nur, wenn fremdwaehrungAnwenden vorgemerkt hat)
@@ -12353,6 +12360,10 @@ export function shopifySteuerfreiNeben(payload) {
  * einen Satz hat). Zeilen ohne lesbare vatRate sagen nichts aus (nicht raten). Ohne lines: nicht erkennbar, dann gilt wie bisher der Satz der Integration.
  */
 export function mollieMischsatz(payment) {
+  return mollieSaetze(payment).length > 1;
+}
+/** A4 (06.12.): Sätze (Hundertstel Prozent) der Mollie-lines mit Betrag ungleich 0 und lesbarer vatRate (wie mollieMischsatz). Leer = Mollie sagt nichts (ohne lines: Einstellung wie bisher). */
+export function mollieSaetze(payment) {
   const lines = payment && Array.isArray(payment.lines) ? payment.lines : [];
   const raten = new Set();
   for (const l of lines) {
@@ -12362,7 +12373,7 @@ export function mollieMischsatz(payment) {
     const rate = parseFloat(l.vatRate);
     if (Number.isFinite(rate)) raten.add(Math.round(rate * 100));
   }
-  return raten.size > 1;
+  return [...raten];
 }
 
 function shopifyEventToBeleg(topic, payload) {
