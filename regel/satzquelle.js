@@ -1,5 +1,6 @@
 // regel/satzquelle.js: Steuersatz je Plattformbeleg (Fundament F0, docs/roadmap-endspurt/03-reparaturen-steuersaetze.md Teil 1, Schnittstelle
-// docs/roadmap-endspurt/06-satzquelle-schnittstelle.md im App-Repo). Gebaut 06.12.2026, noch NICHT in worker.js eingebaut (Einbau F1 durch den Besitzer von worker.js).
+// docs/roadmap-endspurt/06-satzquelle-schnittstelle.md im App-Repo). Gebaut 06.12.2026; eingebaut in worker.js (Schritt 2, Zweig satz-einbau, steuerfallFuerPlattformBeleg,
+// Schnittstelle zur App docs/roadmap-endspurt/10-schnittstelle-satz-einbau.md).
 //
 // Eine Stelle entscheidet je Plattformbeleg, WOHER der Umsatzsteuersatz kommt:
 //   'plattform'        Satz laut Plattform (ein Satz oder gemischt), nur wenn die Angaben vollständig und schlüssig sind
@@ -14,6 +15,8 @@
 import * as Steuerkern from '../steuerkern/index.js';
 import { erzeugeSchicht } from './firestore.js';
 import { istObjekt, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv } from './gemeinsam.js';
+import { effektiverKernModus, envModus, kernEnvFuerKonto } from './kern-modus.js';
+import { profilBereit } from './schreibweg-v2.js';
 
 // Schalter: fehlt, nicht lesbar oder ungleich 'an' = aus (featureAktiv, nicht in FEATURE_STANDARD). Setzt Feature 'plattform' voraus (nur dann gibt es plattform_daten).
 // Aus = worker.js arbeitet byte-gleich wie heute (mwstSettingAnwenden). Ohne AGB-Bindung wie mischsatz (die Bindung trägt plattform). Nur im Worker gelesen; kein Eintrag in FEATURES_*.
@@ -523,4 +526,45 @@ export async function satzPlattformSchalterAn({ token, fetchFn, uid }) {
     const d = await fs.get(CONFIG_PFAD);
     return featureAktiv(configFuerKonto(configBereinigen(d ? d.daten : null), uid), FEATURE_SATZ_PLATTFORM) === true;
   } catch { return false; }
+}
+
+// Schalter aus einer schon gelesenen, bereinigten Konfiguration (Kontenliste angewandt). Rein, fail-closed.
+export function satzPlattformInConfig(cfg, uid) {
+  try { return featureAktiv(configFuerKonto(cfg, uid), FEATURE_SATZ_PLATTFORM) === true; } catch { return false; }
+}
+
+// Schritt 2 (Einbau): Zustand je Webhook mit höchstens EINER Unteranfrage, und keiner, wenn der Schalter aus ist.
+//   cfg        bereinigte config/features aus dem Zwischenspeicher von plattformFeatureAn (regel/plattform.js plattformConfigAusCache); undefined = selbst lesen
+// Ergebnis: { an: false } oder { an: true, kuFirmaBuchen, kernBereit, profil }. profil nur, wenn bestätigt (profilBereit); sonst null (kuStatus dann null).
+// kernBereit = Kern-Modus 'an' für das Konto UND bestätigtes Profil (wie mischsatz-b.js mischsatzBBereit, ohne den Schalter mischsatz_b): nur dann werden Mischbestellungen
+// aufgeteilt (Kern-Positionen). Fail-closed: Lesefehler der Konfiguration = aus; Lesefehler des Profils = an, aber ohne Profil (kein Mischsatz, Status unbekannt wie heute).
+export async function satzKontextLaden({ env, token, fetchFn, uid, cfg }) {
+  let c = cfg;
+  try {
+    if (c === undefined) {
+      const fs0 = erzeugeSchicht({ token, fetchFn, budget: 1 });
+      const d = await fs0.get(CONFIG_PFAD);
+      c = configBereinigen(d ? d.daten : null);
+    }
+    const ck = configFuerKonto(c, uid);
+    if (featureAktiv(ck, FEATURE_SATZ_PLATTFORM) !== true) return { an: false };
+    const kuFirmaBuchen = featureAktiv(ck, 'ku_firmenkunde') === true;
+    let profil = null;
+    try {
+      const fs = erzeugeSchicht({ token, fetchFn, budget: 1 });
+      const pd = await fs.get(`users/${uid}/steuerprofil/aktuell`);
+      const roh = pd ? pd.daten : null;
+      profil = profilBereit(istObjekt(roh) && Array.isArray(roh.status_verlauf) ? roh : null) ? roh : null;
+    } catch { profil = null; }
+    const envK = kernEnvFuerKonto(env, uid);
+    const kernBereit = !!profil && envModus(envK) === 'an' && effektiverKernModus(envK, c) === 'an';
+    return { an: true, kuFirmaBuchen, kernBereit, profil };
+  } catch { return { an: false }; }
+}
+// Kleinunternehmer am Tag aus dem Kontext: true | false | null (kein bestätigtes Profil, Tag ungültig oder Status unbekannt).
+export function kuStatusAus(kontext, tag) {
+  try {
+    if (!istObjekt(kontext) || !kontext.profil || typeof tag !== 'string') return null;
+    return Steuerkern.istKleinunternehmerAm(kontext.profil, tag);
+  } catch { return null; }
 }
