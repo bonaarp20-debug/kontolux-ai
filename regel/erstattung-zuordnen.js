@@ -14,7 +14,7 @@ import {
   ANFRAGE_ID_MUSTER, agbZustimmungAb, AGB_FASSUNG_RELEASE_B, FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_ERSTATTUNG_ALTFALL, FEATURE_ERSTATTUNG_ALTFAELLE, FEATURE_ERSTATTUNG_ANTEILIG, kernOptionenFuerKontoLaden,
 } from './gemeinsam.js';
 import { schreibe, kodiereFelder, FirestoreFehler, BudgetFehler } from './firestore.js';
-import { auditSchreibvorgaenge, kopfPfad } from './audit.js';
+import { auditSchreibvorgaenge, auditKette, kopfPfad } from './audit.js';
 import { aktuellPfad } from './steuerprofil.js';
 import { profilBereit, wirkPerioden } from './schreibweg-v2.js';
 import { korrekturBauen, istFremdwaehrungstext, PLATTFORM_QUELLEN, fremdErstattungAus, ersteFestePeriode, doppelteErstattungMitRef, GRUND_DUPLIKAT, GRUND_MOEGLICHES_DUPLIKAT, duplikatEntscheid } from './erstattung-korrektur.js';
@@ -27,7 +27,7 @@ const istTag = (x) => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && 
 export function eingabeFehler(body) {
   if (body.aktion !== ZUORDNEN_AKTION) return 'AKTION_UNBEKANNT';
   // token setzt der Router bei jedem geschützten Pfad (wie bei klaerung_beleg, vierte Korrekturrunde H-1); es wird hier nicht verwendet
-  if (!nurSchluessel(body, ['aktion', 'anfrage_id', 'erstattung_id', 'ursprung_id', 'altfall_bestaetigt', 'duplikat_bestaetigt', 'aufteilung', 'aufteilung_aendern', 'userId', 'token'])) return 'SCHLUESSEL_UNBEKANNT';
+  if (!nurSchluessel(body, ['aktion', 'anfrage_id', 'erstattung_id', 'ursprung_id', 'altfall_bestaetigt', 'duplikat_bestaetigt', 'aufteilung', 'aufteilung_aendern', 'gemeinsam', 'userId', 'token'])) return 'SCHLUESSEL_UNBEKANNT';
   // Integration A6 „Aufteilung ändern“: nur zusammen mit einer neuen Aufteilung
   if (Object.hasOwn(body, 'aufteilung_aendern') && (body.aufteilung_aendern !== true || !istObjekt(body.aufteilung))) return 'AUFTEILUNG_UNGUELTIG';
   if (Object.hasOwn(body, 'aufteilung') && aufteilungFehler(body.aufteilung)) return 'AUFTEILUNG_UNGUELTIG';
@@ -36,7 +36,26 @@ export function eingabeFehler(body) {
   if (!ANFRAGE_ID_MUSTER.test(String(body.anfrage_id || ''))) return 'ANFRAGE_ID_UNGUELTIG';
   for (const k of ['erstattung_id', 'ursprung_id']) if (typeof body[k] !== 'string' || !DOK_ID_MUSTER.test(body[k])) return 'BELEG_ID_UNGUELTIG';
   if (body.erstattung_id === body.ursprung_id) return 'BELEG_IDS_GLEICH';
+  if (Object.hasOwn(body, 'gemeinsam') && gemeinsamFehler(body)) return 'GEMEINSAM_UNGUELTIG';
   return null;
+}
+
+// A6b (Endspurt 06.12.2026, Entwurf docs/roadmap-endspurt/05-A6b-entwurf.md im App-Repo): zwei schon zugeordnete, verteilte Erstattungen desselben Verkaufs gemeinsam neu aufteilen.
+// Nur mit aufteilung_aendern und beiden Aufteilungen nach Positionen (bestätigte Beträge je Satz, kein Vorschlag des Workers): gemeinsam { erstattung_id, aufteilung }.
+function gemeinsamFehler(body) {
+  const g = body.gemeinsam;
+  if (body.aufteilung_aendern !== true || !istObjekt(body.aufteilung) || body.aufteilung.verteilung !== 'positionen' || !Array.isArray(body.aufteilung.positionen) || !body.aufteilung.positionen.length) return true;
+  if (!istObjekt(g) || !nurSchluessel(g, ['erstattung_id', 'aufteilung'])) return true;
+  if (typeof g.erstattung_id !== 'string' || !DOK_ID_MUSTER.test(g.erstattung_id) || g.erstattung_id === body.erstattung_id || g.erstattung_id === body.ursprung_id) return true;
+  return aufteilungFehler(g.aufteilung) || g.aufteilung.verteilung !== 'positionen' || !Array.isArray(g.aufteilung.positionen) || !g.aufteilung.positionen.length;
+}
+// Partner der gemeinsamen Aufteilung: lebende, mit Kennzeichen zugeordnete und verteilte Erstattung (echter Korrekturbeleg) zum selben Verkauf und von derselben Plattform, ohne Drift
+// und ohne Fremdwährung. Ältere Erstattungen ohne erstattung_aufteilung (vor W8 gebucht) bleiben unverändert (nicht angeboten, hier abgelehnt).
+export function gemeinsamPartnerOk(b, ursprungId, quelle) {
+  if (!istObjekt(b) || b.typ !== 'rechnung_eingehend' || b.erstattung !== true || b.deleted === true || b.storniert === true || b.quelle !== quelle) return false;
+  if (!istObjekt(b.erstattung_aufteilung) || istObjekt(b.fremd) || istFremdwaehrungstext(b.buchungstext) || b.schema_version !== 2 || !istObjekt(b.steuer)) return false;
+  if (b.steuer.beleg_art !== 'gutschrift_erteilt' || !istObjekt(b.steuer.bezug) || b.steuer.bezug.korrigiert_beleg_id !== ursprungId) return false;
+  try { return Steuerkern.driftStatus(b) !== 'veraltet'; } catch { return false; }
 }
 
 // Phase 2 W8 (Schalter erstattung_anteilig): bestätigte Aufteilung einer Erstattung zu einer Bestellung mit 19 und 7 % (Dialog A6). Nur die Form; ob sie zum Rest passt, prüft der Kern.
@@ -97,11 +116,12 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
   const zeit = jetztIso(deps);
   try {
     const fs = await schichtFuer(deps);
-    const docs = await fs.batchGet([aktuellPfad(uid), CONFIG_PFAD, kopfPfad(uid), dokPfad(uid, body.erstattung_id), dokPfad(uid, body.ursprung_id)]);
+    const gemeinsamId = istObjekt(body.gemeinsam) ? body.gemeinsam.erstattung_id : null; // A6b
+    const docs = await fs.batchGet([aktuellPfad(uid), CONFIG_PFAD, kopfPfad(uid), dokPfad(uid, body.erstattung_id), dokPfad(uid, body.ursprung_id), ...(gemeinsamId ? [dokPfad(uid, gemeinsamId)] : [])]);
     const config = configFuerKonto(configBereinigen(docs.get(CONFIG_PFAD)?.daten), uid);
     if (featureAktiv(config, FEATURE_ERSTATTUNG_KORREKTUR) !== true) return featureAusAntwort(cors);
     const anteiligAn = featureAktiv(config, FEATURE_ERSTATTUNG_ANTEILIG) === true; // Phase 2 W8, fehlt = aus
-    if ((Object.hasOwn(body, 'aufteilung') || Object.hasOwn(body, 'aufteilung_aendern')) && !anteiligAn) return fehlerAntwort(400, 'SCHLUESSEL_UNBEKANNT', cors); // ohne Schalter wie bisher
+    if ((Object.hasOwn(body, 'aufteilung') || Object.hasOwn(body, 'aufteilung_aendern') || Object.hasOwn(body, 'gemeinsam')) && !anteiligAn) return fehlerAntwort(400, 'SCHLUESSEL_UNBEKANNT', cors); // ohne Schalter wie bisher
     if (!(await agbZustimmungAb(uid, AGB_FASSUNG_RELEASE_B, { fs, streng: true }))) return featureAusAntwort(cors);
     // Stufe 2b-II (W4): Kern-Optionen des Kontos (plattform_erstattung: Restbetragsregel und Kleinunternehmer, fremdwaehrung: Erstattung in Fremdwährung), dieselben wie beim Webhook
     const optionen = await kernOptionenFuerKontoLaden(uid, config, { fs, streng: true });
@@ -140,6 +160,13 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     // Aufteilung. Der Steuerteil wird wie bei der Zuordnung neu gebaut (Rest je Satz aus den anderen Erstattungen, Kern-Prüfung, festgeschriebene Zeiträume sperren, Audit mit altem Steuerteil).
     const aendern = body.aufteilung_aendern === true && anteiligAn && echterKorrektur && !drift && e.steuer.bezug.korrigiert_beleg_id === body.ursprung_id;
     if (body.aufteilung_aendern === true && !aendern) return fehlerAntwort(409, 'AUFTEILUNG_AENDERN_NICHT_MOEGLICH', cors);
+    // A6b: beide Erstattungen müssen verteilt (erstattung_aufteilung), ohne Fremdwährung und demselben Verkauf zugeordnet sein; sonst wie die Einzeländerung 409
+    let partner = null;
+    if (gemeinsamId) {
+      const pd = docs.get(dokPfad(uid, gemeinsamId));
+      if (!istObjekt(e.erstattung_aufteilung) || istObjekt(e.fremd) || !pd || !gemeinsamPartnerOk(pd.daten, body.ursprung_id, e.quelle)) return fehlerAntwort(409, 'AUFTEILUNG_AENDERN_NICHT_MOEGLICH', cors);
+      partner = { id: gemeinsamId, daten: pd.daten, updateTime: pd.updateTime };
+    }
     if ((e.erstattung_status === 'zugeordnet' || echterKorrektur) && !drift && !aendern) {
       const bisher = echterKorrektur ? e.steuer.bezug.korrigiert_beleg_id : e.ursprung_id;
       if (bisher === body.ursprung_id) return antwort({ ok: true, code: 'bereits_zugeordnet', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id }, 200, cors);
@@ -190,6 +217,7 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
         if (duplikatModus === 'bestaetigt' && ein) uebergangen = ein;
       }
     } catch (err) { if (err instanceof BudgetFehler) throw err; return fehlerAntwort(503, 'LESEFEHLER', cors); }
+    if (partner) return await gemeinsamBauen({ fs, uid, profil, body, cors, zeit, optionen, docs, o, erst: { id: body.erstattung_id, daten: e, updateTime: erst.updateTime, tag, cent, art }, partner, duplikatModus, uebergangen, abgelehnt, antwortDuplikat });
     // Satz von Hand: Altfelder wie vom Webhook (Satz 'keine', Netto = Betrag), sonst zögen Altpfad und DATEV weiter Vorsteuer neben der Minderung (Fingerabdruck über die neuen Werte)
     const satzFelder = handSatz ? { mwst_satz: 'keine', betrag_netto: e.betrag } : null;
     const eNeu = satzFelder ? { ...e, ...satzFelder } : e;
@@ -222,4 +250,56 @@ export async function regelErstattungZuordnen(body, env, cors = {}, deps = {}) {
     if (err instanceof BudgetFehler) return fehlerAntwort(503, 'BUDGET_ERSCHOEPFT', cors);
     return regelFehler(err, 'erstattung_zuordnen', cors);
   }
+}
+
+// A6b: beide Korrekturbelege neu bauen und in EINEM commit schreiben (oder gar nicht). Reihenfolge fest: frühere Rückzahlung zuerst (Tag, dann ID), die spätere schließt wie beim
+// normalen Buchen auf den Cent ab. Die erste wird ohne die zweite gebaut (Rest je Satz ohne beide), die zweite mit dem NEUEN Steuerteil der ersten; korrekturBauen prüft dabei je Beleg
+// Rest je Satz (Kern korrekturVorschlag), Status, Duplikat, Wächter, Festschreibung der neuen Wirkzeiträume und die Summenprobe über alle (kernNimmtKorrekturAn). Für die zweite prüft
+// diese Funktion zusätzlich, was regelErstattungZuordnen für die erste schon geprüft hat: Tag, Betrag, Status, alte Wirkzeiträume und doppelte Referenz.
+async function gemeinsamBauen({ fs, uid, profil, body, cors, zeit, optionen, docs, o, erst, partner, duplikatModus, uebergangen: uebergangen0, abgelehnt, antwortDuplikat }) {
+  const b = partner.daten;
+  const tagB = istTag(b.bezahlt_am) ? b.bezahlt_am : null;
+  const centB = Steuerkern.euroZuCent(typeof b.betrag === 'number' ? b.betrag : Number(b.betrag));
+  if (!tagB || !Number.isSafeInteger(centB) || centB <= 0) return abgelehnt('daten_unvollstaendig');
+  if (Steuerkern.statusAm(profil, tagB).status !== 'regel') return abgelehnt('status_nicht_regel');
+  const artB = b.korrektur_art === 'rueckbuchung' ? 'rueckbuchung' : 'erstattung';
+  let uebergangen = uebergangen0;
+  try {
+    // alte Wirkung der zweiten fällt weg: kein festgeschriebener Zeitraum
+    const liste = await listeAlle(fs, `users/${uid}/festschreibung`);
+    const fest = liste.dokumente.filter((d) => ['festgeschrieben', 'sperre_laeuft'].includes(d.daten && d.daten.status)).map((d) => String(d.pfad).split('/').pop());
+    const treffer = fest.length ? wirkPerioden({ ...b, id: partner.id }, profil).filter((x) => fest.includes(x)) : [];
+    if (treffer.length) return abgelehnt('zeitraum_festgeschrieben', ersteFestePeriode(treffer));
+    const ein = await doppelteErstattungMitRef(fs, uid, { ref: b.plattform_ref, quelle: b.quelle, art: artB, betragCent: centB, tag: tagB }, partner.id);
+    const dup = duplikatEntscheid(ein, duplikatModus);
+    if (dup) return antwortDuplikat(dup);
+    if (duplikatModus === 'bestaetigt' && ein) uebergangen = uebergangen === 'gleiche_ref' || ein === 'gleiche_ref' ? 'gleiche_ref' : (uebergangen || ein);
+  } catch (err) { if (err instanceof BudgetFehler) throw err; return fehlerAntwort(503, 'LESEFEHLER', cors); }
+  const teil = (id, d, updateTime, tag, cent, art, aufteilung) => ({ id, d, updateTime, tag, cent, art, aufteilung });
+  const paar = [teil(erst.id, erst.daten, erst.updateTime, erst.tag, erst.cent, erst.art, body.aufteilung), teil(partner.id, b, partner.updateTime, tagB, centB, artB, body.gemeinsam.aufteilung)]
+    .sort((x, y) => (x.tag < y.tag ? -1 : x.tag > y.tag ? 1 : (x.id < y.id ? -1 : 1)));
+  const bau = (t, fruehereAnpassen) => korrekturBauen({ vonHand: true, fs, uid, profil, docId: t.id, tag: t.tag, cent: t.cent, art: t.art, bezugRef: typeof o.plattform_ref === 'string' ? o.plattform_ref : null,
+    orig: { id: body.ursprung_id, daten: o }, erst: { betrag: t.d.betrag, quelle: t.d.quelle, createdAt: t.d.createdAt, buchungstext: t.d.buchungstext, name: t.d.name, absender: t.d.absender },
+    felder: kodiereFelder(t.d), zeit, basis: { erstattung: true, korrektur_art: t.art, ...(typeof t.d.plattform_ref === 'string' && t.d.plattform_ref ? { plattform_ref: t.d.plattform_ref } : {}), datum: t.tag },
+    optionen, fremdErst: null, duplikatModus, anteilig: { aufteilung: t.aufteilung }, fruehereAnpassen });
+  const fertig = [];
+  for (const [i, t] of paar.entries()) {
+    const r = await bau(t, i === 0 ? { ohne: [paar[1].id] } : { ersetze: { [paar[0].id]: fertig[0].neu } });
+    if (r.grund === GRUND_DUPLIKAT || r.grund === GRUND_MOEGLICHES_DUPLIKAT) return antwortDuplikat(r.grund);
+    if (r.grund) return r.grund === 'lesefehler' ? fehlerAntwort(503, 'LESEFEHLER', cors) : abgelehnt(r.grund, r.periode_id || null);
+    if (r.overrides || r.entfernen.length) return abgelehnt('kern_lehnt_ab'); // nur ohne Fremdwährung; Schutz, falls sich das ändert
+    if (r.duplikat_einstufung) uebergangen = (uebergangen === 'gleiche_ref' || r.duplikat_einstufung === 'gleiche_ref') ? 'gleiche_ref' : (uebergangen || r.duplikat_einstufung);
+    const felder = { ...r.zusatz, steuer: r.steuer, schema_version: 2 };
+    fertig.push({ t, felder, neu: { ...t.d, ...felder } });
+  }
+  const writes = fertig.map((f) => schreibe.aendern(dokPfad(uid, f.t.id), f.felder, [...Object.keys(f.felder), 'erstattung_grund'], { updateTime: f.t.updateTime }));
+  const audit = await auditKette(uid, docs.get(kopfPfad(uid)), fertig.map((f, i) => ({
+    aktion: 'erstattung_zuordnen', ziel: body.anfrage_id,
+    vorher: { steuer: istObjekt(f.t.d.steuer) ? f.t.d.steuer : null, erstattung_status: typeof f.t.d.erstattung_status === 'string' ? f.t.d.erstattung_status : null, erstattung_grund: typeof f.t.d.erstattung_grund === 'string' ? f.t.d.erstattung_grund : null },
+    nachher: { erstattung_id: f.t.id, ursprung_id: body.ursprung_id },
+    details: { weg: 'erstattung_zuordnen', erstattung_id: f.t.id, ursprung_id: body.ursprung_id, gemeinsam_mit: fertig[1 - i].t.id, ...(uebergangen ? { duplikat_bestaetigt: true, duplikat_einstufung: uebergangen } : {}),
+      vorher_steuerfall: istObjekt(f.t.d.steuer) && typeof f.t.d.steuer.steuerfall === 'string' ? f.t.d.steuer.steuerfall : null, vorher_beleg_art: istObjekt(f.t.d.steuer) && typeof f.t.d.steuer.beleg_art === 'string' ? f.t.d.steuer.beleg_art : null },
+  })), zeit);
+  await fs.commit([...writes, ...audit.writes]);
+  return antwort({ ok: true, code: 'zugeordnet', erstattung_id: body.erstattung_id, ursprung_id: body.ursprung_id, gemeinsam_id: partner.id }, 200, cors);
 }
