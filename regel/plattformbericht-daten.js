@@ -4,7 +4,7 @@
 import { schreibe, vorbedingungAus, kodiereFelder, vollerName, zeitstempel } from './firestore.js';
 import { listeAlle, istObjekt } from './gemeinsam.js';
 import { ersteFestePeriode } from './erstattung-korrektur.js';
-import { PROFILE_V6, PROFIL_V6_NACH_ID } from './plattformbericht-profile-v6-daten.js';
+import { PROFILE_UNGEPRUEFT as PROFILE_V6, PROFIL_UNGEPRUEFT_NACH_ID as PROFIL_V6_NACH_ID } from './plattformbericht-profile-etsy-daten.js'; // Zweig etsy (Vertrag v9): v6-Profile + Etsy
 
 export const INDEX_MAX_JE_DOKUMENT = 8000; // Vertrag 10.3: ab 8.000 Einträgen am Tag ein Fortsetzungsdokument (_2, _3, ...)
 export const COMMIT_SCHREIBVORGAENGE_MAX = 100; // Vertrag 11: Vertragsgrenze je Commit

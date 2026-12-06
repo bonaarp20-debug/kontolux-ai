@@ -18,6 +18,7 @@
 // Abgrenzung: Kein "ignorieren" bei Saldowirkung, keine Teilbuchung unsicherer Zeilen, keine Beträge in Logs (der Plan loggt nie).
 import { kanonisch, sha256Hex } from './gemeinsam.js';
 import { PROFILE_V6 } from './plattformbericht-profile-v6-daten.js';
+import { PROFILE_UNGEPRUEFT } from './plattformbericht-profile-etsy-daten.js'; // Zweig etsy (Vertrag v9): Namen, Profilzuordnung und Prüfstufe auch für Etsy; Prüfspalten-Tabelle bleibt bei v6 (Etsy hat keine)
 
 export const PLAN_VERTRAG_VERSION = 6; // = vertrag_version der Vertragsdatei (Test). Version 6 nimmt die fünf ungeprüften Profile auf (Abschnitt 4.9); das Verhalten für Stripe und PayPal ist unverändert.
 export const UNTERANFRAGEN_MAX = 400; // PLATTFORMBERICHT_UNTERANFRAGEN_MAX (Vertrag Abschnitt 11)
@@ -31,7 +32,7 @@ const BETRAG_MAX = 10 ** 12;
 export const ARTEN = Object.freeze(['verkauf', 'erstattung', 'gebuehr', 'rueckbuchung', 'rueckbuchung_zurueck', 'umrechnung', 'auszahlung', 'auszahlung_zurueck', 'sonstiges']);
 export const REGEL_ZIELE = Object.freeze(['gebuehr', 'auszahlung', 'verkauf', 'erstattung', 'umrechnung', 'ohne_wirkung']);
 // Anzeigenamen: Stripe und PayPal wie in Version 5; die fünf Profile der Version 6 (Abschnitt 4.9) tragen ihren Namen in den Daten.
-const PLATTFORMEN = { stripe: 'Stripe', paypal: 'PayPal', ...Object.fromEntries(Object.entries(PROFILE_V6).map(([p, d]) => [p, d.anzeige])) };
+const PLATTFORMEN = { stripe: 'Stripe', paypal: 'PayPal', ...Object.fromEntries(Object.entries(PROFILE_UNGEPRUEFT).map(([p, d]) => [p, d.anzeige])) };
 // Abbildung Steuerart -> Kern-Eingabe (Vertrag Abschnitt 8, Kern bleibt unverändert)
 export const STEUERARTEN = Object.freeze({
   RC_13B_EU: { steuerwahl: 'reverse_charge_eu', steuerfall: 'E_13B_EU_DL' },
@@ -43,9 +44,9 @@ export const steuerartZuKern = (wert) => (Object.prototype.hasOwnProperty.call(S
 
 // Sitzland des Anbieters je Plattformprofil (Vertrag Abschnitt 8, AU Q18 B-1, Frage O15): gegenpartei.land der § 13b-Gebühr. Daten, nicht Code-Verzweigung.
 export const ANBIETER_LAND = Object.freeze({ stripe_payout_itemized: 'IE', paypal_aktivitaet: 'LU' });
-const PROFIL_PLATTFORM = Object.freeze({ stripe_payout_itemized: 'stripe', paypal_aktivitaet: 'paypal', ...Object.fromEntries(Object.entries(PROFILE_V6).map(([p, d]) => [d.profil_id, p])) });
+const PROFIL_PLATTFORM = Object.freeze({ stripe_payout_itemized: 'stripe', paypal_aktivitaet: 'paypal', ...Object.fromEntries(Object.entries(PROFILE_UNGEPRUEFT).map(([p, d]) => [d.profil_id, p])) });
 // Version 6: ein Profil mit Prüfstufe 'ungeprueft' (Daten, Abschnitt 4.9); Stripe und PayPal stehen dort nicht.
-const UNGEPRUEFT = Object.freeze(Object.fromEntries(Object.values(PROFILE_V6).filter((d) => d.pruefstufe === 'ungeprueft').map((d) => [d.profil_id, d])));
+const UNGEPRUEFT = Object.freeze(Object.fromEntries(Object.values(PROFILE_UNGEPRUEFT).filter((d) => d.pruefstufe === 'ungeprueft').map((d) => [d.profil_id, d])));
 // Die sieben Parser-Codes, die in der Anfrage zulässig sind (Vertrag Abschnitt 2a); jeder andere Code ist FORM (feld pruefen).
 export const PARSER_CODES = Object.freeze(['STATUS_FEHLT', 'STATUS_UNBEKANNT', 'WAEHRUNG_STELLEN', 'SALDO_ABWEICHUNG', 'OBJEKT_REF_FEHLT', 'ZEILE_MEHRDEUTIG', 'ART_UNBEKANNT']);
 // Zusatzspalten je Profil, deren Wert ungleich 0 die Zeile unter Prüfen stellt (ZUSATZBETRAG; Vertrag 4.2 pruefen_wenn_ungleich_null, Daten).

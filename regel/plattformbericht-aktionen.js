@@ -13,7 +13,7 @@ import { belegSignieren, belegSigPruefen } from './plattformbericht-signatur.js'
 import { berichtBelegPruefen } from './beleg-echtheit.js';
 import { PF, PLATTFORM_NAMEN, indexSchreiben, tagesbewegungSchreiben, protokollStatus, auszahlungsStatus } from './plattformbericht-daten.js';
 import { ERINNERUNG_FASSUNGEN, PLATTFORM_FELDER_EINSTELLUNGEN, PLATTFORMEN_ALLE } from './plattformbericht-form.js';
-import { PROFILE_V6 } from './plattformbericht-profile-v6-daten.js';
+import { PROFILE_UNGEPRUEFT as PROFILE_V6 } from './plattformbericht-profile-etsy-daten.js'; // Zweig etsy (Vertrag v9): v6-Profile + Etsy
 
 const WIDERRUF_FELDER = ['userId', 'token', 'anfrage_id', 'aktion', 'erinnerung_mail', 'erinnerung_hinweis_version', 'erinnerung_hinweis_gesehen'];
 // Ein reiner Widerruf der Erinnerungsmail (erinnerung_mail: false, sonst höchstens die Fassung und "gesehen") hängt nie an Schalter, Steuerprofil, AGB-Fassung oder bestätigter Adresse.
