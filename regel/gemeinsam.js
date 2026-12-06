@@ -247,7 +247,7 @@ export function plattformPausiert(config, plattform) {
 }
 // ELSTER E2: Schalter elster_dateien (Protokoll elster_dateien, regel/elster-dateien.js; in der App die Karte „Angaben für ELSTER-Dateien“). Fehlt = aus (featureAktiv), Kontenliste für
 // Pilotkonten; gleicher Name im Lader der App (regel/loader.js FEATURES, STANDARD_AUS, FEATURES_KONTEN). regel/elster-dateien.js prüft die Liste zusätzlich selbst (fail-closed).
-export const FEATURES_ELSTER = Object.freeze(['elster_dateien', 'dauerfrist_hilfe']); // dauerfrist_hilfe: Meldehilfe Dauerfrist/Sondervorauszahlung (nur App; hier nur für die Kontenliste)
+export const FEATURES_ELSTER = Object.freeze(['elster_dateien', 'dauerfrist_hilfe', 'elster_zm_datei', 'elster_oss_datei']); // dauerfrist_hilfe: Meldehilfe Dauerfrist/Sondervorauszahlung (nur App; hier nur für die Kontenliste). ELSTER E3: elster_zm_datei, elster_oss_datei (Datei-Karten; regel/elster-dateien.js prüft sie zusätzlich beim Protokoll)
 export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG, ...FEATURES_KONTEN_SCHALTER, ...FEATURES_PHASE2, ...FEATURES_KONTEN_OPTIONEN, ...FEATURES_PLATTFORM_PAUSE, ...FEATURES_ELSTER]);
 // Mindestfassung der Nutzungsbedingungen für den Berichtsimport (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS und Kassenbuch). Datenvertrag 7.1 Schritt 4: FAIL-CLOSED:
 // null (leer) schaltet nichts frei, der Endpunkt antwortet 403 AGB_FASSUNG. Die Paid-Start-Fassung bestimmen Jona und B2 (Frage O5); sie wird hier an EINER Stelle gesetzt.
