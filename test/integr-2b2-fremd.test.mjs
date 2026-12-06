@@ -597,3 +597,28 @@ test('A3 Kern-Modus an: Kursnachtrag über den Cron mit vom Nutzer gesetztem Lei
     assert.ok(ws.some((x) => x.welt === 'euer' && x.status === 'berechnet'), 'zählt in der EÜR');
   } finally { if (alt === undefined) delete env.STEUERKERN_MODUS; else env.STEUERKERN_MODUS = alt; }
 });
+
+// Welle A (06.12.2026), A3-S1: hat der Nutzer ein Leistungsdatum UND ein (anderes) datum gesetzt, überschreibt der Kursnachtrag datum nicht mehr mit dem Leistungsdatum.
+// Der Kern bekommt Rechnungsdatum = datum, Leistungsdatum = leistungsdatum. Ohne datum (Normalfall Fremdwährung) bleibt alles wie in A3.
+test('A3-S1 Kern-Modus an: Leistungsdatum 12.10. und datum 14.10. vom Nutzer: datum bleibt 14.10., Kern mit Rechnungsdatum 14.10. und Leistung 12.10.', async () => {
+  const alt = env.STEUERKERN_MODUS;
+  env.STEUERKERN_MODUS = 'an';
+  try {
+    const w = (await import('../worker.js')).default;
+    bereit({ tabelle: TABELLE(['2026-09']) });
+    await stripeZahlung('pi_s1', 5950, 'usd');
+    const id = einnahmen()[0].id;
+    const pfad = `users/${USER}/dokumente/${id}`;
+    docs.set(pfad, { ...docs.get(pfad), ...kodiereFelder({ leistungsdatum: '2026-10-12', datum: '2026-10-14' }) });
+    setze('config/ust_kurse_2026', TABELLE(['2026-09', '2026-10']));
+    await w.scheduled({ cron: '0 3 * * *' }, env, {});
+    const d = dekodiereFelder(docs.get(pfad));
+    assert.equal(d.fremd.status, 'endgueltig');
+    assert.equal(d.datum, '2026-10-14', 'datum des Nutzers bleibt');
+    assert.equal(d.leistungsdatum, '2026-10-12');
+    assert.equal(d.steuer.steuerfall, 'A_INLAND_19');
+    assert.equal(d.steuer.rechnungsdatum, '2026-10-14');
+    assert.equal(d.steuer.leistung.bis, '2026-10-12');
+    assert.equal(steuerGueltig(d, id, PROFIL()).gueltig, true);
+  } finally { if (alt === undefined) delete env.STEUERKERN_MODUS; else env.STEUERKERN_MODUS = alt; }
+});

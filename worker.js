@@ -43,7 +43,7 @@ import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLese
 // NP-05/BP-13: Schreibweg v2 im Kern-Modus 'an' (steuer im selben PATCH wie die Legacy-Felder)
 import { kernEnvFuerKonto, istTestkontoUid } from './regel/kern-modus.js'; // Kern 'an' nur für Testkonten (WEBHOOK_TESTKONTEN)
 import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren, profilBereit } from './regel/schreibweg-v2.js';
-import { meldungBauen, meldungSchreiben, meldungenLesen, meldungErledigen, MELDUNG_PLATTFORMEN } from './regel/plattform-meldung.js'; // A6a (06.12.): Plattform-Meldung ohne Buchung
+import { meldungBauen, meldungSchreiben, meldungenLesen, meldungErledigen, meldungNachlieferung, MELDUNG_PLATTFORMEN } from './regel/plattform-meldung.js'; // A6a (06.12.): Plattform-Meldung ohne Buchung
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
 import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse)
 import { shopifyErstattungVorbelegung } from './regel/erstattung-anteilig.js'; // Phase 2 W8
@@ -8129,11 +8129,14 @@ export function steuerkernEingabeAusBeleg(weg, b, stichtag, profil = null) {
   if (iso(b?.datum)) eingabe.rechnungsdatum = iso(b.datum);
   // Klärungsweg P1 (K6): Webhook-Einnahme im Kern-Modus 'an' bringt ihr Rechnungs- und Leistungsdatum (Bestelltag, sonst Zahltag) mit; nur im Speicher (webhookDatumFuerKern), nie ein Dokumentfeld
   if (iso(b?.webhookTag)) { eingabe.rechnungsdatum = iso(b.webhookTag); eingabe.leistungsdatum = iso(b.webhookTag); }
+  // Welle A, A3-S1 (06.12.2026): nur im Kursnachtrag (kursNachtragDeps.v2Neu) mit eigenem Leistungsdatum des Nutzers neben seinem datum: Leistung getrennt vom Rechnungsdatum (nur im Speicher)
+  const leistungstag = iso(b?.webhookTag) && iso(b?.webhookLeistungstag) ? iso(b.webhookLeistungstag) : null;
+  if (leistungstag) eingabe.leistungsdatum = leistungstag;
   // P1b: Kleinunternehmer-Webhook-Einnahme mit Integrationssatz 'keine': Status am Leistungstag 'ku' (bestätigtes Profil, Kern statusAm) -> Steuerwahl ohne_ust_ausgewiesen (A_KU). Nie geraten:
   // Regelbesteuerte, unklarer Status, Fremdwährung (Betrag nicht in Euro) und Auslandskunde bleiben bei weiss_nicht (offen wie bisher). Nur mit webhookTag (Webhook-Einnahmen).
   if (iso(b?.webhookTag) && satz === 'keine' && ausgang && profil && typeof profil === 'object'
       && !istFremdwaehrungsText(b.buchungstext) && !b.fremdInfo && !(b.plattform_daten && b.plattform_daten.fall === 'auslandskunde')
-      && Steuerkern.statusAm(profil, iso(b.webhookTag)).status === 'ku') eingabe.steuerwahl = 'ohne_ust_ausgewiesen';
+      && Steuerkern.statusAm(profil, leistungstag || iso(b.webhookTag)).status === 'ku') eingabe.steuerwahl = 'ohne_ust_ausgewiesen';
   if (b?.bezahlt && brutto !== null) eingabe.zahlung = { datum: iso(b.bezahlt_am) || stichtag, betrag_cent: brutto };
   return eingabe;
 }
@@ -8386,11 +8389,16 @@ function kursNachtragDeps(env, token) {
     // A3 (06.12.): wie der normale Webhook-Weg (writeBelegAsAdmin, webhookTag) bekommt der Kern das Rechnungs- und Leistungsdatum, sonst bliebe der umgerechnete Beleg im Modus 'an'
     // UNBEKANNT / datum_fehlt (Sackgasse). Vorrang hat ein vom Nutzer gesetztes Leistungsdatum, dann ein schon gespeichertes datum, dann Bestell- bzw. Zahltag (webhookDatumFuerKern; ust_unklar
     // ist zu diesem Zeitpunkt schon entfernt). Das Altfeld datum geht mit in den Fingerabdruck und wird nur geschrieben, wenn der Kern wirklich einen Steuerteil bildet (Rückgabe datum).
+    // Welle A, A3-S1 (06.12.): stehen Leistungsdatum UND ein anderes datum am Beleg (beide vom Nutzer), bleibt datum das Rechnungsdatum (nie überschrieben); das Leistungsdatum geht nur als
+    // Leistung an den Kern (webhookLeistungstag). Sonst wie A3.
     v2Neu: async (uid, id, dok) => {
-      const eigen = [dok.leistungsdatum, dok.datum].find((v) => typeof v === 'string' && istKalenderDatum(v));
+      const gueltig = (v) => typeof v === 'string' && istKalenderDatum(v);
+      const beide = !dok.mischsatzB && gueltig(dok.leistungsdatum) && gueltig(dok.datum) && dok.leistungsdatum !== dok.datum && webhookDatumFuerKern({ ...dok, bestelltag: dok.datum }) === dok.datum;
+      const eigen = beide ? dok.datum : [dok.leistungsdatum, dok.datum].find(gueltig);
       const tag = dok.mischsatzB ? null : webhookDatumFuerKern(eigen ? { ...dok, bestelltag: eigen } : dok);
+      const leistungstag = beide && webhookDatumFuerKern({ ...dok, bestelltag: dok.leistungsdatum }) === dok.leistungsdatum ? dok.leistungsdatum : null;
       const dokK = tag ? { ...dok, datum: tag } : dok;
-      const e = await schreibwegV2(env, dok.quelle || 'webhook', uid, token, { ...dokK, herkunft: 'plattform', ...(tag ? { webhookTag: tag } : {}) }, kodiereFirestoreFelder(dokK), { nieAblehnen: true, plattformDaten: dok.plattform_daten || null });
+      const e = await schreibwegV2(env, dok.quelle || 'webhook', uid, token, { ...dokK, herkunft: 'plattform', ...(tag ? { webhookTag: tag } : {}), ...(leistungstag ? { webhookLeistungstag: leistungstag } : {}) }, kodiereFirestoreFelder(dokK), { nieAblehnen: true, plattformDaten: dok.plattform_daten || null });
       return e && e.steuer ? { steuer: e.steuer, ...(tag ? { datum: tag } : {}) } : null;
     },
   };
@@ -10820,6 +10828,9 @@ function digistore24EventToBeleg(fields, mwstSetting = null, istErstattung = fal
  * Pfade billig ab (generische 404, verrät nicht welcher Teil falsch war), die eigentliche
  * Sicherheitsgrenze ist die Signaturprüfung danach (siehe verifyDigistore24Signature).
  */
+// Gegenlesung Welle A (06.12.2026): Plattform-Meldung ohne Buchung nicht geschrieben (Firestore-Fehler) → Webhook antwortet mit Fehler, die Plattform wiederholt (nie still verloren).
+// Nicht bei grund 'ungueltig' (Meldung nicht baubar, z. B. leere Kennung): eine Wiederholung änderte daran nichts, es bleibt beim Protokoll.
+function meldungFehlgeschlagen(erg) { return !!erg && erg.ok !== true && erg.grund !== 'ungueltig'; }
 async function handleDigistore24Webhook(request, url, env, cors) {
   const segments = url.pathname.split('/').filter(Boolean); // ['webhook','digistore24',userId,urlSecret]
   const userId = segments[2];
@@ -10885,6 +10896,7 @@ async function handleDigistore24Webhook(request, url, env, cors) {
       const mErg = await meldungSchreiben({ uid: userId, token: adminToken, meldung: meldungBauen({ art: 'anteil_fehlt', plattform: 'digistore24', ref: transactionId, bezugRef: digistore24FieldValue(fields, 'order_id'),
         richtung: istErstattung ? 'erstattung' : 'einnahme', tag: tagDigi, betragCent: kundeCent || null, waehrung: String(digistore24FieldValue(fields, 'currency') || '').toUpperCase() || null, affiliate }) });
       console.warn('Digistore24-Webhook: Verkäuferanteil fehlt, nicht gebucht, Meldung', JSON.stringify({ ok: mErg.ok, neu: !!mErg.neu, grund: mErg.grund || null, affiliate }), 'userId=', kurz(userId));
+      if (meldungFehlgeschlagen(mErg)) return ipnFehler(cors, 500, 'server error'); // Gegenlesung Welle A: nie still verloren, Digistore24 wiederholt
       return ipnOk(cors, 200, null);
     }
 
@@ -10935,6 +10947,16 @@ async function handleDigistore24Webhook(request, url, env, cors) {
     }
 
     if (!(belegData.betrag > 0)) return ipnOk(cors); // z.B. 0-€-Testbestellung: nichts zu buchen
+
+    // Welle A, A6a-Nachtrag S2 (06.12.): gab es zu dieser Transaktion schon eine Meldung ohne Anteil, kann der Nutzer von Hand gebucht haben. Nicht automatisch buchen, sondern Meldung
+    // „betrag_nachgeliefert“ (regel/plattform-meldung.js). Nicht als verarbeitet markiert (Wiederholung = dieselbe Meldung). Lesefehler: 500, Digistore24 wiederholt.
+    const nachDigi = await meldungNachlieferung({ uid: userId, token: adminToken, alt: { art: 'anteil_fehlt', plattform: 'digistore24', ref: transactionId, richtung: istErstattung ? 'erstattung' : 'einnahme' },
+      betragCent: Math.round(belegData.betrag * 100), waehrung: String(waehrungDigi || '').toUpperCase() || null, bezugRef: digistore24FieldValue(fields, 'order_id'),
+      tag: berlinDatumAlsString(parseDigistore24Date(digistore24FieldValue(fields, 'transaction_date', 'transaction_processed_at', 'order_date', 'payment_date'))) });
+    if (nachDigi.gefunden) {
+      console.warn('Digistore24-Webhook: Anteil nach früherer Meldung nachgeliefert, nicht automatisch gebucht', JSON.stringify({ neu: !!nachDigi.neu }), 'userId=', kurz(userId));
+      return ipnOk(cors, 200, null);
+    }
 
     belegData.dedupKey = dedupKey;
     if (digistoreTest) testBelegKennzeichnen(belegData);
@@ -11127,6 +11149,21 @@ async function handleCopecartWebhook(request, url, env, cors) {
     const dedupKey = `copecart_${transactionId}_${eventType}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
     if (await isAlreadyProcessed(userId, dedupKey, adminToken)) return ipnOk(cors, 200, 'duplikat');
 
+    // Welle A (06.12.2026), wie Digistore24 (A4): ohne Verkäuferanteil (transaction_earned_amount/earned_amount fehlt oder 0) nie den Kundenpreis buchen, sondern eine Plattform-Meldung
+    // (A6a, Einnahme bzw. Erstattung von Hand). Nicht als verarbeitet markiert (eine spätere Nachricht mit Anteil geht in die Prüfung S2 unten); die Meldung ist idempotent.
+    // 0-€-Bestellung ohne Anteil: nichts zu buchen wie bisher, keine Meldung.
+    const anteilRoh = parseFloat(event.transaction_earned_amount ?? event.earned_amount);
+    const tagCope = berlinDatumAlsString(copecartZahlungsdatum(event.transaction_date || event.transaction_processed_at || event.order_date));
+    if (!(Number.isFinite(anteilRoh) && anteilRoh !== 0)) {
+      const kundeCent = Math.round(Math.abs(parseFloat(event.transaction_amount) || 0) * 100);
+      if (kundeCent === 0) return ipnOk(cors);
+      const mErg = await meldungSchreiben({ uid: userId, token: adminToken, meldung: meldungBauen({ art: 'anteil_fehlt', plattform: 'copecart', ref: transactionId, bezugRef: event.order_id,
+        richtung: istErstattung ? 'erstattung' : 'einnahme', tag: tagCope, betragCent: kundeCent, waehrung: String(event.transaction_currency || event.currency || '').toUpperCase() || null }) });
+      console.warn('CopeCart-Webhook: Verkäuferanteil fehlt, nicht gebucht, Meldung', JSON.stringify({ ok: mErg.ok, neu: !!mErg.neu }), 'userId=', kurz(userId));
+      if (meldungFehlgeschlagen(mErg)) return ipnFehler(cors, 500, 'server error'); // Gegenlesung Welle A: nie still verloren, CopeCart wiederholt
+      return ipnOk(cors, 200, null);
+    }
+
     const mwstSetting = firestoreValue(configFields.mwst_setting) || null; // R2: kein Standard '19'
     const belegData = copecartEventToBeleg(event, mwstSetting, istErstattung);
     if (!istErstattung) belegData.plattformRef = refBereinigen('copecart', event.order_id); // Stufe 2b-I S1
@@ -11150,6 +11187,14 @@ async function handleCopecartWebhook(request, url, env, cors) {
     }
 
     if (!(belegData.betrag > 0)) return ipnOk(cors);
+
+    // Welle A, A6a-Nachtrag S2 (06.12.): wie Digistore24: nach einer Meldung ohne Anteil zu dieser Transaktion nicht automatisch buchen (der Nutzer kann von Hand gebucht haben)
+    const nachCope = await meldungNachlieferung({ uid: userId, token: adminToken, alt: { art: 'anteil_fehlt', plattform: 'copecart', ref: transactionId, richtung: istErstattung ? 'erstattung' : 'einnahme' },
+      betragCent: Math.round(belegData.betrag * 100), waehrung: String(waehrungCope || '').toUpperCase() || null, bezugRef: event.order_id, tag: tagCope });
+    if (nachCope.gefunden) {
+      console.warn('CopeCart-Webhook: Anteil nach früherer Meldung nachgeliefert, nicht automatisch gebucht', JSON.stringify({ neu: !!nachCope.neu }), 'userId=', kurz(userId));
+      return ipnOk(cors, 200, null);
+    }
 
     belegData.dedupKey = dedupKey;
     if (copecartTest) testBelegKennzeichnen(belegData);
@@ -11467,6 +11512,7 @@ async function handlePaypalWebhook(request, url, env, cors) {
         const tagPP = (() => { const d = new Date(event.create_time || event.resource?.create_time || Date.now()); return berlinDatumAlsString(isNaN(d.getTime()) ? new Date() : d); })();
         const mErg = await meldungSchreiben({ uid: userId, token: adminToken, meldung: meldungBauen({ art: 'rueckbuchung_ohne_betrag', plattform: 'paypal', ref: event.resource?.id || event.id, bezugRef: captureBezug, tag: tagPP }) });
         if (!mErg.ok) console.error('PayPal-Webhook: Meldung nicht geschrieben', JSON.stringify({ grund: mErg.grund }), 'userId=', kurz(userId));
+        if (meldungFehlgeschlagen(mErg)) return new Response(JSON.stringify({ error: 'Server error' }), { status: 500, headers: { ...cors, 'Content-Type': 'application/json' } }); // Gegenlesung Welle A: PayPal wiederholt
         return new Response(JSON.stringify({ received: true, ignored: 'rueckbuchung_ohne_betrag_zu_pruefen' }), {
           status: 200, headers: { ...cors, 'Content-Type': 'application/json' }
         });
@@ -11531,6 +11577,19 @@ async function handlePaypalWebhook(request, url, env, cors) {
 
     // Erstattung/Rückbuchung: Beleg-ID aus der Refund-ID (Gegenlesung 05.12.), damit currentDocument.exists=false atomar gegen Doppelbuchung schützt, auch bei
     // gleichzeitiger Zustellung von REFUNDED und REVERSED oder Abbruch vor dem Merker. Alte Belege (ID aus event.id) schützt bei Wiederholung der event.id-Merker.
+    // Welle A, A6a-Nachtrag S2 (06.12.): Erstattung/Rückbuchung mit Betrag zu einer Refund-ID, für die es schon eine Meldung „Rückbuchung ohne Betrag“ gibt: der Nutzer kann sie von Hand
+    // gebucht haben. Nicht automatisch buchen, sondern Meldung „betrag_nachgeliefert“; nicht als verarbeitet markiert (Wiederholung = dieselbe Meldung). Lesefehler: 500, PayPal wiederholt.
+    if (istErstattung && belegData.betrag > 0) {
+      const nachPP = await meldungNachlieferung({ uid: userId, token: adminToken, alt: { art: 'rueckbuchung_ohne_betrag', plattform: 'paypal', ref: event.resource?.id || event.id, richtung: 'erstattung' },
+        betragCent: Math.round(belegData.betrag * 100), waehrung: event.resource?.amount?.currency_code || null, bezugRef: captureBezug,
+        tag: (() => { const d = new Date(event.create_time || event.resource?.create_time || Date.now()); return berlinDatumAlsString(isNaN(d.getTime()) ? new Date() : d); })() });
+      if (nachPP.gefunden) {
+        console.warn('PayPal-Webhook: Betrag nach früherer Meldung nachgeliefert, nicht automatisch gebucht', JSON.stringify({ neu: !!nachPP.neu }), 'userId=', kurz(userId));
+        return new Response(JSON.stringify({ received: true, ignored: 'betrag_nachgeliefert_zu_pruefen' }), {
+          status: 200, headers: { ...cors, 'Content-Type': 'application/json' }
+        });
+      }
+    }
     belegData.dedupKey = rueckSchluessel || event.id;
     if (paypalTest) testBelegKennzeichnen(belegData);
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);

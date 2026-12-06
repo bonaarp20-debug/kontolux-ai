@@ -14,21 +14,26 @@ export const MELDUNG_VERSION = 1;
 export const MELDUNG_ARTEN = Object.freeze({
   rueckbuchung_ohne_betrag: 'erstattung_von_hand', // PayPal: Rückbuchung (Käuferschutz, Chargeback) ohne Betrag in der Nachricht
   anteil_fehlt: null, // Digistore24: Verkäuferanteil fehlt oder ist 0; Weg nach richtung (Einnahme oder Erstattung)
+  // Welle A, A6a-Nachtrag S2 (06.12.2026, Datenvertrag Version 2): dieselbe Transaktion kam nach einer Meldung ohne Buchung doch noch mit Betrag/Anteil. Nicht automatisch gebucht
+  // (der Nutzer kann schon von Hand gebucht haben); betrag_cent ist der Betrag, den Kontolux sonst gebucht hätte. Weg nach richtung.
+  betrag_nachgeliefert: null,
 });
-export const MELDUNG_PLATTFORMEN = Object.freeze(['paypal', 'digistore24']);
+export const MELDUNG_VERSION_NACHGELIEFERT = 2;
+export const MELDUNG_PLATTFORMEN = Object.freeze(['paypal', 'digistore24', 'copecart']); // copecart: Welle A (06.12.2026), wie Digistore24 (anteil_fehlt)
 const REF_MUSTER = /^[A-Za-z0-9_.\-]{1,80}$/;
 const TAG_MUSTER = /^\d{4}-\d{2}-\d{2}$/;
 
 // Rein: Inhalt des Eintrags. ref: Kennung der Zahlung/Erstattung bei der Plattform (ohne Präfix). bezugRef: Kennung der ursprünglichen Zahlung/Bestellung. betragCent: Betrag zur Orientierung (z. B. Kundenpreis), sonst null.
-export function meldungBauen({ art, plattform, ref, bezugRef = null, richtung = 'einnahme', tag = null, betragCent = null, waehrung = null, affiliate = false, jetzt = new Date().toISOString() }) {
+export function meldungBauen({ art, plattform, ref, bezugRef = null, richtung = 'einnahme', tag = null, betragCent = null, waehrung = null, affiliate = false, vorherId = null, vorherStatus = null, jetzt = new Date().toISOString() }) {
   if (!Object.prototype.hasOwnProperty.call(MELDUNG_ARTEN, art) || !MELDUNG_PLATTFORMEN.includes(plattform)) return null;
   const r = String(ref ?? '').replace(/[^A-Za-z0-9_.\-]/g, '_').slice(0, 80);
   if (!REF_MUSTER.test(r)) return null;
   const b = bezugRef == null ? '' : String(bezugRef).replace(/[^A-Za-z0-9_.\-]/g, '_').slice(0, 80);
   const ri = richtung === 'erstattung' ? 'erstattung' : 'einnahme';
   const weg = MELDUNG_ARTEN[art] || (ri === 'erstattung' ? 'erstattung_von_hand' : 'einnahme_von_hand');
+  const nachgeliefert = art === 'betrag_nachgeliefert';
   return {
-    version: MELDUNG_VERSION,
+    version: nachgeliefert ? MELDUNG_VERSION_NACHGELIEFERT : MELDUNG_VERSION,
     art,
     plattform,
     ref: r,
@@ -41,6 +46,8 @@ export function meldungBauen({ art, plattform, ref, bezugRef = null, richtung = 
     affiliate_angabe: affiliate === true,
     status: 'offen',
     erstellt_am: jetzt,
+    // S2: nur bei betrag_nachgeliefert (die bisherigen Arten bleiben byte-gleich): ID und Stand der früheren Meldung derselben Transaktion
+    ...(nachgeliefert ? { vorher_id: MELDUNG_ID_MUSTER.test(String(vorherId || '')) ? vorherId : null, vorher_status: vorherStatus === 'erledigt' ? 'erledigt' : 'offen' } : {}),
   };
 }
 
@@ -71,6 +78,7 @@ export async function meldungSchreiben({ uid, token, fetchFn = (...a) => fetch(.
 // (Aktionen meldungen, meldung_erledigt und im Feld meldungen der Aktion get). Ausgegeben werden nur die Felder des Datenvertrags.
 export const MELDUNG_ID_MUSTER = /^m_[0-9a-f]{32}$/;
 const AUSGABE_FELDER = ['art', 'plattform', 'ref', 'bezug_ref', 'richtung', 'weg', 'tag', 'betrag_cent', 'waehrung', 'affiliate_angabe', 'status', 'erstellt_am', 'erledigt_am'];
+const AUSGABE_FELDER_NACHGELIEFERT = ['vorher_id', 'vorher_status']; // S2: nur bei Meldungen, die sie tragen (Ausgabe der bisherigen Arten unverändert)
 const decode = (v) => {
   if (!v || typeof v !== 'object') return null;
   if ('stringValue' in v) return v.stringValue;
@@ -83,6 +91,7 @@ const decode = (v) => {
 export function meldungAusgabe(name, fields) {
   const out = { id: String(name || '').split('/').pop() };
   for (const k of AUSGABE_FELDER) out[k] = fields && k in fields ? decode(fields[k]) : null;
+  for (const k of AUSGABE_FELDER_NACHGELIEFERT) if (fields && k in fields) out[k] = decode(fields[k]);
   out.affiliate_angabe = out.affiliate_angabe === true;
   return out;
 }
@@ -124,4 +133,29 @@ export async function meldungErledigen({ uid, token, fetchFn = (...a) => fetch(.
   } catch {
     return { ok: false, code: 'FEHLER' };
   }
+}
+
+// ── Welle A, A6a-Nachtrag S2 (06.12.2026): später automatisch buchbare Transaktion mit früherer Meldung ──
+// Vor dem automatischen Buchen fragt der Webhook, ob es zu derselben Transaktion (Plattform, Art, Richtung, Kennung) schon eine Meldung ohne Buchung gibt. Gibt es sie, hat der Nutzer
+// den Vorgang vielleicht schon von Hand gebucht (Knopf „von Hand buchen“); eine automatische Buchung könnte doppelt zählen. Ob er das getan hat, lässt sich nicht sicher erkennen (der von Hand
+// gebuchte Beleg trägt keine Kennung der Plattform), deshalb wird nie geraten: kein Beleg, sondern eine neue Meldung „betrag_nachgeliefert“ mit dem jetzt bekannten Betrag; eine noch offene
+// alte Meldung wird geschlossen (sonst stünden zwei Knöpfe für denselben Vorgang da). Ergebnis { gefunden: false } | { gefunden: true, id, neu }. Wirft bei Lese- oder Schreibfehlern
+// (der Webhook antwortet dann mit einem Fehler, die Plattform wiederholt; nie still buchen, nie still verwerfen).
+export async function meldungNachlieferung({ uid, token, fetchFn = (...a) => fetch(...a), alt, betragCent, waehrung = null, tag = null, bezugRef = null, jetzt = new Date().toISOString() }) {
+  const altM = meldungBauen({ art: alt.art, plattform: alt.plattform, ref: alt.ref, richtung: alt.richtung });
+  if (!altM) return { gefunden: false };
+  const altId = await meldungId(uid, altM);
+  const res = await fetchFn(`${FIRESTORE_BASIS}/users/${encodeURIComponent(uid)}/${MELDUNG_SAMMLUNG}/${altId}`, { headers: { Authorization: `Bearer ${token}` } });
+  if (res.status === 404) return { gefunden: false };
+  if (!res.ok) throw new Error(`Meldung nicht lesbar (http_${res.status})`);
+  const j = await res.json();
+  const altStatus = decode(j && j.fields && j.fields.status) === 'erledigt' ? 'erledigt' : 'offen';
+  const neu = meldungBauen({ art: 'betrag_nachgeliefert', plattform: altM.plattform, ref: altM.ref, richtung: altM.richtung, bezugRef, tag, betragCent, waehrung, vorherId: altId, vorherStatus: altStatus, jetzt });
+  const w = await meldungSchreiben({ uid, token, fetchFn, meldung: neu });
+  if (!w.ok) throw new Error(`Meldung nicht geschrieben (${w.grund})`);
+  if (altStatus === 'offen') {
+    const e = await meldungErledigen({ uid, token, fetchFn, id: altId, jetzt });
+    if (!e.ok && e.code !== 'NICHT_GEFUNDEN') throw new Error('alte Meldung nicht geschlossen');
+  }
+  return { gefunden: true, id: w.id, neu: w.neu };
 }
