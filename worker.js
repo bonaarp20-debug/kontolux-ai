@@ -5070,24 +5070,41 @@ function isKleinunternehmer(profilFields) {
   return v === true || v === 'ja' || (typeof v === 'string' && v.startsWith('Ja'));
 }
 
-// A4/A5 (06.12.): Kleinunternehmer am Tag? true | false | null (unbekannt). Bestätigtes Steuerprofil (Kern statusAm) geht vor, sonst das Profilfeld kleinunternehmer
-// (heutiger Stand); fehlt beides oder ist es nicht lesbar: null. Wirft nie. Höchstens zwei Lesezugriffe.
+// A4/A5 (06.12.): Kleinunternehmer am Tag? { ku: true | false | null (unbekannt), quelle: 'steuerprofil' | 'profilfeld' | null }. Bestätigtes Steuerprofil (Kern statusAm)
+// geht vor, sonst das Profilfeld kleinunternehmer (heutiger Stand); fehlt beides oder ist es nicht lesbar: null. Wirft nie. Höchstens zwei Lesezugriffe.
 async function kuStatusAmTag(userId, token, tag) {
   try {
     const sp = await firestoreGetDoc(`users/${userId}/steuerprofil/aktuell`, token);
     const p = sp && sp.fields ? datevDekodiereFelder(sp.fields) : null;
     if (profilBereit(p)) {
       const st = Steuerkern.statusAm(p, tag).status;
-      if (st === 'ku') return true;
-      if (st === 'regel') return false;
+      if (st === 'ku' || st === 'regel') return { ku: st === 'ku', quelle: 'steuerprofil' };
     }
   } catch { /* Rückfall Profilfeld */ }
   try {
     const d = await firestoreGetDoc(`users/${userId}/profil/settings`, token);
     const v = firestoreValue(d?.fields?.kleinunternehmer);
-    if (v === undefined || v === null || v === '') return null;
-    return isKleinunternehmer(d.fields);
-  } catch { return null; }
+    if (v === undefined || v === null || v === '') return { ku: null, quelle: null };
+    return { ku: isKleinunternehmer(d.fields), quelle: 'profilfeld' };
+  } catch { return { ku: null, quelle: null }; }
+}
+
+// A5 (06.12.): Passt die Satzwahl einer Integration zum Kleinunternehmer-Status (heute)? null = passt oder unbekannt; sonst das Antwortfeld satzWarnung
+// (Datenvertrag docs/roadmap-endspurt/04-schnittstelle-A6a-A5.md im App-Repo). sperre: Kern-Modus 'an' für das Konto (Speichern nur mit satzTrotzdem).
+export const SATZ_WARNUNG_TEXTE = Object.freeze({
+  KU_MIT_SATZ: 'Du bist laut deinem Steuerprofil Kleinunternehmer und weist keine Umsatzsteuer aus. Mit diesem Satz würde Kontolux Umsatzsteuer auf deine Einnahmen rechnen. Wähle „Kleinunternehmer (keine)“, außer du weißt, dass dein Status sich geändert hat.',
+  REGEL_OHNE_UST: 'Du bist laut deinem Steuerprofil regelbesteuert. Ohne Satz würde Kontolux deine Einnahmen ohne Umsatzsteuer buchen, du schuldest sie aber. Wähle den Satz deiner Verkäufe (19 % oder 7 %) oder „Keine Angabe“, dann fragt Kontolux je Beleg.',
+});
+async function satzWarnungFuer(env, userId, token, satz, bestaetigt) {
+  if (!['19', '7', 'keine'].includes(satz)) return null;
+  const st = await kuStatusAmTag(userId, token, berlinDatumAlsString());
+  if (st.ku === null) return null;
+  const code = st.ku && (satz === '19' || satz === '7') ? 'KU_MIT_SATZ' : (!st.ku && satz === 'keine' ? 'REGEL_OHNE_UST' : null);
+  if (!code) return null;
+  return { code, status: st.ku ? 'ku' : 'regel', satz, quelle: st.quelle, sperre: steuerkernModus(env, userId) === 'an', bestaetigt: bestaetigt === true, text: SATZ_WARNUNG_TEXTE[code] };
+}
+function satzWarnungSperrAntwort(cors, warnung) {
+  return new Response(JSON.stringify({ error: warnung.text, code: 'SATZ_PASST_NICHT_ZUM_STATUS', satzWarnung: warnung }), { status: 409, headers: { ...cors, 'Content-Type': 'application/json' } });
 }
 
 // Steuerschlüssel für den DATEV-Export (Korrektur 2026-09-26): DATEV-Automatikkonten rechnen die
@@ -8994,6 +9011,9 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
           if (!gewaehlteGutschrift && !MWST_SETTINGS_ERLAUBT.includes(satzNeu)) {
             return new Response(JSON.stringify({ error: 'Bitte wähle den Umsatzsteuersatz für diese Integration.', code: 'MWST_PFLICHT' }), { status: 400, headers: { ...cors, 'Content-Type': 'application/json' } });
           }
+          // A5: Satz passt nicht zum Kleinunternehmer-Status: Kern 'an' sperrt ohne Bestätigung (satzTrotzdem), sonst Warnung in der Antwort
+          const satzWarnung = gewaehlterSatzGueltig ? await satzWarnungFuer(env, verifiedUid, adminToken, satzNeu, body.satzTrotzdem) : null;
+          if (satzWarnung && satzWarnung.sperre && !satzWarnung.bestaetigt) return satzWarnungSperrAntwort(cors, satzWarnung);
           const felderNeu = { updated_at: { timestampValue: new Date().toISOString() } };
           if (gewaehlterSatzGueltig) felderNeu.mwst_setting = { stringValue: satzNeu };
           if (plattform === 'ablefy' && gewaehltesModell) felderNeu.verkaufsmodell = { stringValue: gewaehltesModell };
@@ -9012,6 +9032,7 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
             success: true,
             webhookUrl: `${requestOrigin}/webhook/${plattform}/${verifiedUid}/${await urlSecretLesen(bf, env)}`,
             mwstSetting: satzNeu || null,
+            ...(satzWarnung ? { satzWarnung } : {}),
             ...(plattform === 'digistore24' ? { gutschriftMitUst: gewaehlteGutschrift || gutschriftMitUstWert(firestoreValue(bf.gutschrift_mit_ust)) } : {})
           }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
         }
@@ -9055,6 +9076,9 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
       if (!neuesMwstSetting) {
         return new Response(JSON.stringify({ error: 'Bitte wähle den Umsatzsteuersatz für diese Integration.', code: 'MWST_PFLICHT' }), { status: 400, headers: { ...cors, 'Content-Type': 'application/json' } });
       }
+      // A5: nur wenn ein Satz ausdrücklich gewählt ist (der behaltene alte Satz wird nicht erneut geprüft)
+      const satzWarnungVoll = erlaubteMwstSettings.includes(mwstSetting) ? await satzWarnungFuer(env, verifiedUid, adminToken, neuesMwstSetting, body.satzTrotzdem) : null;
+      if (satzWarnungVoll && satzWarnungVoll.sperre && !satzWarnungVoll.bestaetigt) return satzWarnungSperrAntwort(cors, satzWarnungVoll);
 
       const feldWerte = {};
       for (const f of felder) {
@@ -9121,6 +9145,7 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         success: true,
         webhookUrl: `${requestOrigin}/webhook/${plattform}/${verifiedUid}/${urlSecret}`,
         mwstSetting: neuesMwstSetting,
+        ...(satzWarnungVoll ? { satzWarnung: satzWarnungVoll } : {}),
         ...(freigabeWarVorhanden ? { mischsatzBFreigabeZurueckgesetzt: true } : {}),
         ...(plattform === 'digistore24' ? { gutschriftMitUst: firestoreValue(feldWerte.gutschrift_mit_ust) } : {})
       }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
@@ -10670,7 +10695,7 @@ async function handleDigistore24Webhook(request, url, env, cors) {
     let kuFalschSatz = false;
     if ((mwstSettingRoh === '19' || mwstSettingRoh === '7') && !istErstattung && gutschriftMitUstWert(firestoreValue(configFields.gutschrift_mit_ust)) !== 'ja') {
       const tagKu = berlinDatumAlsString(parseDigistore24Date(digistore24FieldValue(fields, 'transaction_date', 'transaction_processed_at', 'order_date', 'payment_date')));
-      kuFalschSatz = (await kuStatusAmTag(userId, adminToken, tagKu)) === true;
+      kuFalschSatz = (await kuStatusAmTag(userId, adminToken, tagKu)).ku === true;
     }
     const mwstSetting = kuFalschSatz ? 'keine' : mwstSettingRoh;
     const gutschriftMitUst = gutschriftMitUstWert(firestoreValue(configFields.gutschrift_mit_ust));

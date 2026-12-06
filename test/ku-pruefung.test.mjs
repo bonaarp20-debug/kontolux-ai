@@ -270,11 +270,20 @@ test('KU an Shopify mit ausgewiesener Steuer im Shop (19 % in tax_lines): mit Sc
   }
 });
 
-test('Integrations-Einstellung: /webhook-settings speichert bei einem Kleinunternehmer-Profil auch 19 % ohne Rückfrage (heutiges Verhalten, siehe Bericht KU-4)', async () => {
+test('A5 (KU-4) Integrations-Einstellung: Kleinunternehmer-Profil mit 19 % -> Kern an: Rückfrage (409, nichts gespeichert), mit Bestätigung gespeichert; Kern warnung: gespeichert mit satzWarnung', async () => {
   aufbau({ status: 'ku', kern: 'an' });
   PLATTFORMEN.stripe.einrichten('keine');
   const { settings } = await import('./integr-s1-helfer.mjs');
-  const r = await settings({ action: 'save', plattform: 'stripe', mwstSetting: '19' });
+  let r = await settings({ action: 'save', plattform: 'stripe', mwstSetting: '19' });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.code, 'SATZ_PASST_NICHT_ZUM_STATUS');
+  assert.equal(docs.get(`users/${USER}/webhook_secrets/stripe`).mwst_setting.stringValue, 'keine');
+  r = await settings({ action: 'save', plattform: 'stripe', mwstSetting: '19', satzTrotzdem: true });
   assert.equal(r.status, 200);
   assert.equal(docs.get(`users/${USER}/webhook_secrets/stripe`).mwst_setting.stringValue, '19');
+  aufbau({ status: 'ku', kern: 'warnung' });
+  PLATTFORMEN.stripe.einrichten('keine');
+  r = await settings({ action: 'save', plattform: 'stripe', mwstSetting: '19' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.satzWarnung.code, 'KU_MIT_SATZ');
 });
