@@ -81,6 +81,8 @@ const PLATTFORM_NAMEN = Object.freeze({ shopify: 'Shopify', mollie: 'Mollie', st
 // Quellen, die nur einen Steuerbetrag ohne Satz liefern und bei denen 0 € nicht von "nicht übermittelt" zu unterscheiden ist (regel/plattform.js: PayPal summiert
 // tax_total mit 0 als Ersatz, Stripe amount_tax ist 0 ohne Stripe Tax). Dort gilt 0 € als "keine Angabe", nicht als 0 %.
 const NULL_HEISST_NICHTS = Object.freeze(['paypal', 'stripe']);
+// Plattformen, in denen der Händler die Steuer selbst einstellt (Shop-System). Bei den übrigen kommt die Steuer vom Shop, der die Zahlung anlegt (Text ku_steuer_ausgewiesen).
+const STEUER_IM_SHOP = Object.freeze(['shopify', 'ablefy']);
 
 const arr = (x) => (Array.isArray(x) ? x : []);
 const ganz = Number.isSafeInteger;
@@ -502,7 +504,8 @@ export function satzQuelleText(r, plattform) {
     case 'plattform:erstattung_positionen': return `Erstattung je Satz laut ${n}.`;
     case 'einstellung:pruefsignal_bestaetigt': return `Satz aus deiner Einstellung, Steuerbetrag von ${n} passt dazu.`;
     case 'einstellung:wiederverkaeufer': return r.hinweise.includes('gutschrift_pruefen') ? `Satz aus deiner Einstellung. ${n} hat deinem Kunden einen anderen Satz berechnet: bitte die Gutschrift von ${n} prüfen (Stand ${SATZQUELLE_TEXT_STAND}).` : null;
-    case 'kleinunternehmer:ku_steuer_ausgewiesen': return `${n} hat deinem Kunden ${euro(r.ausgewiesene_steuer_cent)} Umsatzsteuer berechnet, obwohl du Kleinunternehmer bist. Bitte die Steuer in ${n} ausschalten (Stand ${SATZQUELLE_TEXT_STAND}).`;
+    // Gegenlesung 06.12.: Bei Mollie, PayPal und Stripe legt der Shop des Händlers die Steuer der Zahlung fest, nicht die Zahlungsplattform
+    case 'kleinunternehmer:ku_steuer_ausgewiesen': return `${n} hat deinem Kunden ${euro(r.ausgewiesene_steuer_cent)} Umsatzsteuer berechnet, obwohl du Kleinunternehmer bist. ${STEUER_IM_SHOP.includes(plattform) ? `Bitte die Steuer in ${n} ausschalten` : `Bitte die Steuer in deinem Shop ausschalten, der die Zahlungen an ${n} schickt`} (Stand ${SATZQUELLE_TEXT_STAND}).`;
     case 'kleinunternehmer:ku_firma_14c': return `Achtung, Steuer geschuldet: ${n} hat einem Unternehmen ${euro(r.ausgewiesene_steuer_cent)} Umsatzsteuer berechnet. Diesen Betrag schuldest du auch als Kleinunternehmer (§ 14c Abs. 1 UStG). Ausweg: Schick dem Kunden eine berichtigte Rechnung ohne Umsatzsteuer, in Kontolux über „Rechnung erstellen“ (Stand ${SATZQUELLE_TEXT_STAND}).`;
     case 'original:anteilig_einzelsatz': case 'original:wie_original': return 'Satz wie bei der ursprünglichen Zahlung.';
     case 'original:voll_mischsatz': return 'Sätze wie bei der ursprünglichen Zahlung (volle Erstattung).';

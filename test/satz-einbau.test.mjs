@@ -249,7 +249,7 @@ test('Mollie Kleinunternehmer, lines mit 19 %: Privatkunde Hinweis; Firmenkunde 
   let e = einnahme('mollie_webhook');
   assert.equal(sq(e).grund, 'ku_steuer_ausgewiesen');
   assert.equal(e.d.kategorie, 'Einnahmen steuerfrei');
-  assert.match(e.d.buchungstext, /Bitte die Steuer in Mollie ausschalten/);
+  assert.match(e.d.buchungstext, /Bitte die Steuer in deinem Shop ausschalten, der die Zahlungen an Mollie schickt/);
   einrichten({ satz: 'an', status: 'ku' });
   config('mollie', { api_key: S('live_mollie_integrationstest') }, 'keine');
   api.mollie.set('tr_ku', firma('tr_ku'));
@@ -485,4 +485,61 @@ test('Feldliste: alle mit Schalter geschriebenen plattform_daten nur mit erlaubt
     }
   }
   assert.ok(gezaehlt >= 30, `genug Belege geprüft (${gezaehlt})`);
+});
+
+// ── Gegenlesung 06.12.2026 (frische Opus-Lesung) ─────────────────────────────────────────────────────
+test('Gegenlesung W-7: Kleinunternehmer nur laut Profilfeld (Steuerprofil nicht bestätigt) und Einstellung "plattform": Warnung KU_MIT_SATZ in der Antwort; bestätigtes Profil oder regelbesteuert: keine', async () => {
+  for (const [fall, profil, kuFeld, erwartet] of [['nur Profilfeld KU', false, true, 'KU_MIT_SATZ'], ['bestätigtes Profil KU', true, true, null], ['Profilfeld regel', false, false, null]]) {
+    einrichten({ satz: 'an', kern: 'aus', profil, status: profil ? 'ku' : 'regel' });
+    docs.set(`users/${USER}/profil/settings`, kodiereFelder({ kleinunternehmer: kuFeld }));
+    config('shopify', { webhook_secret: S(SH) }, '19');
+    const r = await settings({ action: 'save', plattform: 'shopify', mwstSetting: 'plattform' });
+    assert.equal(r.status, 200, fall + ' ' + JSON.stringify(r.body));
+    assert.equal(docs.get(`users/${USER}/webhook_secrets/shopify`).mwst_setting.stringValue, 'plattform', fall);
+    assert.equal(r.body.satzWarnung ? r.body.satzWarnung.code : null, erwartet, fall);
+    if (erwartet) {
+      assert.equal(r.body.satzWarnung.satz, 'plattform');
+      assert.equal(r.body.satzWarnung.quelle, 'profilfeld');
+      assert.match(r.body.satzWarnung.text, /Satz von der Plattform/);
+      assert.match(r.body.satzWarnung.text, /Steuerprofil/);
+    }
+  }
+});
+
+test('Gegenlesung: Shopify in Euro, Kunde zahlt in Fremdwährung, Einstellung "plattform": Beleg offen MIT Grund im Buchungstext (nicht stumm)', async () => {
+  einrichten({ satz: 'an' });
+  config('shopify', { webhook_secret: S(SH) }, 'plattform');
+  await shopify('orders/paid', shopifyBestellung({ presentment_currency: 'CHF' }));
+  const e = einnahme('shopify_webhook');
+  assert.equal(sq(e).grund, 'fremdwaehrung');
+  assert.equal(e.d.mwst_satz, 'keine');
+  assert.ok(e.d.buchungstext.includes(WK.SATZ_OFFEN_PRAEFIX), e.d.buchungstext);
+  assert.match(e.d.buchungstext, /anderen Währung/);
+  assert.equal(e.d.steuer.steuerfall, 'UNBEKANNT');
+});
+
+test('Gegenlesung: Kleinunternehmer, Mollie weist Steuer aus (Privatkunde): Hinweis nennt den Shop, nicht „in Mollie ausschalten“', async () => {
+  einrichten({ satz: 'an', status: 'ku' });
+  config('mollie', { api_key: S('live_mollie_integrationstest') }, 'keine');
+  api.mollie.set('tr_ku', mollieZahlung('tr_ku', { lines: MOLLIE_19, betrag: '119.00' }));
+  await mollie('tr_ku');
+  const e = einnahme('mollie_webhook');
+  assert.equal(sq(e).grund, 'ku_steuer_ausgewiesen');
+  assert.doesNotMatch(e.d.buchungstext, /Steuer in Mollie ausschalten/);
+  assert.match(e.d.buchungstext, /in deinem Shop ausschalten/);
+});
+
+test('Gegenlesung: Einzelsatz mit vielen Zeilen (Rundung je Zeile): Plattform-Netto nur, wenn es höchstens 2 Cent vom Netto aus dem Satz abweicht (wie Shopify Stufe 2a), sonst Netto aus dem Satz (16,64 statt 16,60)', async () => {
+  const ml = (betrag, steuer) => ({ type: 'physical', description: 'x', quantity: 1, totalAmount: { value: betrag, currency: 'EUR' }, vatRate: '19.00', vatAmount: { value: steuer, currency: 'EUR' } });
+  for (const [n, erwartet] of [[3, 2.49], [20, 16.64]]) {
+    einrichten({ satz: 'an' });
+    config('mollie', { api_key: S('live_mollie_integrationstest') }, 'plattform');
+    const betrag = (0.99 * n).toFixed(2);
+    api.mollie.set('tr_r' + n, mollieZahlung('tr_r' + n, { lines: Array.from({ length: n }, () => ml('0.99', '0.16')), betrag }));
+    await mollie('tr_r' + n);
+    const e = einnahme('mollie_webhook');
+    assert.equal(sq(e).grund, 'einzelsatz', String(n));
+    assert.equal(e.d.mwst_satz, '19');
+    assert.equal(e.d.betrag_netto ?? null, erwartet, `${n} Zeilen`);
+  }
 });

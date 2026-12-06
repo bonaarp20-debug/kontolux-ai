@@ -5098,11 +5098,19 @@ async function kuStatusAmTag(userId, token, tag) {
 export const SATZ_WARNUNG_TEXTE = Object.freeze({
   KU_MIT_SATZ: 'Du bist laut deinem Steuerprofil Kleinunternehmer und weist keine Umsatzsteuer aus. Mit diesem Satz würde Kontolux Umsatzsteuer auf deine Einnahmen rechnen. Wähle „Kleinunternehmer (keine)“, außer du weißt, dass dein Status sich geändert hat.',
   REGEL_OHNE_UST: 'Du bist laut deinem Steuerprofil regelbesteuert. Ohne Satz würde Kontolux deine Einnahmen ohne Umsatzsteuer buchen, du schuldest sie aber. Wähle den Satz deiner Verkäufe (19 % oder 7 %) oder „Keine Angabe“, dann fragt Kontolux je Beleg.',
+  // Schritt 2, Gegenlesung W-7 (06.12.2026): Einstellung 'plattform' bei Kleinunternehmer nur laut Profilfeld (Steuerprofil nicht bestätigt). Mit bestätigtem Profil bucht der Worker
+  // Kleinunternehmer nie mit Plattformsatz (regel/satzquelle.js E3); ohne bestätigtes Profil kennt er den Status nicht und übernähme den Satz der Plattform.
+  KU_MIT_PLATTFORMSATZ: 'Du bist laut deinem Profil Kleinunternehmer, dein Steuerprofil ist aber noch nicht bestätigt. Mit „Satz von der Plattform übernehmen“ würde Kontolux den Satz der Plattform buchen und Umsatzsteuer auf deine Einnahmen rechnen. Wähle „Kleinunternehmer (keine)“ oder bestätige zuerst dein Steuerprofil.',
 });
 async function satzWarnungFuer(env, userId, token, satz, bestaetigt) {
-  if (!['19', '7', 'keine'].includes(satz)) return null;
+  if (!['19', '7', 'keine', MWST_SETTING_PLATTFORM].includes(satz)) return null;
   const st = await kuStatusAmTag(userId, token, berlinDatumAlsString());
   if (st.ku === null) return null;
+  // 'plattform': nur ohne bestätigtes Steuerprofil (quelle profilfeld); Code wie bei 19/7 (die App zeigt den Text des Workers)
+  if (satz === MWST_SETTING_PLATTFORM) {
+    if (!(st.ku && st.quelle === 'profilfeld')) return null;
+    return { code: 'KU_MIT_SATZ', status: 'ku', satz, quelle: st.quelle, sperre: steuerkernModus(env, userId) === 'an', bestaetigt: bestaetigt === true, text: SATZ_WARNUNG_TEXTE.KU_MIT_PLATTFORMSATZ };
+  }
   const code = st.ku && (satz === '19' || satz === '7') ? 'KU_MIT_SATZ' : (!st.ku && satz === 'keine' ? 'REGEL_OHNE_UST' : null);
   if (!code) return null;
   return { code, status: st.ku ? 'ku' : 'regel', satz, quelle: st.quelle, sperre: steuerkernModus(env, userId) === 'an', bestaetigt: bestaetigt === true, text: SATZ_WARNUNG_TEXTE[code] };
@@ -9118,7 +9126,7 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         return new Response(JSON.stringify({ error: 'Bitte wähle den Umsatzsteuersatz für diese Integration.', code: 'MWST_PFLICHT' }), { status: 400, headers: { ...cors, 'Content-Type': 'application/json' } });
       }
       // A5: nur wenn ein Satz ausdrücklich gewählt ist (der behaltene alte Satz wird nicht erneut geprüft)
-      const satzWarnungVoll = erlaubteMwstSettings.includes(mwstSetting) ? await satzWarnungFuer(env, verifiedUid, adminToken, neuesMwstSetting, body.satzTrotzdem) : null;
+      const satzWarnungVoll = (erlaubteMwstSettings.includes(mwstSetting) || satzPlattformGewaehlt) ? await satzWarnungFuer(env, verifiedUid, adminToken, neuesMwstSetting, body.satzTrotzdem) : null;
       if (satzWarnungVoll && satzWarnungVoll.sperre && !satzWarnungVoll.bestaetigt) return satzWarnungSperrAntwort(cors, satzWarnungVoll);
 
       const feldWerte = {};
@@ -9329,6 +9337,8 @@ export const SATZ_PLATTFORM_WERT_PLATTFORMEN = Object.freeze(['shopify', 'mollie
 const satzPlattformWertFuer = (plattform, verkaufsmodell) => SATZ_PLATTFORM_WERT_PLATTFORMEN.includes(plattform) && (plattform !== 'ablefy' || verkaufsmodell === 'eigener_name');
 // Land fehlt, Satz aber von der Plattform (Gegenstück zu HINWEIS_LAND_FEHLT, das "aus der Integrationseinstellung" sagt)
 export const HINWEIS_LAND_FEHLT_PLATTFORM = 'Kundenland nicht übermittelt: Steuersatz laut Plattform.';
+// Gegenlesung 06.12.: Einstellung 'plattform', Shop in Euro, Kunde zahlt in einer anderen Währung (beginnt mit SATZ_OFFEN_PRAEFIX: DATEV und Kern behandeln den Beleg wie "Satz offen")
+export const HINWEIS_FREMD_KUNDE_PLATTFORM = 'Steuersatz offen: Dein Kunde hat in einer anderen Währung bezahlt, Kontolux übernimmt den Satz der Plattform dann nicht. Bitte im Beleg den Satz wählen.';
 
 function textAnhaengen(belegData, text) {
   if (!text) return;
@@ -9343,7 +9353,7 @@ function textAnhaengen(belegData, text) {
  * Mischsatz (Kern-Positionen) für andere Plattformen als Shopify: belegData.mischsatzB wie Variante B (writeBelegAsAdmin übergibt die Positionen an den Kern
  * und fällt auf Variante A zurück, wenn der Kern sie nicht schreibt). Shopify-Mischbestellungen entscheidet weiter Variante B im Handler (Schalter mischsatz_b).
  */
-export function satzQuelleAnwenden(belegData, sq, { plattform = null, mwstSetting = null, land = null, fall = null } = {}) {
+export function satzQuelleAnwenden(belegData, sq, { plattform = null, mwstSetting = null, land = null, fall = null, waehrung = null } = {}) {
   const text = satzQuelleText(sq, plattform);
   if (sq.art === 'offen') {
     if (sq.grund === 'auslandskunde') {
@@ -9354,7 +9364,12 @@ export function satzQuelleAnwenden(belegData, sq, { plattform = null, mwstSettin
     }
     if (sq.grund === 'fremdwaehrung') {
       // Der Aufrufer lässt fremdwaehrungAnwenden danach laufen wie heute. 'plattform' kennt mwstSettingAnwenden nicht: Satz offen ohne den Text "kein Satz gewählt" (fremdwaehrungAnwenden schreibt seinen eigenen).
-      if (mwstSetting === MWST_SETTING_PLATTFORM) { belegData.mwst_satz = 'keine'; delete belegData.kategorie; return null; }
+      if (mwstSetting === MWST_SETTING_PLATTFORM) {
+        belegData.mwst_satz = 'keine'; delete belegData.kategorie;
+        // Gegenlesung 06.12.: Shop in Euro, Kunde zahlt in einer anderen Währung (waehrung_kunde): fremdwaehrungAnwenden greift dann nicht, der Beleg bliebe ohne Grund offen
+        if (!fremdwaehrungCode(waehrung)) textAnhaengen(belegData, HINWEIS_FREMD_KUNDE_PLATTFORM);
+        return null;
+      }
       return mwstSettingAnwenden(belegData, mwstSetting);
     }
     if (sq.mwst_satz === 'gemischt') { // Variante A (wie mwstSettingAnwenden mit mischsatz): kein Satz, kein Netto aus der Plattform, Hinweis ohne SATZ_OFFEN_PRAEFIX
@@ -9390,7 +9405,12 @@ export function satzQuelleAnwenden(belegData, sq, { plattform = null, mwstSettin
     const { mwst_satz, kategorie } = resolveMwstKategorie(sq.mwst_satz);
     belegData.mwst_satz = mwst_satz;
     if (kategorie) belegData.kategorie = kategorie; else delete belegData.kategorie;
-    if (Number.isSafeInteger(sq.netto_cent)) belegData.betrag_netto = sq.netto_cent / 100;
+    // Netto der Plattform nur, wenn es höchstens 2 Cent vom Netto aus dem Satz abweicht (gleiche Grenze wie Shopify, Stufe 2a (f)); die Rundungsprüfung erlaubt bei vielen
+    // Zeilen mehr (ceil(n/2) Cent), der Kern rechnet aus dem Brutto. Sonst kein Netto: Altfeld und Steuerteil des Kerns widersprechen sich nicht (Gegenlesung 06.12.).
+    if (Number.isSafeInteger(sq.netto_cent)) {
+      if (Math.abs(sq.netto_cent / 100 - nettoAusBrutto(Number(belegData.betrag) || 0, mwst_satz)) <= 0.02 + 1e-9) belegData.betrag_netto = sq.netto_cent / 100;
+      else delete belegData.betrag_netto;
+    }
     textAnhaengen(belegData, text);
     if (fall === 'land_fehlt') textAnhaengen(belegData, HINWEIS_LAND_FEHLT_PLATTFORM);
     return kategorie;
@@ -12523,7 +12543,7 @@ async function steuerfallFuerPlattformBeleg(plattform, belegData, payload, { env
     const sq = satzEntscheiden({ daten: r.daten, bruttoCent, mwstSetting, kuStatus: kuStatusAus(satz, satzTag), tag: satzTag, waehrung,
       mischsatzMoeglich: satzOpts.mischsatzMoeglich === true && satz.kernBereit === true, adapterSperre: satzOpts.adapterSperre || null,
       zeilenJeSatz: satzOpts.zeilenJeSatz || null, kuFirmaBuchen: satz.kuFirmaBuchen === true });
-    kategorie = satzQuelleAnwenden(belegData, sq, { plattform, mwstSetting, land: r.land, fall: r.fall });
+    kategorie = satzQuelleAnwenden(belegData, sq, { plattform, mwstSetting, land: r.land, fall: r.fall, waehrung });
     if (r.daten && sq.satz_quelle) r.daten.satz_quelle = sq.satz_quelle;
   } else if (satzAn && (bezugRef || belegData.erstattungInfo)) {
     // Erstattung: nur die Satzquelle (Information). Gebucht wird weiter über den Korrekturweg (regel/erstattung-korrektur.js, Kern, A6b); die Altfelder bleiben wie bisher.
