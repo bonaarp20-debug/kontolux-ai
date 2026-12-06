@@ -18,10 +18,36 @@ test('kein Worker-Code liest profil/elster', () => {
   for (const [f, q] of REGEL) assert.ok(!muster.test(q), f);
   // dynamische Profilpfade: nur das Löschen der Profil-Reste (regel/archiv.js profilRestLoeschen, Liste ohne elster) und Pfade in worker.js mit festem Namen
   for (const [f, q] of REGEL) for (const m of q.matchAll(/profil\/\$\{([^}]*)\}/g)) assert.ok(['archiv.js:d', 'loeschlaeufe-konto.js:d', 'loeschlaeufe-konto.js:uid'].includes(`${f}:${m[1]}`), `${f}: dynamischer Profilpfad ${m[1]}`);
-  assert.ok(!/ARCHIV_LOESCHEN_PROFIL = Object\.freeze\(\[[^\]]*elster/.test(REGEL.find(([f]) => f === 'archiv.js')[1]));
+  // Gegenlesung E2: profil/elster ist keine Unterlage (Kopie der Firmendaten plus Salz); die Kontolöschung (/konto-archivieren) löscht es ohne zu lesen (batchWrite delete).
+  // Der Nachlauf liest im Modus trocken (holen), deshalb steht elster dort nicht: vor E2 gab es kein profil/elster, jede Kontolöschung danach läuft über die Liste oben.
+  assert.match(REGEL.find(([f]) => f === 'archiv.js')[1], /ARCHIV_LOESCHEN_PROFIL = Object\.freeze\(\[[^\]]*'elster'/);
   assert.ok(!/NACHLAUF_PROFIL = Object\.freeze\(\[[^\]]*elster/.test(REGEL.find(([f]) => f === 'loeschlaeufe-konto.js')[1]));
-  // die endgültige Kontolöschung räumt die ganze Sammlung profil (also auch profil/elster) ab
+  // die endgültige Kontolöschung räumt die ganze Sammlung profil ab
   assert.match(WORKER, /'webhook_secrets', 'webhook_processed', 'profil',/);
+});
+test('Gegenlesung E2: Kontolöschung entfernt profil/elster (Steuernummer, Name, USt-IdNr., Salz); settings und Protokoll elster_dateien bleiben', async () => {
+  const { default: worker } = await import('../worker.js');
+  const { erzeugeTestEnv } = await import('./harness.mjs');
+  const { fakeGoogle, fakeKv } = await import('./n7-fake-google.mjs');
+  const { istAufbewahrungsPfad } = await import('../regel/loeschlaeufe.js');
+  const uid = 'elsterL000000001';
+  const g = fakeGoogle({ nutzer: [{ localId: uid, idToken: 'tokE', email: 'e@test.invalid', emailVerified: true, createdAt: String(Date.parse('2026-01-01')) }] });
+  g.setze(`users/${uid}/profil/settings`, { firmenname: 'Test' });
+  g.setze(`users/${uid}/profil/elster`, { fassung: 1, steuernummer_elster: '9198081508152', stnr_salz: 'a'.repeat(32) });
+  g.setze(`users/${uid}/elster_dateien/zm_2026-Q4_0123456789abcdef`, { art: 'zm', stnr_pseudonym: 'b'.repeat(64) });
+  g.setze('users/fremdE0000000001/profil/elster', { fassung: 1 });
+  assert.equal(istAufbewahrungsPfad(`users/${uid}/profil/elster`), false);
+  const e = await erzeugeTestEnv({ PROFIL_KV: fakeKv() });
+  const alt = globalThis.fetch; globalThis.fetch = g.fetchFn;
+  let res;
+  try {
+    res = await worker.fetch(new Request('https://kontolux-main.test/konto-archivieren', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tokE', Origin: 'https://app.kontolux-ai.de', 'CF-Connecting-IP': '203.0.113.9' }, body: '{}' }), e, { waitUntil() {} });
+  } finally { globalThis.fetch = alt; }
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal(g.lies(`users/${uid}/profil/elster`), null, 'profil/elster gelöscht');
+  assert.ok(g.lies(`users/${uid}/profil/settings`));
+  assert.ok(g.lies(`users/${uid}/elster_dateien/zm_2026-Q4_0123456789abcdef`), 'Protokoll bleibt (Aufbewahrung)');
+  assert.ok(g.lies('users/fremdE0000000001/profil/elster'), 'fremdes Konto unberührt');
 });
 test('Chat-Kontext und Prompt-Profil lesen nur profil/settings; keine ELSTER-Felder im Worker', () => {
   for (const feld of ELSTER_FELDER) {

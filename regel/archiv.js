@@ -28,7 +28,9 @@ export const REGEL_SAMMLUNGEN = Object.freeze(['steuerprofil', 'festschreibung',
 // FIX-L (G-RECHT-B F-D3): Profil-Dokumente ohne Aufbewahrungspflicht, die schon die Kontolöschung (/konto-archivieren) entfernt.
 // selbsttest: Ergebnis des Abgleichs im Hintergrund (Zählwerte, Zeitpunkt, Version, Fingerabdruck), keine Unterlage nach § 147 AO.
 // Für vorher archivierte Konten räumt der Nachlauf nach der Kontolöschung es ab (NACHLAUF_PROFIL in regel/loeschlaeufe-konto.js).
-export const ARCHIV_LOESCHEN_PROFIL = Object.freeze(['selbsttest']);
+// elster (Gegenlesung ELSTER E2): Angaben für ELSTER-Dateien (Steuernummer im ELSTER-Format, Name, eigene USt-IdNr., Salz des Pseudonyms) sind eine Kopie der Firmendaten
+// (profil/settings bleibt), keine Unterlage; Löschen ohne Lesen. Mit dem Salz wird das Pseudonym im aufbewahrten Protokoll elster_dateien nicht mehr zuordenbar.
+export const ARCHIV_LOESCHEN_PROFIL = Object.freeze(['selbsttest', 'elster']);
 
 // Löscht die Dokumente aus ARCHIV_LOESCHEN_PROFIL mit einer Anfrage (batchWrite; ein fehlendes Dokument ist kein Fehler)
 export async function profilRestLoeschen(uid, token, fetchFn = globalThis.fetch) {
