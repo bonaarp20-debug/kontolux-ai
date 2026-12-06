@@ -449,6 +449,32 @@ export function satzQuelleGueltig(f) {
 }
 
 export const SATZQUELLE_TEXT_STAND = '06.12.2026';
+// Laienverständliche Begründung je Grund (Satzteil ohne Punkt), eingesetzt hinter "Steuersatz offen:"
+const OFFEN_KURZ = Object.freeze({
+  plattformdaten_fehlen: () => 'Die Steuerangaben der Zahlung fehlen',
+  channel_liable: (n) => `${n} führt die Steuer für diese Bestellung selbst ab`,
+  datum_fehlt: () => 'Das Leistungsdatum fehlt',
+  satzliste_datum: () => 'Am Leistungsdatum galten andere Steuersätze als 19 und 7 %',
+  summe: (n) => `Die Positionen von ${n} ergeben nicht den gezahlten Betrag`,
+  negativ: (n) => `${n} meldet eine Position mit negativem Betrag`,
+  null_prozent: (n) => `${n} meldet eine Position ohne Umsatzsteuer`,
+  saetze: (n) => `${n} meldet einen Satz außer 19 und 7 %`,
+  rundung: (n) => `Steuer und Satz von ${n} passen nicht zusammen`,
+  widerspruch_steuerbetrag: (n) => `Die Steuerangaben von ${n} widersprechen sich`,
+  adapter_sperre: (n) => `Diese Bestellung mit mehreren Sätzen lässt sich nicht nach den Angaben von ${n} aufteilen`,
+  steuer_null: (n) => `${n} meldet 0 € Umsatzsteuer, in der Integration ist ein Satz gewählt`,
+  steuer_passt_nicht: (n) => `Der Steuerbetrag von ${n} passt nicht zum gewählten Satz`,
+  steuer_mehrdeutig: (n) => `Der Steuerbetrag von ${n} ist zu klein, um den Satz zu erkennen`,
+  angabe_unlesbar: (n) => `Die Steuerangaben von ${n} sind nicht lesbar`,
+  positionen_fehlen: (n) => `${n} nennt Sätze, aber keine Beträge je Satz`,
+  original_fehlt: () => 'Die ursprüngliche Zahlung ist nicht gefunden',
+  original_ohne_satz: () => 'Die ursprüngliche Zahlung hat keinen bestimmten Satz',
+  teilerstattung_gemischt: () => 'Die ursprüngliche Zahlung hatte mehrere Sätze, die Erstattung ist ein Teilbetrag',
+  erstattung_zu_hoch: () => 'Die Erstattung ist höher als die ursprüngliche Zahlung',
+  widerspruch_original: () => 'Der Satz der Erstattung passt nicht zur ursprünglichen Zahlung',
+  statuswechsel: () => 'Dein Kleinunternehmer-Status hat sich seit der ursprünglichen Zahlung geändert',
+});
+const sperreText = (n) => OFFEN_KURZ.adapter_sperre(n);
 // Kurzer Text für den Buchungstext bzw. die Belegansicht. Offene Belege beginnen mit "Steuersatz offen:" (SATZ_OFFEN_PRAEFIX in worker.js: DATEV und Kern behandeln sie wie "Satz offen").
 // null = kein eigener Text (Auslandskunde, Fremdwährung und Variante A behalten ihre heutigen Texte; Einstellung ohne Angabe bleibt wie heute ohne Zusatz).
 export function satzQuelleText(r, plattform) {
@@ -471,9 +497,11 @@ export function satzQuelleText(r, plattform) {
     case 'keine_bei_regel': return 'Steuersatz offen: In der Integration ist „keine Umsatzsteuer“ gewählt, du bist aber nicht Kleinunternehmer. Bitte im Beleg den Satz wählen.';
     case 'ku_firmenkunde': return `Steuersatz offen: ${n} hat einem Unternehmen Umsatzsteuer berechnet, obwohl du Kleinunternehmer bist. Der Beleg zählt vorerst nicht in Gewinn und Umsatz (Stand ${SATZQUELLE_TEXT_STAND}).`;
     case 'auslandskunde': case 'fremdwaehrung': case 'gemischt_ohne_kern': return null;
+    case 'sperre_zahlart': case 'sperre_abo': case 'sperre_befreit': case 'sperre_paket': case 'sperre_sku': case 'sperre_versand_satz': case 'sperre_inklusive_unklar':
+      return `Steuersatz offen: ${sperreText(n)}. Bitte im Beleg den Satz wählen.`;
     default:
       if (r.art !== 'offen') return null;
-      return `Steuersatz offen: Die Steuerangaben von ${n} sind nicht eindeutig (${String(r.grund || 'unbekannt').replace(/_/g, ' ')}). Bitte im Beleg den Satz wählen.`;
+      return `Steuersatz offen: ${OFFEN_KURZ[r.grund] ? OFFEN_KURZ[r.grund](n) : `Die Steuerangaben von ${n} sind nicht eindeutig`}. Bitte im Beleg den Satz wählen.`;
   }
 }
 
