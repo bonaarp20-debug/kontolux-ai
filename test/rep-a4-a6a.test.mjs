@@ -109,6 +109,35 @@ test('A4 Digistore24: Regelbesteuert laut Profil (Profilfeld sagt noch Ja) mit S
   assert.equal(w(belege('digistore24_webhook')[0], 'betrag'), 51, 'Zahlung am 21.09.: noch KU');
 });
 
+// Gegenlesung 06.12. (Muss 1): die Erstattung folgt dem Original. Ohne die Regel bekam die Erstattung beim Kleinunternehmer den Aufschlag (60,69), die Zahlung nicht (51,00):
+// Betriebseinnahme 51, Erstattung 60,69, also 9,69 € zu wenig Gewinn je Erstattung. Status am Bestelltag (order_date) des Originals, sonst am Tag der Erstattung.
+test('Gegenlesung A4: Digistore24-Erstattung beim Kleinunternehmer mit Satz 19: ohne Aufschlag wie die Zahlung (51,00); mit Gutschrift-USt ja bleibt der Aufschlag', async () => {
+  zuruecksetzen(); cfg('19'); setze(`users/${USER}/steuerprofil/aktuell`, PROFIL('ku'));
+  await sende(zahlung());
+  await sende(zahlung({ event: 'on_refund', transaction_id: 't1r', amount_vendor: '-51.00', transaction_date: '2026-10-02', order_date: '2026-09-21' }));
+  const l = belege('digistore24_webhook');
+  assert.equal(l.length, 2);
+  assert.deepEqual(l.map((b) => w(b, 'betrag')).sort(), [51, 51], 'Zahlung und Erstattung gleich hoch');
+  const e = l.find((b) => w(b, 'typ') === 'rechnung_eingehend');
+  assert.match(w(e, 'buchungstext'), /passt nicht zu deinem Status/);
+  // Wechsel KU -> Regel zwischen Bestellung und Erstattung: es zählt der Status des Originals (Bestelltag)
+  zuruecksetzen(); cfg('19'); setze(`users/${USER}/steuerprofil/aktuell`, PROFIL([{ gueltig_ab: '2024-01-01', status: 'ku' }, { gueltig_ab: '2026-10-01', status: 'regel' }]));
+  await sende(zahlung({ event: 'on_refund', transaction_id: 't2r', amount_vendor: '-51.00', transaction_date: '2026-10-02', order_date: '2026-09-21' }));
+  assert.equal(w(belege('digistore24_webhook')[0], 'betrag'), 51);
+  zuruecksetzen(); cfg('19', 'ja'); setze(`users/${USER}/steuerprofil/aktuell`, PROFIL('ku'));
+  await sende(zahlung({ event: 'on_refund', transaction_id: 't3r', amount_vendor: '-51.00' }));
+  assert.equal(w(belege('digistore24_webhook')[0], 'betrag'), 60.69, 'Gutschrift mit USt ja: wie das Original');
+});
+
+// Gegenlesung 06.12. (Muss 2): 0-€-Bestellung (Gratisprodukt, Lead-Magnet) war vorher still „nichts zu buchen“; sie darf keine Meldung „Verkauf ohne deinen Anteil“ erzeugen.
+test('Gegenlesung A4: Digistore24 0-€-Bestellung ohne Anteil: Antwort OK, kein Beleg, keine Meldung', async () => {
+  zuruecksetzen(); cfg('19', 'ja');
+  const r = await sende(zahlung({ transaction_id: 't0', transaction_amount: '0.00', amount_vendor: '0' }));
+  assert.equal(r.status, 200); assert.equal(r.text, 'OK');
+  assert.equal(belege('digistore24_webhook').length, 0);
+  assert.equal(meldungen().length, 0);
+});
+
 // ── PayPal ───────────────────────────────────────────────────────────────────────────────────────────
 const H = () => ({ 'Content-Type': 'application/json', 'PAYPAL-AUTH-ALGO': 'SHA256withRSA', 'PAYPAL-CERT-URL': 'https://api.paypal.com/cert', 'PAYPAL-TRANSMISSION-ID': 'tid', 'PAYPAL-TRANSMISSION-SIG': 'sig', 'PAYPAL-TRANSMISSION-TIME': new Date().toISOString() });
 const cfgPP = () => config('paypal', { client_id: S('AbCdLiveClientId123'), client_secret: S('live_secret_123456'), webhook_id: S('WH-123456') }, '19');

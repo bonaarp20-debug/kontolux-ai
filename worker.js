@@ -10703,6 +10703,8 @@ async function handleDigistore24Webhook(request, url, env, cors) {
     const vendorRoh = parseFloat(fields.amount_vendor);
     if (!(Number.isFinite(vendorRoh) && vendorRoh !== 0)) {
       const kundeCent = Math.round(Math.abs(parseFloat(digistore24FieldValue(fields, 'transaction_amount', 'amount_brutto', 'amount')) || 0) * 100);
+      // Gegenlesung 06.12.: 0-€-Bestellung (Gratisprodukt) ohne Anteil: nichts zu buchen wie bisher, keine Meldung (sonst Hinweis „Verkauf ohne deinen Anteil“ für jeden Gratis-Download)
+      if (kundeCent === 0 && !((parseFloat(fields.amount_affiliate) || 0) !== 0)) return ipnOk(cors);
       const tagDigi = berlinDatumAlsString(parseDigistore24Date(digistore24FieldValue(fields, 'transaction_date', 'transaction_processed_at', 'order_date', 'payment_date')));
       const affiliate = (parseFloat(fields.amount_affiliate) || 0) !== 0;
       const mErg = await meldungSchreiben({ uid: userId, token: adminToken, meldung: meldungBauen({ art: 'anteil_fehlt', plattform: 'digistore24', ref: transactionId, bezugRef: digistore24FieldValue(fields, 'order_id'),
@@ -10715,9 +10717,12 @@ async function handleDigistore24Webhook(request, url, env, cors) {
     // A4 (Fund KU-3): Kleinunternehmer am Zahltag mit Integrationssatz 19/7: kein USt-Aufschlag auf den Verkäuferanteil, Beleg ohne USt mit Hinweis (Einstellung passt nicht zum Status).
     // Gelesen wird der Status nur bei Satz 19/7 (sonst keine zusätzliche Unteranfrage). Unbekannter Status: wie bisher.
     // Ausnahme gutschrift_mit_ust 'ja': Digistore24 hat laut Nutzer USt auf der Gutschrift ausgezahlt; dann bleibt es beim bisherigen Weg (Betrag mit USt, der Kern sperrt mit § 14c-Hinweis).
+    // Gegenlesung 06.12.: auch die Erstattung (sonst Zahlung 51,00, Erstattung 60,69: Gewinn zu niedrig). Sie folgt dem Original: Status am Bestelltag (order_date), sonst am Tag der Nachricht.
     let kuFalschSatz = false;
-    if ((mwstSettingRoh === '19' || mwstSettingRoh === '7') && !istErstattung && gutschriftMitUstWert(firestoreValue(configFields.gutschrift_mit_ust)) !== 'ja') {
-      const tagKu = berlinDatumAlsString(parseDigistore24Date(digistore24FieldValue(fields, 'transaction_date', 'transaction_processed_at', 'order_date', 'payment_date')));
+    if ((mwstSettingRoh === '19' || mwstSettingRoh === '7') && gutschriftMitUstWert(firestoreValue(configFields.gutschrift_mit_ust)) !== 'ja') {
+      const tagKu = berlinDatumAlsString(parseDigistore24Date(istErstattung
+        ? digistore24FieldValue(fields, 'order_date', 'transaction_date', 'transaction_processed_at', 'payment_date')
+        : digistore24FieldValue(fields, 'transaction_date', 'transaction_processed_at', 'order_date', 'payment_date')));
       kuFalschSatz = (await kuStatusAmTag(userId, adminToken, tagKu)).ku === true;
     }
     const mwstSetting = kuFalschSatz ? 'keine' : mwstSettingRoh;
