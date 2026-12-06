@@ -43,7 +43,7 @@ import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLese
 // NP-05/BP-13: Schreibweg v2 im Kern-Modus 'an' (steuer im selben PATCH wie die Legacy-Felder)
 import { kernEnvFuerKonto, istTestkontoUid } from './regel/kern-modus.js'; // Kern 'an' nur für Testkonten (WEBHOOK_TESTKONTEN)
 import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren, profilBereit } from './regel/schreibweg-v2.js';
-import { meldungBauen, meldungSchreiben, meldungenLesen, meldungErledigen, MELDUNG_PLATTFORMEN } from './regel/plattform-meldung.js'; // A6a (06.12.): Plattform-Meldung ohne Buchung
+import { meldungBauen, meldungSchreiben, meldungenLesen, meldungErledigen, meldungNachlieferung, MELDUNG_PLATTFORMEN } from './regel/plattform-meldung.js'; // A6a (06.12.): Plattform-Meldung ohne Buchung
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
 import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse)
 import { shopifyErstattungVorbelegung } from './regel/erstattung-anteilig.js'; // Phase 2 W8
@@ -10936,6 +10936,16 @@ async function handleDigistore24Webhook(request, url, env, cors) {
 
     if (!(belegData.betrag > 0)) return ipnOk(cors); // z.B. 0-€-Testbestellung: nichts zu buchen
 
+    // Welle A, A6a-Nachtrag S2 (06.12.): gab es zu dieser Transaktion schon eine Meldung ohne Anteil, kann der Nutzer von Hand gebucht haben. Nicht automatisch buchen, sondern Meldung
+    // „betrag_nachgeliefert“ (regel/plattform-meldung.js). Nicht als verarbeitet markiert (Wiederholung = dieselbe Meldung). Lesefehler: 500, Digistore24 wiederholt.
+    const nachDigi = await meldungNachlieferung({ uid: userId, token: adminToken, alt: { art: 'anteil_fehlt', plattform: 'digistore24', ref: transactionId, richtung: istErstattung ? 'erstattung' : 'einnahme' },
+      betragCent: Math.round(belegData.betrag * 100), waehrung: String(waehrungDigi || '').toUpperCase() || null, bezugRef: digistore24FieldValue(fields, 'order_id'),
+      tag: berlinDatumAlsString(parseDigistore24Date(digistore24FieldValue(fields, 'transaction_date', 'transaction_processed_at', 'order_date', 'payment_date'))) });
+    if (nachDigi.gefunden) {
+      console.warn('Digistore24-Webhook: Anteil nach früherer Meldung nachgeliefert, nicht automatisch gebucht', JSON.stringify({ neu: !!nachDigi.neu }), 'userId=', kurz(userId));
+      return ipnOk(cors, 200, null);
+    }
+
     belegData.dedupKey = dedupKey;
     if (digistoreTest) testBelegKennzeichnen(belegData);
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
@@ -11531,6 +11541,19 @@ async function handlePaypalWebhook(request, url, env, cors) {
 
     // Erstattung/Rückbuchung: Beleg-ID aus der Refund-ID (Gegenlesung 05.12.), damit currentDocument.exists=false atomar gegen Doppelbuchung schützt, auch bei
     // gleichzeitiger Zustellung von REFUNDED und REVERSED oder Abbruch vor dem Merker. Alte Belege (ID aus event.id) schützt bei Wiederholung der event.id-Merker.
+    // Welle A, A6a-Nachtrag S2 (06.12.): Erstattung/Rückbuchung mit Betrag zu einer Refund-ID, für die es schon eine Meldung „Rückbuchung ohne Betrag“ gibt: der Nutzer kann sie von Hand
+    // gebucht haben. Nicht automatisch buchen, sondern Meldung „betrag_nachgeliefert“; nicht als verarbeitet markiert (Wiederholung = dieselbe Meldung). Lesefehler: 500, PayPal wiederholt.
+    if (istErstattung && belegData.betrag > 0) {
+      const nachPP = await meldungNachlieferung({ uid: userId, token: adminToken, alt: { art: 'rueckbuchung_ohne_betrag', plattform: 'paypal', ref: event.resource?.id || event.id, richtung: 'erstattung' },
+        betragCent: Math.round(belegData.betrag * 100), waehrung: event.resource?.amount?.currency_code || null, bezugRef: captureBezug,
+        tag: (() => { const d = new Date(event.create_time || event.resource?.create_time || Date.now()); return berlinDatumAlsString(isNaN(d.getTime()) ? new Date() : d); })() });
+      if (nachPP.gefunden) {
+        console.warn('PayPal-Webhook: Betrag nach früherer Meldung nachgeliefert, nicht automatisch gebucht', JSON.stringify({ neu: !!nachPP.neu }), 'userId=', kurz(userId));
+        return new Response(JSON.stringify({ received: true, ignored: 'betrag_nachgeliefert_zu_pruefen' }), {
+          status: 200, headers: { ...cors, 'Content-Type': 'application/json' }
+        });
+      }
+    }
     belegData.dedupKey = rueckSchluessel || event.id;
     if (paypalTest) testBelegKennzeichnen(belegData);
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
