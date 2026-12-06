@@ -146,6 +146,15 @@ export function mollieZeilenJeSatz(payment) {
   return z;
 }
 
+// Mollie-Adapter: Sperre für Mischbestellungen (Gegenstück zu mischsatz-b.js shopifyAdapterSperre). Gebucht wird mit dem Zahltag als Leistungstag; das passt nur bei
+// Zahlarten, die vor der Lieferung bezahlt werden. Kauf auf Rechnung bzw. Ratenkauf (Klarna, Billie, in3, Riverty) und unbekannte Zahlarten: 'zahlart'. Gerade diese
+// Zahlarten verlangen bei Mollie lines (docs.mollie.com/reference/create-payment), deshalb die Liste der erlaubten statt der verbotenen Zahlarten.
+export const MOLLIE_ZAHLARTEN_VORAB = Object.freeze(['creditcard', 'paypal', 'applepay', 'ideal', 'bancontact', 'eps', 'giropay', 'sofort', 'przelewy24', 'kbc', 'belfius', 'twint', 'blik', 'trustly', 'banktransfer']);
+export function mollieAdapterSperre(payment) {
+  const m = istObjekt(payment) && typeof payment.method === 'string' ? payment.method.trim().toLowerCase() : '';
+  return MOLLIE_ZAHLARTEN_VORAB.includes(m) ? null : 'zahlart';
+}
+
 // ---------------------------------------------------------------------------------------------
 // Hilfen
 // ---------------------------------------------------------------------------------------------

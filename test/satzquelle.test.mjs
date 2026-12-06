@@ -187,6 +187,15 @@ test('Mollie lines gemischt: zwei Sätze, mit Kern aufgeteilt; 0-%-Zeile (Gutsch
   assert.equal(rb.art, 'plattform'); assert.equal(rb.ust_cent, 342); assert.equal(rb.ust_cent, Steuerkern.ustAusBrutto(2142, 1900));
 });
 
+test('Mollie-Adapter: Mischbestellung nur bei Zahlung vor der Lieferung; Klarna, Billie, fehlende Zahlart -> offen sperre_zahlart', () => {
+  const p = (method) => mollie([mollieZeile('19.00', '23.80', '3.80'), mollieZeile('7.00', '10.70', '0.70')], '34.50', method ? { method } : {});
+  assert.equal(SQ.mollieAdapterSperre(p('creditcard')), null);
+  assert.equal(SQ.mollieAdapterSperre(p('PayPal')), null);
+  for (const m of ['klarna', 'klarnapaylater', 'billie', 'in3', 'riverty', 'voucher', undefined]) assert.equal(SQ.mollieAdapterSperre(p(m)), 'zahlart', String(m));
+  assert.equal(mollieEnt(p('klarnapaylater'), { mischsatzMoeglich: true, adapterSperre: SQ.mollieAdapterSperre(p('klarnapaylater')) }).grund, 'sperre_zahlart');
+  assert.equal(mollieEnt(p('creditcard'), { mischsatzMoeglich: true, adapterSperre: SQ.mollieAdapterSperre(p('creditcard')) }).grund, 'mischsatz');
+});
+
 test('Mollie: falsche vatAmount (Rundung), Summe ungleich Zahlung, unlesbarer Satz', () => {
   assert.equal(mollieEnt(mollie([mollieZeile('19.00', '23.80', '0.70')], '23.80')).grund, 'rundung');
   assert.equal(mollieEnt(mollie([mollieZeile('19.00', '23.80', '3.80')], '25.00')).grund, 'summe', 'Zahlung enthält mehr als die lines');
