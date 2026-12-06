@@ -549,9 +549,51 @@ test('W3 Kern-Modus an: nach dem Nachtrag wird steuer neu gebildet (Drift-Wächt
     d = dekodiereFelder(docs.get(pfad));
     assert.equal(d.fremd.status, 'endgueltig', 'der Cron trägt nach');
     assert.equal(d.schema_version, 2);
-    // Der Steuerfall folgt dem Kern-Schreibweg wie bei jedem Plattformbeleg (ohne Leistungsdatum im Webhook bleibt er im Modus an UNBEKANNT, unverändert seit Stufe 1); entscheidend ist,
-    // dass steuer zu den neuen Altfeldern passt (Drift-Wächter) und den Euro-Betrag trägt
+    // A3 (06.12.): der Kursnachtrag gibt dem Kern das Rechnungs- und Leistungsdatum mit (Zahltag wie im normalen Webhook-Weg, webhookDatumFuerKern) und setzt das Altfeld datum,
+    // sonst bliebe der Beleg im Modus an UNBEKANNT / datum_fehlt und zählte nie (Sackgasse, Fund DF 2)
     assert.equal(steuerGueltig(d, id, PROFIL()).gueltig, true, 'legacy_hash passt zu den neuen Altfeldern');
     assert.equal(d.steuer.summe.brutto_cent, 5312);
+    assert.equal(d.datum, '2026-10-15', 'Altfeld datum = Zahltag (Berliner Tag)');
+    assert.equal(d.steuer.steuerfall, 'A_INLAND_19', 'nicht mehr UNBEKANNT');
+    assert.equal(d.steuer.leistung.bis, '2026-10-15');
+    const ws = K.alleWirkungen([K.belegFuerKern({ ...d, id }, PROFIL(), { regeln: { fremdwaehrung: true } }).beleg], PROFIL(), { regeln: { fremdwaehrung: true } });
+    assert.equal(ws.find((w) => w.welt === 'ust' && w.kz === 81).netto_cent, 4464, 'Kz 81 aus dem gespeicherten steuer');
+    assert.ok(ws.some((w) => w.welt === 'euer' && w.status === 'berechnet'), 'zählt in der EÜR');
+    assert.ok(!ws.some((w) => w.status && w.status !== 'berechnet' && w.status !== 'information'), 'keine offene Wirkung');
+  } finally { if (alt === undefined) delete env.STEUERKERN_MODUS; else env.STEUERKERN_MODUS = alt; }
+});
+
+test('A3 Kern-Modus an: Kursnachtrag über den Cron mit vom Nutzer gesetztem Leistungsdatum (Vorrang vor dem Zahltag) und beim Kleinunternehmer (Satz keine): kein UNBEKANNT mehr', async () => {
+  const alt = env.STEUERKERN_MODUS;
+  env.STEUERKERN_MODUS = 'an';
+  try {
+    const w = (await import('../worker.js')).default;
+    // 1. Regelbesteuert, Leistungsdatum 12.10. von Hand gesetzt, Zahlung 15.10.
+    bereit({ tabelle: TABELLE(['2026-09']) });
+    await stripeZahlung('pi_a3', 5950, 'usd');
+    const id = einnahmen()[0].id;
+    const pfad = `users/${USER}/dokumente/${id}`;
+    docs.set(pfad, { ...docs.get(pfad), ...kodiereFelder({ leistungsdatum: '2026-10-12' }) });
+    setze('config/ust_kurse_2026', TABELLE(['2026-09', '2026-10']));
+    await w.scheduled({ cron: '0 3 * * *' }, env, {});
+    let d = dekodiereFelder(docs.get(pfad));
+    assert.equal(d.fremd.status, 'endgueltig');
+    assert.equal(d.datum, '2026-10-12');
+    assert.equal(d.steuer.steuerfall, 'A_INLAND_19');
+    assert.equal(steuerGueltig(d, id, PROFIL()).gueltig, true);
+    // 2. Kleinunternehmer, Einstellung keine
+    bereit({ tabelle: TABELLE(['2026-09']), profil: PROFIL('ku'), setting: 'keine' });
+    await stripeZahlung('pi_a3k', 5000, 'usd');
+    const idk = einnahmen()[0].id;
+    setze('config/ust_kurse_2026', TABELLE(['2026-09', '2026-10']));
+    await w.scheduled({ cron: '0 3 * * *' }, env, {});
+    d = dekodiereFelder(docs.get(`users/${USER}/dokumente/${idk}`));
+    assert.equal(d.fremd.status, 'endgueltig');
+    assert.equal(d.datum, '2026-10-15');
+    assert.notEqual(d.steuer.steuerfall, 'UNBEKANNT');
+    assert.equal(steuerGueltig(d, idk, PROFIL('ku')).gueltig, true);
+    const ws = wirkungen(d, idk, PROFIL('ku'));
+    assert.ok(!ws.some((x) => x.welt === 'ust' && (x.kz === 81 || x.kz === 86)), 'keine USt beim Kleinunternehmer');
+    assert.ok(ws.some((x) => x.welt === 'euer' && x.status === 'berechnet'), 'zählt in der EÜR');
   } finally { if (alt === undefined) delete env.STEUERKERN_MODUS; else env.STEUERKERN_MODUS = alt; }
 });

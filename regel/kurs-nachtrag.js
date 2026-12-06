@@ -283,7 +283,11 @@ export async function kursNachtragFuerKonto({ uid, deps, nurId = null, mitEndgue
           v2n++;
           try { neuV2 = await deps.v2Neu(uid, id, neuDok, fs); } catch { neuV2 = null; }
         }
-        if (neuV2 && istObjekt(neuV2.steuer)) { felder.steuer = neuV2.steuer; felder.schema_version = 2; maske.push('steuer', 'schema_version'); } else maske.push('steuer', 'schema_version');
+        if (neuV2 && istObjekt(neuV2.steuer)) {
+          felder.steuer = neuV2.steuer; felder.schema_version = 2; maske.push('steuer', 'schema_version');
+          // A3: Rechnungs-/Leistungsdatum, mit dem der Kern das steuer gebildet hat (Teil des Fingerabdrucks); nur zusammen mit dem neuen steuer
+          if (typeof neuV2.datum === 'string' && Steuerkern.istDatum(neuV2.datum)) { felder.datum = neuV2.datum; maske.push('datum'); }
+        } else maske.push('steuer', 'schema_version');
       }
       const w = schreibe.aendern(k.pfad, felder, [...new Set(maske)], { updateTime: k.updateTime });
       w.update.fields.betrag = { doubleValue: felder.betrag }; // Beträge wie die Webhooks als doubleValue (auch bei ganzen Euro)

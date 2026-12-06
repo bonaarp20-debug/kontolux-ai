@@ -8312,9 +8312,15 @@ function kursNachtragDeps(env, token) {
     token, fetchFn: (...a) => fetch(...a), kv: env.PROFIL_KV,
     skrLaden: async (uid, fs) => { try { const d = await fs.get(`users/${uid}/profil/settings`); return (d && d.daten && d.daten.datev_skr) || 'SKR03'; } catch { return 'SKR03'; } },
     sachkontoFuer: (kategorie, skr) => resolveSachkonto(kategorie, skr),
+    // A3 (06.12.): wie der normale Webhook-Weg (writeBelegAsAdmin, webhookTag) bekommt der Kern das Rechnungs- und Leistungsdatum, sonst bliebe der umgerechnete Beleg im Modus 'an'
+    // UNBEKANNT / datum_fehlt (Sackgasse). Vorrang hat ein vom Nutzer gesetztes Leistungsdatum, dann ein schon gespeichertes datum, dann Bestell- bzw. Zahltag (webhookDatumFuerKern; ust_unklar
+    // ist zu diesem Zeitpunkt schon entfernt). Das Altfeld datum geht mit in den Fingerabdruck und wird nur geschrieben, wenn der Kern wirklich einen Steuerteil bildet (Rückgabe datum).
     v2Neu: async (uid, id, dok) => {
-      const e = await schreibwegV2(env, dok.quelle || 'webhook', uid, token, { ...dok, herkunft: 'plattform' }, kodiereFirestoreFelder(dok), { nieAblehnen: true, plattformDaten: dok.plattform_daten || null });
-      return e && e.steuer ? { steuer: e.steuer } : null;
+      const eigen = [dok.leistungsdatum, dok.datum].find((v) => typeof v === 'string' && istKalenderDatum(v));
+      const tag = dok.mischsatzB ? null : webhookDatumFuerKern(eigen ? { ...dok, bestelltag: eigen } : dok);
+      const dokK = tag ? { ...dok, datum: tag } : dok;
+      const e = await schreibwegV2(env, dok.quelle || 'webhook', uid, token, { ...dokK, herkunft: 'plattform', ...(tag ? { webhookTag: tag } : {}) }, kodiereFirestoreFelder(dokK), { nieAblehnen: true, plattformDaten: dok.plattform_daten || null });
+      return e && e.steuer ? { steuer: e.steuer, ...(tag ? { datum: tag } : {}) } : null;
     },
   };
 }
