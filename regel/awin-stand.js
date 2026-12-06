@@ -215,8 +215,10 @@ export function standFuerApp(stand) {
 
 // Prüft eine Zuordnung Auszahlung ↔ Beleg (Gutschrift oder Bankeingang). Beleg-Betrag in Cent (brutto, wie gebucht).
 // passt: Betrag gleich der Auszahlung, oder gleich Auszahlung × 1,19 (falls die Auszahlung ohne USt gemeldet wird; unbelegt), jeweils ±1 Cent.
+// Auszahlung in fremder Währung (Gegenlesung 06.12.2026): der Beleg steht in Euro, Kontolux rechnet nie um, also passt nichts automatisch (art 'waehrung'; nur mit Bestätigung).
 export function zuordnungPruefen(zahlung, belegCent) {
   if (!Number.isSafeInteger(belegCent)) return { passt: false, art: 'betrag_fehlt' };
+  if (typeof zahlung.w === 'string' && zahlung.w !== 'EUR') return { passt: false, art: 'waehrung' };
   if (Math.abs(belegCent - zahlung.cent) <= 1) return { passt: true, art: 'gleich' };
   if (Math.abs(belegCent - Math.round(zahlung.cent * 1.19)) <= 1) return { passt: true, art: 'plus19' };
   return { passt: false, art: 'abweichung', differenz_cent: belegCent - zahlung.cent };

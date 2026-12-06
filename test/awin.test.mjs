@@ -456,3 +456,49 @@ test('App-Ausgabe enthält keine Transaktions- oder Programmkennungen', async ()
   assert.ok(!text.includes('advertiser'));
   assert.ok(standFuerApp(leererStand(PUB, JETZT)).zahlungen.length === 0);
 });
+
+// ── Gegenlesung 06.12.2026 ───────────────────────────────────────────────────────────────
+test('Gegenlesung: Fremdwährung passt nie automatisch zu einem Euro-Beleg (nie umgerechnet), nur mit Bestätigung', async () => {
+  assert.deepEqual(zuordnungPruefen({ cent: 4000, w: 'GBP' }, 4000), { passt: false, art: 'waehrung' });
+  assert.deepEqual(zuordnungPruefen({ cent: 4000, w: 'EUR' }, 4000), { passt: true, art: 'gleich' });
+  const sz = SZENARIO();
+  sz.zahlungen = [{ paymentId: '9000002', amount: { amount: '40.00', currency: 'GBP' }, processingDate: '2026-11-01', periodEnd: '2026-10-31', paymentMethod: 'BACS' }];
+  const u = umgebung(sz);
+  await verbinde(u);
+  u.fs.setze(`users/${UID}/dokumente/gutschriftGbp`, { typ: 'rechnung_ausgehend', betrag: 40 });
+  const ab = await u.rufe({ aktion: 'zuordnen', zahlung_id: '9000002', beleg_id: 'gutschriftGbp' });
+  assert.equal(ab.status, 409);
+  assert.equal(ab.json.fehler[0].code, 'BETRAG_WEICHT_AB');
+  assert.equal(ab.json.art, 'waehrung');
+  const ok = await u.rufe({ aktion: 'zuordnen', zahlung_id: '9000002', beleg_id: 'gutschriftGbp', abweichung_bestaetigt: true });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.stand.zahlungen[0].abweichung_bestaetigt, true);
+});
+
+test('Gegenlesung: keine Weiterleitung mit dem Schlüssel (redirect manual); 3xx = unbekannte Antwort', async () => {
+  let init = null;
+  await assert.rejects(awinGet('https://api.awin.com/accounts?type=publisher', TOKEN, async (url, i) => { init = i; return new Response(null, { status: 302, headers: { Location: 'https://fremd.example/' } }); }),
+    (e) => e instanceof AwinFehler && e.art === 'AWIN_ANTWORT_UNBEKANNT' && e.status === 302 && e.wo === 'konten');
+  assert.equal(init.redirect, 'manual');
+  assert.equal(init.headers.Authorization, `Bearer ${TOKEN}`);
+  assert.ok(!JSON.stringify(init).includes('accessToken'));
+});
+
+test('Gegenlesung: Live-Test Schlüssel nur im Kopf — 401 bei Transaktionen direkt nach angenommener Kontenliste wird als Verdacht protokolliert, ohne Schlüssel in Adresse oder Log', async () => {
+  const sz = SZENARIO();
+  sz.fehler = (url) => (url.pathname.includes('/transactions/') ? new Response('{}', { status: 401 }) : null);
+  const u = umgebung(sz);
+  const logs = [];
+  const alt = { warn: console.warn, error: console.error, log: console.log };
+  console.warn = (...a) => logs.push(a.join(' ')); console.error = (...a) => logs.push(a.join(' ')); console.log = (...a) => logs.push(a.join(' '));
+  let r;
+  try { r = await verbinde(u); } finally { Object.assign(console, alt); }
+  assert.equal(r.status, 200);
+  assert.equal(r.json.abruf.fehler, 'TOKEN_UNGUELTIG');
+  const text = logs.join('\n');
+  assert.match(text, /awin_kopf_verdacht/);
+  assert.match(text, /"wo":"transaktionen"/);
+  assert.ok(!text.includes(TOKEN), 'Schlüssel nie im Log');
+  for (const a of u.awin.aufrufe) assert.ok(!a.url.includes(TOKEN) && !a.url.includes('accessToken'), 'Schlüssel nie in der Adresse');
+  assert.ok(!JSON.stringify(r.json).includes(TOKEN));
+});

@@ -89,6 +89,7 @@ export async function abrufFuerKonto({ fs, uid, token, standDok, publisherId, de
   if (grund === 'cron' && stand.warten_bis && stand.warten_bis > jetzt) return { ok: true, uebersprungen: 'warten' };
   let aufrufe = 0;
   let fehler = null;
+  let wo = null;
   const erstabruf = !stand.cursor_t;
   const lies = async (url) => { aufrufe++; return awinGet(url, token, fetchA); };
   try {
@@ -127,22 +128,23 @@ export async function abrufFuerKonto({ fs, uid, token, standDok, publisherId, de
   } catch (e) {
     if (!(e instanceof AwinFehler)) throw e;
     fehler = e.art;
+    wo = e.wo || 'sonst';
     stand.fehler = { code: e.art, am: jetzt };
     if (e.art === 'AWIN_LIMIT') stand.warten_bis = plusSek(jetzt, Math.max(LIMIT_WARTEN_MIN_SEK, e.wartenSek || 0));
     else if (e.art === 'TOKEN_UNGUELTIG' || e.art === 'KEIN_ZUGRIFF' || e.art === 'NICHT_GEFUNDEN') stand.warten_bis = plusSek(jetzt, TOKEN_FEHLER_WARTEN_SEK);
     else stand.warten_bis = null;
-    try { console.warn('awin_abruf ' + JSON.stringify({ code: e.art, status: e.status || 0, aufrufe })); } catch { /* nichts */ }
+    try { console.warn('awin_abruf ' + JSON.stringify({ code: e.art, status: e.status || 0, wo: e.wo || 'sonst', aufrufe, grund })); } catch { /* nichts */ }
   }
   stand.stand_am = jetzt;
   if (grund === 'knopf') stand.letzter_knopf = jetzt;
   try {
     await fs.commit([schreibe.setzen(standPfad(uid), stand, vorbedingungAus(standDok))]);
   } catch (e) {
-    if (e instanceof FirestoreFehler && e.art === 'konflikt') return { ok: !fehler, fehler, konflikt: true, stand }; // ein paralleler Lauf hat geschrieben: dessen Stand gilt
+    if (e instanceof FirestoreFehler && e.art === 'konflikt') return { ok: !fehler, fehler, wo, konflikt: true, stand }; // ein paralleler Lauf hat geschrieben: dessen Stand gilt
     throw e;
   }
   await meldungenSchreiben({ fs, uid, stand, heute, jetzt, fehler });
-  return { ok: !fehler, fehler, stand, aufrufe };
+  return { ok: !fehler, fehler, wo, stand, aufrufe };
 }
 
 // Meldungen „zu prüfen“ (Datenvertrag regel/plattform-meldung.js, Sammlung plattform_meldungen): Auszahlung ohne Beleg (nach 14 Tagen), Verbindung gestört
@@ -271,6 +273,9 @@ async function verbinden({ fs, uid, body, cors, deps, env, jetzt, heute }) {
   if (deps.kv) { try { await deps.kv.put(KV_PRAEFIX + uid, '1'); } catch { /* der Nutzer steht trotzdem im Stand; Knopf geht */ } }
   const standDok = altStand && altId === publisherId ? await fs.get(standPfad(uid)) : null;
   const r = await abrufFuerKonto({ fs, uid, token, standDok, publisherId, deps, jetzt, heute, grund: 'verbinden' });
+  // Live-Test (awin-api.js, accessToken): Dieselbe Kontenliste hat den Schlüssel im Kopf eben angenommen. Lehnt AWIN direkt danach mit 401 ab, liegt es eher am Weg
+  // (Kopf statt Adresse) als am Schlüssel. Nur Codes ins Log, nie Schlüssel oder Adresse.
+  if (r.fehler === 'TOKEN_UNGUELTIG') { try { console.warn('awin_kopf_verdacht ' + JSON.stringify({ wo: r.wo || 'sonst', status: 401 })); } catch { /* nichts */ } }
   return antwort({ ok: true, verbunden: true, publisher_id: publisherId, abruf: r.fehler ? { fehler: r.fehler, ...fehlerExtra(r.fehler) } : { fehler: null }, stand: standFuerApp(r.stand) }, 200, cors);
 }
 
