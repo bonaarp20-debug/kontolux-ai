@@ -228,7 +228,7 @@ export const FEATURES_PHASE2 = Object.freeze(['reise_nachbuchen', 'korrektur_gef
 // Phase-1-Nachtrag H3 (Jona 04.12.2026): Kontenliste auch für alle übrigen Schalter des Drehbuchs, damit jedes Gate erst nur für Testkonten gelten kann. Ohne Eintrag in
 // features_konten unverändert (configFuerKonto gibt dasselbe Objekt zurück); die Liste schaltet nie etwas ein. Die Kern-Optionen eines Kontos folgen ihr (kernOptionenFuerKontoLaden).
 // Gleich der Liste im Lader der App (regel/loader.js FEATURES_KONTEN, Paritätstest scripts/test-p1nachtrag-app.mjs). bericht_lesen liest nur die App.
-export const FEATURES_KONTEN_SCHALTER = Object.freeze(['integrationen_verwalten', 'fremdwaehrung_sperre', 'fremdwaehrung', 'ust_kurse', 'erstattung_korrektur', 'erstattung_altfall', 'mischsatz', 'mischsatz_b', 'bericht_lesen', 'bericht_buchen', 'bericht_zeilen_entscheiden']);
+export const FEATURES_KONTEN_SCHALTER = Object.freeze(['integrationen_verwalten', 'fremdwaehrung_sperre', 'fremdwaehrung', 'ust_kurse', 'erstattung_korrektur', 'erstattung_altfall', 'mischsatz', 'mischsatz_b', 'satz_plattform', 'bericht_lesen', 'bericht_buchen', 'bericht_zeilen_entscheiden']);
 // Kern-Wunsch W-1 (Worker-Teil, Fixrunde CU): Kontenliste für Funktionen hinter einer Kern-Option (ausland = rc_eingang). Wirkt auf die Kern-Optionen je Konto (kernOptionenFuerKontoLaden).
 // ACHTUNG Drehbuch: eine Liste für ausland erst setzen, wenn die App sie auch je Konto anwendet (A, normiereKonten/kernOptionen), sonst weichen die Kern-Optionen ab (KERN_OPTIONEN_ABWEICHUNG).
 export const FEATURES_KONTEN_OPTIONEN = Object.freeze(['ausland']);

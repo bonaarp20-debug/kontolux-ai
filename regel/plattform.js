@@ -19,6 +19,7 @@
 // Webhooks lehnen nie ab (D7): jede Funktion hier wirft nicht nach außen; Leser liefern bei Fehlern null bzw. false.
 import { erzeugeSchicht, kodiereWert } from './firestore.js';
 import { istObjekt, CONFIG_PFAD, configBereinigen, configFuerKonto, featureAktiv, FEATURE_KLAERUNGSDIALOG } from './gemeinsam.js';
+import { satzQuelleGueltig } from './satzquelle.js';
 
 export const FEATURE = 'plattform';
 export const PLATTFORM_VERSION = 1;
@@ -27,7 +28,8 @@ export const FAELLE = Object.freeze(['auslandskunde', 'inland', 'land_fehlt', 'r
 
 // Abschließende Feldlisten (Test vergleicht jedes gespeicherte Dokument rekursiv gegen diese Listen)
 export const PLATTFORM_DATEN_SCHLUESSEL = Object.freeze(['version', 'plattform', 'ref', 'fall', 'gegenpartei', 'versand_von', 'plattform_steuer',
-  'waehrung', 'waehrung_kunde', 'leistung', 'bezug', 'hinweise']);
+  'waehrung', 'waehrung_kunde', 'leistung', 'bezug', 'hinweise',
+  'satz_quelle']); // Schritt 2 (06.12.2026): Herkunft des Steuersatzes, nur bei Schalter satz_plattform (regel/satzquelle.js satzQuelleFeld, Feldliste SATZ_QUELLE_SCHLUESSEL)
 export const GEGENPARTEI_SCHLUESSEL = Object.freeze(['land', 'land_rechnung', 'land_karte', 'land_quelle', 'ust_id', 'unternehmer']);
 export const PLATTFORM_STEUER_SCHLUESSEL = Object.freeze(['quelle', 'taxes_included', 'steuer_cent', 'saetze', 'zeilen', 'positionen', 'versand', 'channel_liable', 'summe_passt', 'gutschein_hinweis']); // gutschein_hinweis: PHASE2-L2 Punkt 5 (K3-H)
 export const ZEILE_SCHLUESSEL = Object.freeze(['satz_bp', 'steuer_cent', 'titel', 'channel_liable']);
@@ -381,6 +383,9 @@ export function plattformSteuerKennzeichnen(steuer, daten) {
 const CACHE_MS = 30000;
 let cache = null;
 export function plattformCacheLeeren() { cache = null; }
+// Schritt 2 (satz_plattform): die gerade von plattformFeatureAn gelesene, bereinigte Konfiguration (ohne Kontenliste angewandt), solange sie frisch ist; sonst undefined
+// (der Aufrufer liest dann selbst). Spart die Unteranfrage, wenn der Schalter aus ist.
+export function plattformConfigAusCache(jetzt = Date.now()) { return cache && cache.bis > jetzt && cache.cfg !== undefined ? cache.cfg : undefined; }
 export async function plattformFeatureAn({ token, fetchFn, jetzt = Date.now() } = {}) {
   if (cache && cache.bis > jetzt) return cache.wert;
   let wert = false;
@@ -415,7 +420,7 @@ export async function versandFeatureAn({ token, fetchFn, uid, jetzt = Date.now()
 // Original einer Erstattung über plattform_daten.ref (eine Unteranfrage). Ergebnis { beleg_id, gegenpartei } oder null.
 // POLITUR-B: pruefe(belegId, daten) -> { ok } prüft das HMAC-Kennzeichen (regel/plattform-signatur.js). Ohne Prüfer oder bei ungültigem Kennzeichen:
 // { ungeprueft: grund } (der Aufrufer nutzt weder Land noch Beleg-ID; ein Client kann plattform_daten.ref an eigene Belege schreiben).
-export async function originalZurErstattung({ uid, token, fetchFn, ref, pruefe }) {
+export async function originalZurErstattung({ uid, token, fetchFn, ref, pruefe, mitSatz = false }) {
   if (!uid || !ref) return null;
   try {
     const fs = erzeugeSchicht({ token, fetchFn, budget: 1 });
@@ -431,7 +436,15 @@ export async function originalZurErstattung({ uid, token, fetchFn, ref, pruefe }
     if (typeof pruefe !== 'function') return { ungeprueft: 'schluessel_fehlt' };
     const p = await pruefe(belegId, d.daten);
     if (!p || p.ok !== true) return { ungeprueft: (p && p.grund) || 'signatur_ungueltig' };
-    return { beleg_id: belegId, gegenpartei: istObjekt(pd.gegenpartei) ? pd.gegenpartei : null };
+    // Schritt 2 (06.12.2026, Schalter satz_plattform): zusätzlich Satzquelle, Positionen und Betrag des Originals (nur nach geprüfter Signatur), für regel/satzquelle.js
+    // erstattungSatzEntscheiden. Nur mit mitSatz (Aufrufer mit Schalter an); ohne bleibt das Ergebnis wie bisher { beleg_id, gegenpartei }.
+    if (mitSatz !== true) return { beleg_id: belegId, gegenpartei: istObjekt(pd.gegenpartei) ? pd.gegenpartei : null };
+    const ps = istObjekt(pd.plattform_steuer) ? pd.plattform_steuer : null;
+    const betrag = Number(d.daten?.betrag);
+    return { beleg_id: belegId, gegenpartei: istObjekt(pd.gegenpartei) ? pd.gegenpartei : null,
+      satz_quelle: satzQuelleGueltig(pd.satz_quelle) ? pd.satz_quelle : null,
+      positionen: ps && Array.isArray(ps.positionen) ? ps.positionen.filter(istObjekt) : null,
+      brutto_cent: Number.isFinite(betrag) && betrag > 0 ? Math.round(betrag * 100) : null };
   } catch {
     return null;
   }
