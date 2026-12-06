@@ -120,3 +120,26 @@ test('V9 Endpunkt: Opt-in über einstellungen speichert Fassung und Zeit; danach
   assert.ok(v.j.hinweise.some((h) => h.code === 'PROFIL_UNGEPRUEFT'));
   assert.ok(Array.isArray(v.j.belege_geplant) && v.j.belege_geplant.some((b) => b.bericht_art === 'einnahme'), JSON.stringify(v.j.belege_geplant));
 });
+
+test('V9 Gegenlesung: NUR_VORSCHAU fail-closed – nach Opt-in und mit allen Schaltern schreibt keine andere Aktion für etsy etwas (kein Protokoll, kein Beleg)', async () => {
+  const CFG = { ...CONFIG_U, features: { ...CONFIG_U.features, bericht_zeilen_entscheiden: 'an', p5b_einzelruecknahme: 'an' } };
+  const H = 'a'.repeat(32);
+  const faelle = {
+    buchen: null,
+    zeile_entscheiden: { import_id: H, tag: '2026-10-14', z: H, entscheidung: { art: 'fehlt_buchen', bestaetigt: true } },
+    nachtrag: { import_id: H, tag: '2026-10-14', z: H, bestritten: false },
+    zeilen_ausnehmen: { import_id: H, tag: '2026-10-14', zeilen: [{ zeile_nr: 3, code: 'BETRAG_UNLESBAR', grund: 'datei_fehlerhaft', bestaetigt: true }] },
+    zeile_zuruecknehmen: { import_id: H, tag: '2026-10-14', z: H, bestaetigt: true },
+    auszahlung_bank: { auszahlung_ref: 'et_' + H, bank: { datum: '2026-10-17', betrag_cent: -3153, fingerabdruck: 'abc' }, zugeordnet_durch: 'nutzer', nutzer_bestaetigt: true },
+    monat_vollstaendig: { monat: '2026-10', vollstaendig: true, import_ids: [], offene_punkte_bestaetigt: true },
+    zurueckziehen: { import_id: H, tag: '2026-10-14' },
+  };
+  for (const [aktion, extra] of Object.entries(faelle)) {
+    const fs = weltE({ config: CFG }); const vorher = abbild(fs); fs.log.commits = 0;
+    const body = extra ? { aktion, anfrage_id: anfrageId('TEST_etsy_' + aktion), userId: UID, plattform: 'etsy', ...extra }
+      : anfrageE('buchen', [zeileE({ ref: 'et_TEST_0020', brutto: 2500 })], { bestaetigungen: { einnahme_fehlt: true } });
+    const r = await post(fs, body);
+    assert.ok(r.status >= 400, `${aktion}: ${r.status} ${JSON.stringify(r.j)}`);
+    assert.equal(fs.log.commits, 0, aktion); assert.equal(abbild(fs), vorher, aktion);
+  }
+});
