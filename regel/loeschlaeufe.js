@@ -96,6 +96,7 @@ export const AUFBEWAHRUNG_SAMMLUNGEN = Object.freeze([
   'plattformimporte', 'plattformpakete', 'plattformtage', 'plattformauszahlungen', 'plattformbank', // Stufe 3 (B9, Vertrag 10.7): Bericht-Import, Pakete und Index tragen aufbewahrung_bis (zehn Jahre); plattformbericht_status ist keine Buchungsunterlage
   'tageskurs_gestattung', // Integration Phase 2: Antrag/Gestattung zum Tageskurs (§ 16 Abs. 6 UStG), Nachweis zu Buchungen
   'klaerliste_kurs', 'tagesbuchungen', // Gegenlesung AR M5: Hilfslisten zu Buchungsdaten, kein Teil-Löschlauf fasst sie an; die Kontolöschung räumt sie ab
+  'elster_dateien', // ELSTER E2: Protokoll der erzeugten ELSTER-Dateien (Nachweis zu abgegebenen Meldungen), nur die Kontolöschung räumt es ab
 ]);
 // Profil-Dokumente, die zu den Buchungsdaten gehören (Firmendaten, Steuernummer, Nummernkreise, DATEV) oder die Archiv-Markierung sind
 export const AUFBEWAHRUNG_PROFIL = Object.freeze(['settings', 'steuer', 'rechnungsCounter', 'angeboteCounter', 'datevImporte', 'konto_archiv']);
