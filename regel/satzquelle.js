@@ -243,7 +243,8 @@ function waehrungFremd(waehrung, daten) {
 //   E9  Positionen vorhanden (ohne Nullzeilen):
 //        Shopify mit summe_passt ungleich true -> offen summe; positionenPruefen (summe, negativ, null_prozent, saetze); Steuerbetrag bzw. Satzliste der Plattform
 //        ungleich den Positionen -> offen widerspruch_steuerbetrag; rundungPruefen -> offen rundung
-//        ein Satz:  Einstellung 19/7 und anderer Satz -> offen satz_abweichend; 'keine' (regelbesteuert) -> offen satz_abweichend; sonst plattform einzelsatz
+//        ein Satz:  Einstellung 19/7 und anderer Satz -> offen satz_abweichend; 'keine' (regelbesteuert) -> offen satz_abweichend;
+//                   'offen'/fehlt/unbekannt -> offen keine_einstellung (Schritt 2); sonst (gleicher Satz oder 'plattform') plattform einzelsatz
 //        gemischt:  adapterSperre -> offen sperre_<code> (mwst 'gemischt'); mischsatzMoeglich false -> offen gemischt_ohne_kern (mwst 'gemischt');
 //                   sonst plattform mischsatz (kern_positionen true; Einstellung wird nicht gefragt, wie Variante B heute)
 //   E10 nur Steuerbetrag, keine Sätze (PayPal tax_total, Stripe amount_tax): Prüfsignal
@@ -325,6 +326,8 @@ function entscheiden(e) {
       const eingestellt = settingBp(mwstSetting);
       if (eingestellt && eingestellt !== bp) return offen('satz_abweichend', { saetze: posSaetze });
       if (mwstSetting === 'keine') return offen('satz_abweichend', { saetze: posSaetze }); // regelbesteuert mit Einstellung "keine": Widerspruch, nie still übernehmen
+      // Schritt 2 (06.12.2026, Entscheidungslog "Buchen nur mit Einstellung Plattformsatz übernehmen"): "Keine Angabe" ('offen', R2) und fehlende Wahl bleiben offen wie heute
+      if (!eingestellt && mwstSetting !== MWST_SETTING_PLATTFORM) return offen('keine_einstellung', { saetze: posSaetze });
       return ergebnis('plattform', 'einzelsatz', { mwst_satz: altfeld(bp), saetze: posSaetze, positionen, ...summen, hinweise });
     }
     if (adapterSperre) {

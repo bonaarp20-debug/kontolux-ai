@@ -398,7 +398,7 @@ test('originalZurErstattung: ohne mitSatz genau das bisherige Ergebnis { beleg_i
 });
 
 // ── Einstellung "plattform" in der Integrationskarte ─────────────────────────────────────────────────
-test('Einstellung "plattform": speichern nur mit Schalter und nur für Shopify/Mollie/Stripe/PayPal/Ablefy; get meldet den Block satzPlattform nur mit Schalter', async () => {
+test('Einstellung "plattform": speichern nur mit Schalter und nur für Shopify, Mollie, Ablefy im eigenen Namen; get meldet den Block satzPlattform nur mit Schalter', async () => {
   // ohne Schalter: wie ein unbekannter Wert (Teil-Speichern ignoriert ihn, alter Satz bleibt), kein Block
   einrichten({ satz: 'aus' });
   config('shopify', { webhook_secret: S(SH) }, '19');
@@ -424,10 +424,40 @@ test('Einstellung "plattform": speichern nur mit Schalter und nur für Shopify/M
   assert.equal(docs.get(`users/${USER}/webhook_secrets/digistore24`).mwst_setting.stringValue, '19');
   r = await settings({ action: 'get', plattform: 'digistore24' });
   assert.deepEqual(r.body.satzPlattform, { an: true, wertErlaubt: false });
+  // Stripe (schickt nie einen Satz): nicht wählbar
+  config('stripe', { stripe_signing_secret: S(SS) }, '19');
+  await settings({ action: 'save', plattform: 'stripe', mwstSetting: 'plattform' });
+  assert.equal(docs.get(`users/${USER}/webhook_secrets/stripe`).mwst_setting.stringValue, '19');
+  // Ablefy: im eigenen Namen ja, als Wiederverkäufer nein (auch nicht beim Wechsel des Modells mit gespeichertem 'plattform')
+  config('ablefy', { verkaufsmodell: S('reseller') }, '19');
+  await settings({ action: 'save', plattform: 'ablefy', mwstSetting: 'plattform' });
+  assert.equal(docs.get(`users/${USER}/webhook_secrets/ablefy`).mwst_setting.stringValue, '19');
+  assert.deepEqual((await settings({ action: 'get', plattform: 'ablefy' })).body.satzPlattform, { an: true, wertErlaubt: false });
+  config('ablefy', { verkaufsmodell: S('eigener_name') }, '19');
+  assert.deepEqual((await settings({ action: 'get', plattform: 'ablefy' })).body.satzPlattform, { an: true, wertErlaubt: true });
+  r = await settings({ action: 'save', plattform: 'ablefy', mwstSetting: 'plattform' });
+  assert.equal(docs.get(`users/${USER}/webhook_secrets/ablefy`).mwst_setting.stringValue, 'plattform', JSON.stringify(r.body));
+  r = await settings({ action: 'save', plattform: 'ablefy', verkaufsmodell: 'reseller' });
+  assert.equal(r.status, 400);
+  assert.equal(r.body.code, 'MWST_PFLICHT');
+  assert.equal(docs.get(`users/${USER}/webhook_secrets/ablefy`).verkaufsmodell.stringValue, 'eigener_name', 'Modellwechsel mit gespeichertem "plattform" abgelehnt');
+});
+
+test('Mollie mit Einstellung "Keine Angabe" (offen) und lines mit einem Satz: bleibt offen (keine_einstellung), nur "plattform" übernimmt', async () => {
+  for (const [setting, art] of [['offen', 'offen'], ['plattform', 'plattform']]) {
+    einrichten({ satz: 'an' });
+    config('mollie', { api_key: S('live_mollie_integrationstest') }, setting);
+    api.mollie.set('tr_o', mollieZahlung('tr_o', { lines: MOLLIE_7, betrag: '10.70' }));
+    await mollie('tr_o');
+    const e = einnahme('mollie_webhook');
+    assert.equal(sq(e).art, art, setting);
+    if (art === 'offen') { assert.equal(sq(e).grund, 'keine_einstellung'); assert.ok(e.d.buchungstext.includes(WK.SATZ_OFFEN_HINWEIS)); }
+    else assert.equal(e.d.mwst_satz, '7');
+  }
 });
 
 test('Konstanten: Plattformliste der Einstellung, Texte ohne verbotene Wörter', () => {
-  assert.deepEqual([...WK.SATZ_PLATTFORM_WERT_PLATTFORMEN], ['shopify', 'mollie', 'stripe', 'paypal', 'ablefy']);
+  assert.deepEqual([...WK.SATZ_PLATTFORM_WERT_PLATTFORMEN], ['shopify', 'mollie', 'ablefy']);
   assert.deepEqual(WK.MWST_SETTINGS_ERLAUBT, ['19', '7', 'keine', 'offen'], 'die Liste ohne Schalter bleibt');
   for (const re of [/steuerberat/i, /garant/i, /rechtssicher/i, /\bkorrekt/i]) assert.ok(!re.test(WK.HINWEIS_LAND_FEHLT_PLATTFORM));
 });

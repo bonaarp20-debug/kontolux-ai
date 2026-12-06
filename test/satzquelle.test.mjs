@@ -95,13 +95,17 @@ test('Shopify einfach 19 % mit Einstellung 19: Satz laut Plattform, Positionen u
   assert.equal(SQ.satzQuelleText(r, 'shopify'), 'Satz laut Shopify: 19 %.');
 });
 
-test('Shopify einfach 7 %: Einstellung 19 -> offen satz_abweichend; Einstellung "Plattformsatz übernehmen", "offen" oder fehlend -> 7 % laut Shopify', () => {
+test('Shopify einfach 7 %: Einstellung 19 -> offen satz_abweichend; Einstellung "Plattformsatz übernehmen" oder 7 -> 7 % laut Shopify; "offen" oder fehlend -> offen keine_einstellung (Schritt 2)', () => {
   const ab = shopEnt(shop7());
   assert.equal(ab.art, 'offen'); assert.equal(ab.grund, 'satz_abweichend'); assert.equal(ab.mwst_satz, 'keine'); assert.deepEqual(ab.saetze, [700]);
   assert.match(SQ.satzQuelleText(ab, 'shopify'), /^Steuersatz offen: Shopify meldet 7 %/);
-  for (const s of ['plattform', 'offen', undefined, '7']) {
+  for (const s of ['plattform', '7']) {
     const r = shopEnt(shop7(), { mwstSetting: s });
     assert.equal(r.art, 'plattform', String(s)); assert.equal(r.mwst_satz, '7'); assert.equal(r.ust_cent, 70);
+  }
+  for (const s of ['offen', undefined, 'quatsch']) {
+    const r = shopEnt(shop7(), { mwstSetting: s });
+    assert.equal(r.art, 'offen', String(s)); assert.equal(r.grund, 'keine_einstellung'); assert.deepEqual(r.saetze, [700]);
   }
 });
 

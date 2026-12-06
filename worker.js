@@ -8900,7 +8900,7 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         })(),
         // Schritt 2 (Schnittstelle 10-schnittstelle-satz-einbau.md): Block nur bei Schalter satz_plattform an (sonst fehlt der Schlüssel, Antwort wie vorher)
         ...await (async () => {
-          try { return (await satzPlattformWertAn(adminToken, verifiedUid)) ? { satzPlattform: { an: true, wertErlaubt: SATZ_PLATTFORM_WERT_PLATTFORMEN.includes(plattform) } } : {}; } catch { return {}; }
+          try { return (await satzPlattformWertAn(adminToken, verifiedUid)) ? { satzPlattform: { an: true, wertErlaubt: satzPlattformWertFuer(plattform, firestoreValue(fields.verkaufsmodell)) } } : {}; } catch { return {}; }
         })()
       }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
     }
@@ -9032,7 +9032,9 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
       // URL-Geheimnis, aktiv-Status, Abruf-Stand und Empfangsnachweis bleiben unberührt. Alle anderen Fälle laufen unverändert durch die Prüfungen unten.
       const keineNeuenZugangsdaten = felder.every((f) => !(typeof body[f.bodyFeld] === 'string' && body[f.bodyFeld].trim().length > 0));
       // Schritt 2: 'plattform' nur mit Schalter satz_plattform (und Feature plattform) und nur für SATZ_PLATTFORM_WERT_PLATTFORMEN; sonst wie ein unbekannter Wert (heute)
-      const satzPlattformGewaehlt = mwstSetting === MWST_SETTING_PLATTFORM && SATZ_PLATTFORM_WERT_PLATTFORMEN.includes(plattform) && await satzPlattformWertAn(adminToken, verifiedUid);
+      const satzPlattformGewaehlt = mwstSetting === MWST_SETTING_PLATTFORM && SATZ_PLATTFORM_WERT_PLATTFORMEN.includes(plattform)
+        && satzPlattformWertFuer(plattform, plattform === 'ablefy' ? (['eigener_name', 'reseller'].includes(body.verkaufsmodell) ? body.verkaufsmodell : firestoreValue((await firestoreGetDoc(docPath, adminToken))?.fields?.verkaufsmodell)) : null)
+        && await satzPlattformWertAn(adminToken, verifiedUid);
       const gewaehlterSatzGueltig = MWST_SETTINGS_ERLAUBT.includes(mwstSetting) || satzPlattformGewaehlt;
       const gewaehltesModell = body.verkaufsmodell === 'eigener_name' ? 'eigener_name' : (body.verkaufsmodell === 'reseller' ? 'reseller' : null);
       const gewaehlteGutschrift = plattform === 'digistore24' && GUTSCHRIFT_MIT_UST_WERTE.includes(body.gutschriftMitUst) ? body.gutschriftMitUst : null;
@@ -9045,7 +9047,7 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         const modellOk = plattform !== 'ablefy' || gewaehltesModell || !!firestoreValue(bf.verkaufsmodell);
         if (bestand && firestoreValue(bf.enabled) === true && alleDa && hatUrl && merchantOk && modellOk) {
           const satzNeu = gewaehlterSatzGueltig ? mwstSetting : firestoreValue(bf.mwst_setting);
-          if (!gewaehlteGutschrift && !MWST_SETTINGS_ERLAUBT.includes(satzNeu) && !(satzNeu === MWST_SETTING_PLATTFORM && SATZ_PLATTFORM_WERT_PLATTFORMEN.includes(plattform))) {
+          if (!gewaehlteGutschrift && !MWST_SETTINGS_ERLAUBT.includes(satzNeu) && !(satzNeu === MWST_SETTING_PLATTFORM && satzPlattformWertFuer(plattform, gewaehltesModell || firestoreValue(bf.verkaufsmodell)))) {
             return new Response(JSON.stringify({ error: 'Bitte wähle den Umsatzsteuersatz für diese Integration.', code: 'MWST_PFLICHT' }), { status: 400, headers: { ...cors, 'Content-Type': 'application/json' } });
           }
           // A5: Satz passt nicht zum Kleinunternehmer-Status: Kern 'an' sperrt ohne Bestätigung (satzTrotzdem), sonst Warnung in der Antwort
@@ -9108,7 +9110,7 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
       const erlaubteMwstSettings = MWST_SETTINGS_ERLAUBT;
       const bisherigesMwstSetting = firestoreValue(existing?.fields?.mwst_setting);
       // Schritt 2: ein gespeichertes 'plattform' bleibt erhalten (wirkt ohne Schalter wie "Keine Angabe"); neu wählbar nur mit Schalter (satzPlattformGewaehlt)
-      const plattformWertBehalten = bisherigesMwstSetting === MWST_SETTING_PLATTFORM && SATZ_PLATTFORM_WERT_PLATTFORMEN.includes(plattform);
+      const plattformWertBehalten = bisherigesMwstSetting === MWST_SETTING_PLATTFORM && satzPlattformWertFuer(plattform, plattform === 'ablefy' ? body.verkaufsmodell : null);
       const neuesMwstSetting = (erlaubteMwstSettings.includes(mwstSetting) || satzPlattformGewaehlt)
         ? mwstSetting
         : ((erlaubteMwstSettings.includes(bisherigesMwstSetting) || plattformWertBehalten) ? bisherigesMwstSetting : null);
@@ -9319,9 +9321,12 @@ export function mwstSettingAnwenden(belegData, mwstSetting, opts = {}) {
 
 // ── Schritt 2 (06.12.2026): Steuersatz je Plattformbeleg (Schalter satz_plattform, regel/satzquelle.js) ───────────────────────────────────────────
 // Nur mit Schalter an; aus = steuerfallFuerPlattformBeleg wie bisher (mwstSettingAnwenden). Schnittstelle zur App: docs/roadmap-endspurt/10-schnittstelle-satz-einbau.md (App-Repo).
-// Plattformen, für die die Einstellung 'plattform' ("Satz von {Plattform} übernehmen, sonst fragen") gespeichert werden darf (sie liefern plattform_daten über steuerfallFuerPlattformBeleg).
-// Digistore24 und CopeCart sind Wiederverkäufer (Kundensätze nie), SumUp hat keine Plattformdaten.
-export const SATZ_PLATTFORM_WERT_PLATTFORMEN = Object.freeze(['shopify', 'mollie', 'stripe', 'paypal', 'ablefy']);
+// Plattformen, für die die Einstellung 'plattform' ("Satz von {Plattform} übernehmen, sonst fragen") gespeichert werden darf: nur die, die heute einen Satz mitschicken
+// (Shopify, Mollie mit lines, Ablefy im eigenen Namen). Stripe (PaymentIntent ohne Steuer) und PayPal (nur Steuerbetrag als Prüfsignal) schicken nie einen Satz, dort bliebe jeder
+// Beleg offen; Digistore24, CopeCart und Ablefy im Wiederverkäufer-Modell sind Wiederverkäufer (Kundensätze nie); SumUp hat keine Plattformdaten. Gleich der App (S2-A).
+export const SATZ_PLATTFORM_WERT_PLATTFORMEN = Object.freeze(['shopify', 'mollie', 'ablefy']);
+// Ablefy nur im Verkauf im eigenen Namen (Feld verkaufsmodell der Integration bzw. die Wahl im selben Speichern)
+const satzPlattformWertFuer = (plattform, verkaufsmodell) => SATZ_PLATTFORM_WERT_PLATTFORMEN.includes(plattform) && (plattform !== 'ablefy' || verkaufsmodell === 'eigener_name');
 // Land fehlt, Satz aber von der Plattform (Gegenstück zu HINWEIS_LAND_FEHLT, das "aus der Integrationseinstellung" sagt)
 export const HINWEIS_LAND_FEHLT_PLATTFORM = 'Kundenland nicht übermittelt: Steuersatz laut Plattform.';
 
