@@ -181,6 +181,24 @@ function vermerk(heute, positionen) {
   const teile = positionen.map((p) => `${satzText(p.satz_bp)} % (${euro(p.brutto_cent)} brutto)`);
   return `Von dir bestätigt am ${datumText(heute)}: ${teile.length > 1 ? `${teile.slice(0, -1).join(', ')} und ${teile[teile.length - 1]}` : teile[0]}`;
 }
+// Endspurt H1 (Welle A, 06.12.2026): Abweichungen zur Plattform, die wirklich etwas abweichen, gleich wie die App (regel/klaerungsdialog-logik.js echteAbweichungen). Keine Abweichung:
+// gleiche Beträge je Satz, und eine 0-%-Position der Plattform, die der Nutzer als eigenen Teil (null_teil) in genau dieser Höhe bucht. Nur für den Vermerk im Buchungstext;
+// klaerung.abweichungen, Vorschau und Audit behalten die volle Liste.
+export function echteAbweichungen(liste, nullTeil) {
+  if (!Array.isArray(liste)) return [];
+  const nb = istObjekt(nullTeil) && Number.isSafeInteger(nullTeil.brutto_cent) ? nullTeil.brutto_cent : null;
+  return liste.filter((a) => {
+    if (!istObjekt(a) || !Number.isSafeInteger(a.satz_bp)) return false;
+    if (a.satz_bp === 0 && nb !== null && a.plattform_brutto_cent === nb && !(a.nutzer_brutto_cent > 0)) return false;
+    const gleich = (x, y) => (Number.isSafeInteger(x) ? x : null) === (Number.isSafeInteger(y) ? y : null);
+    return !(gleich(a.plattform_brutto_cent, a.nutzer_brutto_cent) && gleich(a.plattform_ust_cent, a.nutzer_ust_cent));
+  });
+}
+// Vermerk mit Brutto je Satz (Plattform und Nutzer), nach Satz absteigend wie die Liste
+function abweichungVermerk(echte) {
+  const teile = echte.map((a) => `${satzText(a.satz_bp)} %: Brutto laut Plattform ${Number.isSafeInteger(a.plattform_brutto_cent) ? euro(a.plattform_brutto_cent) : 'keine Angabe'}, dein Wert ${euro(Number.isSafeInteger(a.nutzer_brutto_cent) ? a.nutzer_brutto_cent : 0)}`);
+  return `abweichend von den Angaben der Plattform (${teile.join('; ')})`;
+}
 const nein = (grund, extra = {}) => ({ code: 'abgelehnt', grund, ...extra });
 // Integration (Kern-Wunsch CS S-7): Saldo der Mehrzweck-Gutscheine des Kontos, wie der Kern ihn rechnet (CX H-2):
 //  - verkauft: Belege mit Steuerfall A_GUTSCHEIN_MEHRZWECK, die der Kern als Verkauf nimmt (Tagesabschluss der Kasse …_gm, oder Rechnung/Quittung mit bestaetigung_mehrzweck
@@ -524,7 +542,8 @@ export function klaerungBauen(uid, id, dok, angaben, kontext) {
   let alt;
   if (geb) { const lf = Steuerkern.legacyFelder({ schema_version: 2, id, steuer: steuerOhne }); alt = { mwst_satz: lf.mwst_satz, betrag_netto: lf.betrag_netto }; } // Gebühr: einzelner Eingangsbeleg wie im Bericht-Plan
   else alt = Steuerkern.kassenbelegAltfelder(steuerOhne);
-  const buchungstext = [...textOhneOffenHinweis(aw ? ohneGlobalEHinweis(d.buchungstext) : d.buchungstext), aw ? `Von dir bestätigt am ${datumText(heute)}: ${awArt.text}${geVerdacht ? ' (Käufer Global-e)' : ''}` : ku ? `Von dir bestätigt am ${datumText(heute)}: als Kleinunternehmer-Einnahme gebucht. ${warn14}` : geb ? `Von dir bestätigt am ${datumText(heute)}: Gebühren ${angaben.gebuehr_steuerart === 'DE_UST_AUSGEWIESEN' ? 'mit deutscher Umsatzsteuer (19 %)' : 'ohne Umsatzsteuer (steuerfrei laut Anbieter)'}` : (nurNull ? `Von dir bestätigt am ${datumText(heute)}: ${ntArt.text}` : vermerk(heute, ergebnisPos)), ...(nt && !nurNull && !spende ? [`0-%-Teil ${euro(nt.brutto_cent)} als eigener Beleg`] : []), ...(spende ? [`davon ${euro(nt.brutto_cent)} durchlaufende Spende (zählt nicht, von dir bestätigt)`] : []), ...(einl !== null ? [`davon ${euro(einl)} mit einem schon gebuchten Gutschein bezahlt`] : []), ...(abweichungen.length ? ['abweichend von den Angaben der Plattform'] : []), ...(pdGrund ? ['Beträge von dir eingegeben'] : [])].join(' · ');
+  const abwEcht = echteAbweichungen(abweichungen, nt); // Endspurt H1
+  const buchungstext = [...textOhneOffenHinweis(aw ? ohneGlobalEHinweis(d.buchungstext) : d.buchungstext), aw ? `Von dir bestätigt am ${datumText(heute)}: ${awArt.text}${geVerdacht ? ' (Käufer Global-e)' : ''}` : ku ? `Von dir bestätigt am ${datumText(heute)}: als Kleinunternehmer-Einnahme gebucht. ${warn14}` : geb ? `Von dir bestätigt am ${datumText(heute)}: Gebühren ${angaben.gebuehr_steuerart === 'DE_UST_AUSGEWIESEN' ? 'mit deutscher Umsatzsteuer (19 %)' : 'ohne Umsatzsteuer (steuerfrei laut Anbieter)'}` : (nurNull ? `Von dir bestätigt am ${datumText(heute)}: ${ntArt.text}` : vermerk(heute, ergebnisPos)), ...(nt && !nurNull && !spende ? [`0-%-Teil ${euro(nt.brutto_cent)} als eigener Beleg`] : []), ...(spende ? [`davon ${euro(nt.brutto_cent)} durchlaufende Spende (zählt nicht, von dir bestätigt)`] : []), ...(einl !== null ? [`davon ${euro(einl)} mit einem schon gebuchten Gutschein bezahlt`] : []), ...(abwEcht.length ? [abweichungVermerk(abwEcht)] : []), ...(pdGrund ? ['Beträge von dir eingegeben'] : [])].join(' · ');
   // W6: Original gekürzt auf den Rest (betrag ist Altfeld im Fingerabdruck), Gruppe und Bestätigung als Daten am Dokument (nie im Steuerteil)
   const dokNeu = { ...(gruppe ? { betrag: restBrutto / 100, klaerung_gruppe: { ...gruppe, rolle: 'rest' } } : {}), ...spendeDok, ...(nurNull ? nullBestaetigungDok(nullBestaetigung) : {}), ...awDok,
     ...(aw && brutto !== bruttoBeleg ? { betrag: brutto / 100 } : {}), ...(aw && geVerdacht ? { global_e: { ...d.global_e, status: 'ausland_ware', ...(brutto !== bruttoBeleg ? { betrag_cent: brutto } : {}) } } : {}) };
