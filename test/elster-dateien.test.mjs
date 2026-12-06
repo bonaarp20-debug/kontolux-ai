@@ -15,11 +15,11 @@ const ANDERE = 'nutzerElster00000000000002';
 const SHA = 'ab'.repeat(32);
 const JETZT = '2026-12-06T09:30:00.000Z';
 const deps = (fs, extra = {}) => ({ fetchFn: fs.fetchFn, adminToken: async () => 't', jetzt: () => JETZT, heute: () => '2026-12-06', ...extra });
-const an = (fs, konten) => fs.setze('config/features', { kern_max: 'an', features: { elster_dateien: 'an' }, ...(konten ? { features_konten: { elster_dateien: konten } } : {}) });
+const an = (fs, konten) => fs.setze('config/features', { kern_max: 'an', features: { elster_dateien: 'an', elster_zm_datei: 'an', elster_oss_datei: 'an' }, ...(konten ? { features_konten: { elster_dateien: konten } } : {}) });
 const eintrag = (extra = {}) => ({
   aktion: AKTION_EINTRAGEN, anfrage_id: 'elster-0000001', art: 'zm', zeitraum: '2026-Q4', formularjahr: 2026, korrektur: false, datei_sha256: SHA,
   dateiname: `kontolux-zm-2026-Q4-${SHA.slice(0, 8)}.csv`, groesse: 180, kern_version: '2026.12.11-30', modul_version: 'elster-zm-1', format_stand: 'zm-v3.2.1',
-  werte: { zeilen: [{ ustid: 'FR12345678901', summe: 2000, art: 'S' }], summe_cent: 200000 }, stnr_pseudonym: 'cd'.repeat(32), ...extra,
+  werte: { zeilen: 1, summe_cent: 200000, summe_euro: 2000, land_FR_euro: 2000 }, stnr_pseudonym: 'cd'.repeat(32), ...extra,
 });
 const rufe = async (fs, body, uid = UID, d = {}) => { const r = await regelElsterDateien({ userId: uid, ...body }, {}, {}, deps(fs, d)); return { status: r.status, json: await r.json() }; };
 const ID = idFuer('zm', '2026-Q4', SHA);

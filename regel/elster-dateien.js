@@ -12,6 +12,7 @@
 // FEATURES_KONTEN_NAMEN). Datenschutz: NIE Steuernummer, Name oder eigene USt-IdNr. Jeder Text in der Anfrage, der wie eine Steuernummer aussieht, wird mit
 // STNR_VERBOTEN abgelehnt; die Nummer steht nur als gesalzener Hash (stnr_pseudonym, Salz liegt nur in profil/elster, das der Worker nie liest). Kein Log mit
 // Inhalten. Dokument unveränderlich bis auf abgegeben_am (einmal). Aufbewahrung zehn Jahre ab Ende des Erzeugungsjahres (konservativ, Rechtsfrage R5).
+// E3 (06.12.2026): ZM- und OSS-Dateien brauchen zusätzlich ihren Schalter (ART_FEATURES, eigene Kontenliste fail-closed); werte nur aus der festen Liste WERTE_FELDER.
 // Unteranfragen: config (1), Dokument (1), commit (1) = 3; Liste: config 0, Seiten bis 20.
 import {
   antwort, fehlerAntwort, featureAusAntwort, grundpruefung, istObjekt, nurSchluessel, CONFIG_PFAD, configBereinigen, featureAktiv,
@@ -30,6 +31,15 @@ export const MAX_ZEICHEN = 30000;
 export const WERTE_MAX_ZEICHEN = 20000;
 export const LISTE_MAX = 500;
 export const DATEI_MAX_BYTES = 5 * 1024 * 1024;
+// ELSTER E3 (06.12.2026): eigener Schalter je Dateiart (fehlt = aus, eigene Kontenliste fail-closed), zusätzlich zu elster_dateien. Nur App-Schalter; hier wirken sie als
+// zweite Sicherung, damit eine ZM- oder OSS-Datei nie protokolliert wird, wenn die Funktion für das Konto aus ist.
+export const ART_FEATURES = Object.freeze({ zm: 'elster_zm_datei', oss: 'elster_oss_datei' });
+// Feste Liste erlaubter Felder in werte je Dateiart (Gegenlesung E2: „nur Kennzahl -> Cent“). Gleich App regel/elster-werte.js WERTE_FELDER (Paritätstest der App
+// scripts/test-elster-e3-protokoll.mjs). Für ustva/kasse folgt die Liste mit E4/E8; bis dahin gilt dort nur werteFehler.
+export const WERTE_FELDER = Object.freeze({
+  zm: /^(zeilen|summe_cent|summe_euro|land_[A-Z]{2}_euro)$/,
+  oss: /^(zeilen|zahlbetrag_cent|summe_bemessung_cent|summe_steuer_cent|land_[A-Z]{2}_(steuer|berichtigung)_cent)$/,
+});
 
 export const ARTEN = Object.freeze({
   ustva: Object.freeze({ endung: 'xml', zeitraum: /^\d{4}-(0[1-9]|1[0-2]|Q[1-4])$/ }),
@@ -60,11 +70,11 @@ export function aufbewahrungBis(erzeugtAmIso) {
 }
 
 // Schalter mit eigener, fail-closed Kontenliste (wirkt auch, solange gemeinsam.js den Namen noch nicht in FEATURES_KONTEN_NAMEN führt)
-export function elsterAktivFuerKonto(rohConfig, uid) {
+export function elsterAktivFuerKonto(rohConfig, uid, feature = FEATURE) {
   const cfg = configBereinigen(rohConfig);
-  if (!featureAktiv(cfg, FEATURE)) return false;
+  if (!featureAktiv(cfg, feature)) return false;
   const k = istObjekt(rohConfig) && istObjekt(rohConfig.features_konten) ? rohConfig.features_konten : null;
-  if (k && Object.hasOwn(k, FEATURE)) return kontoAufListe(k[FEATURE], uid);
+  if (k && Object.hasOwn(k, feature)) return kontoAufListe(k[feature], uid);
   if (istObjekt(rohConfig) && rohConfig.features_konten !== undefined && !istObjekt(rohConfig.features_konten)) return false; // kaputte Liste = niemand
   return true;
 }
@@ -114,16 +124,31 @@ export function eintragFehler(b) {
   if (typeof b.modul_version !== 'string' || !VERSION.test(b.modul_version)) return 'VERSION_UNGUELTIG';
   if (typeof b.format_stand !== 'string' || !VERSION.test(b.format_stand)) return 'VERSION_UNGUELTIG';
   if (typeof b.stnr_pseudonym !== 'string' || !HEX64.test(b.stnr_pseudonym)) return 'PSEUDONYM_UNGUELTIG';
-  return werteFehler(b.werte === undefined ? {} : b.werte);
+  const wf = werteFehler(b.werte === undefined ? {} : b.werte);
+  if (wf) return wf;
+  return Object.hasOwn(WERTE_FELDER, b.art) ? werteListeFehler(b.art, b.werte === undefined ? {} : b.werte) : null;
 }
 
-async function konfigAktiv(fs, uid) {
+// E3: werte einer Dateiart mit fester Liste: flach, nur erlaubte Felder, nur ganze Zahlen
+export function werteListeFehler(art, werte) {
+  const muster = WERTE_FELDER[art];
+  if (!muster || !istObjekt(werte)) return 'WERTE_UNGUELTIG';
+  for (const [k, v] of Object.entries(werte)) {
+    if (!muster.test(k)) return 'WERTE_FELD_UNERLAUBT';
+    if (!Number.isSafeInteger(v)) return 'WERTE_UNGUELTIG';
+  }
+  return null;
+}
+
+async function konfigAktiv(fs, uid, art) {
   const cfg = await fs.get(CONFIG_PFAD);
-  return elsterAktivFuerKonto(cfg ? cfg.daten : null, uid);
+  const roh = cfg ? cfg.daten : null;
+  if (!elsterAktivFuerKonto(roh, uid)) return false;
+  return Object.hasOwn(ART_FEATURES, art) ? elsterAktivFuerKonto(roh, uid, ART_FEATURES[art]) : true;
 }
 
 async function eintragen(body, fs, uid, zeit, cors) {
-  if (!(await konfigAktiv(fs, uid))) return featureAusAntwort(cors);
+  if (!(await konfigAktiv(fs, uid, typeof body.art === 'string' ? body.art : null))) return featureAusAntwort(cors);
   const fehler = eintragFehler(body);
   if (fehler) return fehlerAntwort(400, fehler, cors);
   const id = idFuer(body.art, body.zeitraum, body.datei_sha256);
