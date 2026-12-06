@@ -33,7 +33,9 @@ globalThis.fetch = async (input, init = {}) => {
 const worker = (await import(process.env.DATEV_WORKER || '../worker.js')).default;
 
 let aufrufNr = 0;
-async function exportiere(belege, { skr = 'SKR03', ku = false, profil = REGEL, jahr = 2026 } = {}) {
+// A2 (06.12.): der Export nimmt den Status je Beleg aus dem bestätigten Steuerprofil; ku: true heißt daher auch ein Profil mit Status ku (Profilfeld und Profil stimmen überein wie in der App)
+const KU_PROFIL = { ...REGEL, status_verlauf: [{ gueltig_ab: '2024-01-01', status: 'ku', grund: 'beginn' }] };
+async function exportiere(belege, { skr = 'SKR03', ku = false, profil = ku ? KU_PROFIL : REGEL, jahr = 2026 } = {}) {
   const f = fakeFirestore();
   aktuellesFs = f;
   if (profil) f.setze(`users/${UID}/steuerprofil/aktuell`, profil);

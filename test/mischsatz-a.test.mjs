@@ -279,6 +279,38 @@ for (const plattform of [false, true]) {
   });
 }
 
+// A4 (06.12.): Mollie meldet in lines genau EINEN Satz, der von der Einstellung abweicht: Beleg offen wie Shopify (satzAbweicht), nur mit lines und Schalter mischsatz
+test('A4 Erkennung Mollie: Sätze aus lines (mollieSaetze), Zeilen ohne Betrag oder ohne Satz zählen nicht', () => {
+  assert.deepEqual(WK.mollieSaetze({ lines: [zeile('7.00', '10.70', '0.70'), zeile('7.00', '5.35', '0.35')] }), [700]);
+  assert.deepEqual(WK.mollieSaetze({ lines: [zeile('19.00', '23.80', '3.80'), zeile('7.00', '0.00', '0.00')] }), [1900]);
+  assert.deepEqual(WK.mollieSaetze({ lines: [{ totalAmount: { value: '5.00' } }] }), []);
+  assert.deepEqual(WK.mollieSaetze({}), []);
+});
+for (const plattform of [false, true]) {
+  test(`A4 Mollie Schalter an, plattform ${plattform ? 'an' : 'aus'}: Einstellung 19, lines nur 7 % (und Einstellung 7, lines nur 19 %; 0 % bei 19): Beleg offen mit Hinweis, keine Kategorie`, async () => {
+    for (const [setting, lines] of [['19', [zeile('7.00', '34.50', '2.26')]], ['7', [zeile('19.00', '34.50', '5.51')]], ['19', [zeile('0.00', '34.50', '0.00')]]]) {
+      const r = await mollieSenden('tr_abw_' + setting + lines[0].vatRate, lines, setting, { plattform });
+      assert.equal(r.status, 200, r.text);
+      const b = belege('mollie_webhook')[0];
+      assert.deepEqual([w(b, 'mwst_satz'), b.kategorie], ['keine', undefined], `${setting}/${lines[0].vatRate}`);
+      assert.ok(!w(b, 'sachkonto'));
+      assert.ok(w(b, 'buchungstext').includes(WK.SATZ_ABWEICHT_HINWEIS), w(b, 'buchungstext'));
+    }
+  });
+  test(`A4 Mollie Rückfall (plattform ${plattform ? 'an' : 'aus'}): passender Satz, ohne lines, Kleinunternehmer, Schalter aus: wie bisher`, async () => {
+    await mollieSenden('tr_abw_p', [zeile('7.00', '34.50', '2.26')], '7', { plattform });
+    let b = belege('mollie_webhook')[0];
+    assert.deepEqual([w(b, 'mwst_satz'), w(b, 'kategorie')], ['7', 'Einnahmen 7%']);
+    await mollieSenden('tr_abw_k', [zeile('19.00', '34.50', '5.51')], 'keine', { plattform });
+    b = belege('mollie_webhook')[0];
+    assert.deepEqual([w(b, 'mwst_satz'), w(b, 'kategorie')], ['keine', 'Einnahmen steuerfrei']);
+    await mollieSenden('tr_abw_s', [zeile('7.00', '34.50', '2.26')], '19', { plattform, schalter: false });
+    b = belege('mollie_webhook')[0];
+    assert.deepEqual([w(b, 'mwst_satz'), w(b, 'kategorie')], ['19', 'Einnahmen 19%']);
+    assert.ok(!w(b, 'buchungstext').includes(WK.SATZ_ABWEICHT_HINWEIS));
+  });
+}
+
 test('Mollie Mischbestellung in Fremdwährung (USD), Schalter an: Fremdwährungsweg (Satz offen), kein Mischsatz-Hinweis', async () => {
   await mollieSenden('tr_misch5', MOLLIE_MISCH(), '19', { waehrung: 'USD' });
   const b = belege('mollie_webhook')[0];

@@ -353,7 +353,15 @@ function vorschlagAusAufteilung(ks, cent, a, fruehere) {
   return Steuerkern.korrekturVorschlag(ks, cent, { verteilung: 'positionen', positionen, fruehere });
 }
 
-export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, bezugRef, orig, erst, felder, zeit, basis, optionen = {}, fremdErst = null, duplikatModus = 'hart', anteilig = null, vonHand = false }) {
+// A6b (gemeinsam neu aufteilen, regel/erstattung-zuordnen.js): fruehereAnpassen { ohne: [IDs], ersetze: { ID: neue Daten } } ändert die Liste der früheren Erstattungen zu diesem Original:
+// ohne = die zweite Erstattung zählt beim Bau der ersten nicht mit (Rest je Satz ohne beide); ersetze = beim Bau der zweiten zählt die erste mit ihrem NEUEN Steuerteil (Summenprobe über alle).
+export function fruehereAnwenden(liste, anpassen) {
+  if (!istObjekt(anpassen)) return liste;
+  const ohne = new Set(Array.isArray(anpassen.ohne) ? anpassen.ohne : []);
+  const ersetze = istObjekt(anpassen.ersetze) ? anpassen.ersetze : {};
+  return liste.filter((f) => !ohne.has(f.id)).map((f) => (Object.hasOwn(ersetze, f.id) && istObjekt(ersetze[f.id]) ? { id: f.id, daten: ersetze[f.id] } : f));
+}
+export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, bezugRef, orig, erst, felder, zeit, basis, optionen = {}, fremdErst = null, duplikatModus = 'hart', anteilig = null, vonHand = false, fruehereAnpassen = null }) {
   const od = orig.daten;
   // Phase 2 W6 (K3, BP 3.6, E-K3-4 b): ein Teil einer aufgeteilten Bestellung (klaerung_gruppe, jeder Wert) wird nicht automatisch gemindert, bis P4 die Zuordnung je Teil kann.
   // Sonst träfe eine Teilerstattung des Gutschein-Teils die 19-%-Ware (zu niedrige Umsatzsteuer). Die Erstattung bleibt ohne Bezug (Umsatzsteuer zu hoch, nie zu niedrig).
@@ -400,7 +408,7 @@ export async function korrekturBauen({ fs, uid, profil, docId, tag, cent, art, b
   if (Steuerkern.statusAm(profil, origTag).status !== sollStatus || Steuerkern.statusAm(profil, tag).status !== sollStatus) return { grund: 'status_nicht_regel' };
   const origCent = eur(od.betrag);
   if (origCent === null || origCent <= 0) return { grund: 'original_satz_unklar' };
-  const fruehere = await fruehereErstattungen(fs, uid, orig.id, docId);
+  const fruehere = fruehereAnwenden(await fruehereErstattungen(fs, uid, orig.id, docId), fruehereAnpassen);
   const eigeneRef = istObjekt(basis) && typeof basis.plattform_ref === 'string' && basis.plattform_ref ? basis.plattform_ref : null;
   let duplikatEinstufung = null; // BB-M1: Einstufung des Verdachts, den der Nutzer mit duplikat_bestaetigt übergangen hat (nur Modus 'bestaetigt'), für das Audit
   if (!fremdErst) { // AV-M2 / A-1: dieselbe Erstattung nicht zweimal zuordnen; ohne Referenz (echte Altfälle) nur als Rückfrage (Modus rueckfrage), Webhook und Nachbau bleiben streng wie bisher

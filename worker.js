@@ -32,6 +32,7 @@ import { datevOssPlanLaden, datevOssVorbereiten, datevOssBuchungen } from './reg
 import { rechnungsnrDuplikat, rechnungsnrAbfragen, RECHNUNGSNR_DUPLIKAT_WARNUNG } from './regel/duplikat.js'; // Kassen-P0 0.5(c); O11 N2 Varianten; O12a N1 gemeinsame Abfragen
 import { datevMischsatzGruppen, datevKorrekturGruppen, KORREKTUR_BELEG_ARTEN } from './regel/datev-mischsatz.js'; // Branch datev-mischsatz: Belege mit mehreren Steuersätzen je Satz buchen
 import { dekodiereFelder as datevDekodiereFelder } from './regel/firestore.js';
+import { datevKuStatus, datevStatusTag } from './regel/datev-ku-status.js'; // A2 (06.12.): Kleinunternehmer-Status je Beleg nach Belegdatum
 import { abfrageStrom, batchGetStrom, lesenMitEinerWiederholung, StromAbbruch } from './regel/firestore-strom.js'; // O18a M1: Fehlerelemente im Antwortstrom von runQuery/batchGet brechen ab (fail-closed)
 import { DOK_VOLL_MAX, DOK_VORAB_SEITE, DOK_VORAB_FELDER, datevNachName, datevDokId, datevBelegDatum, datevJahrNamen, datevSatzJeQuelle, datevBelegIdZuNr, datevBerichtNummern } from './regel/datev-lesen.js'; // W3 DATEV: Belege nur für das Exportjahr lesen
 import { DATEV_KASSE_KONTEN, KASSE_UMSATZ_STEUERFAELLE, KASSE_DURCHLAUF_KONTO, KASSE_ERLOES_0_KONTO, KASSE_MEHRZWECK_KONTO, kassenKontoWahl, istKasseTagesbeleg, kasseBelegPlan, kasseBewegungBuchung, kasseBewegungOhneBuchung, kasseGeldtransitGegenbein, kasseTagesPosten, istSumupBarbeleg, sumupKasseWahl } from './regel/datev-kasse.js'; // Kassenbuch P1b-5: DATEV-Kassenzweig
@@ -40,7 +41,8 @@ import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLese
 // BP-13: Sammlungen der Regelbesteuerung im Löschlauf/Archiv/Export samt Unterkollektionen (verlauf, versionen)
 // NP-05/BP-13: Schreibweg v2 im Kern-Modus 'an' (steuer im selben PATCH wie die Legacy-Felder)
 import { kernEnvFuerKonto, istTestkontoUid } from './regel/kern-modus.js'; // Kern 'an' nur für Testkonten (WEBHOOK_TESTKONTEN)
-import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren } from './regel/schreibweg-v2.js';
+import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren, profilBereit } from './regel/schreibweg-v2.js';
+import { meldungBauen, meldungSchreiben, meldungenLesen, meldungErledigen, MELDUNG_PLATTFORMEN } from './regel/plattform-meldung.js'; // A6a (06.12.): Plattform-Meldung ohne Buchung
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
 import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse)
 import { shopifyErstattungVorbelegung } from './regel/erstattung-anteilig.js'; // Phase 2 W8
@@ -4356,7 +4358,7 @@ async function handleDeleteAccountData(body, env, cors = {}) {
 // bleibt das Konto aktiv und der Nutzer kann es erneut versuchen.
 // Das Aufbewahrungsdatum ist konservativ: Ende des Jahres der Sperre plus 10 Jahre. Ein späterer
 // Purge-Lauf muss je Beleg gegen das Belegdatum prüfen (Stichtag mit dem Steuerberater abstimmen).
-const ARCHIV_LOESCHEN_COLLECTIONS = ['eigenefristen', 'absender_kategorien', 'webhook_secrets', 'webhook_processed', 'plattformbericht_status']; // plattformbericht_status (Stufe 3, B9): Einwilligung zur Erinnerungsmail, Merker, Einstellungen: keine Buchungsunterlage, geht mit der Kontolöschung (AY B-N10)
+const ARCHIV_LOESCHEN_COLLECTIONS = ['eigenefristen', 'absender_kategorien', 'webhook_secrets', 'webhook_processed', 'plattformbericht_status', 'plattform_meldungen']; // plattform_meldungen (A6a, 06.12.): Hinweise ohne Buchung, keine Unterlage; plattformbericht_status (Stufe 3, B9): Einwilligung zur Erinnerungsmail, Merker, Einstellungen: keine Buchungsunterlage, geht mit der Kontolöschung (AY B-N10)
 
 // Löscht viele Dokumente mit EINER Anfrage (batchWrite, bis 500 je Aufruf). Einzelne DELETE-Aufrufe zählen je als Unteranfrage;
 // auf dem Free-Plan von Cloudflare sind nur 50 je Aufruf erlaubt, ein Konto mit vielen Dokumenten ließ sich so nicht löschen.
@@ -5068,6 +5070,43 @@ function isKleinunternehmer(profilFields) {
   return v === true || v === 'ja' || (typeof v === 'string' && v.startsWith('Ja'));
 }
 
+// A4/A5 (06.12.): Kleinunternehmer am Tag? { ku: true | false | null (unbekannt), quelle: 'steuerprofil' | 'profilfeld' | null }. Bestätigtes Steuerprofil (Kern statusAm)
+// geht vor, sonst das Profilfeld kleinunternehmer (heutiger Stand); fehlt beides oder ist es nicht lesbar: null. Wirft nie. Höchstens zwei Lesezugriffe.
+async function kuStatusAmTag(userId, token, tag) {
+  try {
+    const sp = await firestoreGetDoc(`users/${userId}/steuerprofil/aktuell`, token);
+    const p = sp && sp.fields ? datevDekodiereFelder(sp.fields) : null;
+    if (profilBereit(p)) {
+      const st = Steuerkern.statusAm(p, tag).status;
+      if (st === 'ku' || st === 'regel') return { ku: st === 'ku', quelle: 'steuerprofil' };
+    }
+  } catch { /* Rückfall Profilfeld */ }
+  try {
+    const d = await firestoreGetDoc(`users/${userId}/profil/settings`, token);
+    const v = firestoreValue(d?.fields?.kleinunternehmer);
+    if (v === undefined || v === null || v === '') return { ku: null, quelle: null };
+    return { ku: isKleinunternehmer(d.fields), quelle: 'profilfeld' };
+  } catch { return { ku: null, quelle: null }; }
+}
+
+// A5 (06.12.): Passt die Satzwahl einer Integration zum Kleinunternehmer-Status (heute)? null = passt oder unbekannt; sonst das Antwortfeld satzWarnung
+// (Datenvertrag docs/roadmap-endspurt/04-schnittstelle-A6a-A5.md im App-Repo). sperre: Kern-Modus 'an' für das Konto (Speichern nur mit satzTrotzdem).
+export const SATZ_WARNUNG_TEXTE = Object.freeze({
+  KU_MIT_SATZ: 'Du bist laut deinem Steuerprofil Kleinunternehmer und weist keine Umsatzsteuer aus. Mit diesem Satz würde Kontolux Umsatzsteuer auf deine Einnahmen rechnen. Wähle „Kleinunternehmer (keine)“, außer du weißt, dass dein Status sich geändert hat.',
+  REGEL_OHNE_UST: 'Du bist laut deinem Steuerprofil regelbesteuert. Ohne Satz würde Kontolux deine Einnahmen ohne Umsatzsteuer buchen, du schuldest sie aber. Wähle den Satz deiner Verkäufe (19 % oder 7 %) oder „Keine Angabe“, dann fragt Kontolux je Beleg.',
+});
+async function satzWarnungFuer(env, userId, token, satz, bestaetigt) {
+  if (!['19', '7', 'keine'].includes(satz)) return null;
+  const st = await kuStatusAmTag(userId, token, berlinDatumAlsString());
+  if (st.ku === null) return null;
+  const code = st.ku && (satz === '19' || satz === '7') ? 'KU_MIT_SATZ' : (!st.ku && satz === 'keine' ? 'REGEL_OHNE_UST' : null);
+  if (!code) return null;
+  return { code, status: st.ku ? 'ku' : 'regel', satz, quelle: st.quelle, sperre: steuerkernModus(env, userId) === 'an', bestaetigt: bestaetigt === true, text: SATZ_WARNUNG_TEXTE[code] };
+}
+function satzWarnungSperrAntwort(cors, warnung) {
+  return new Response(JSON.stringify({ error: warnung.text, code: 'SATZ_PASST_NICHT_ZUM_STATUS', satzWarnung: warnung }), { status: 409, headers: { ...cors, 'Content-Type': 'application/json' } });
+}
+
 // Steuerschlüssel für den DATEV-Export (Korrektur 2026-09-26): DATEV-Automatikkonten rechnen die
 // Steuer selbst — auf ihnen darf kein Steuerschlüssel stehen (DATEV-Kontenbeschriftung "AV/AM").
 // Vorher bekam z.B. jede Einnahme auf 8400 den Schlüssel 9 (= VORsteuer 19 %). Jetzt:
@@ -5393,19 +5432,23 @@ async function handleDatevExport(body, env, cors = {}) {
     // (für die Debitorennummer im Feld "Diverse Adressnummer") parallel laden.
     let dokDocs; let vorabDocs = null; let kundenDocs = null;
     const lesenZeitraum = lesemodus === 'zeitraum';
-    let profilRes;
+    let profilRes; let steuerprofilRes = null;
+    // A2: Steuerprofil (Statusverlauf Kleinunternehmer/Regel) für den Status je Beleg; Lesefehler = Rückfall auf das Profilfeld (wie bisher)
+    const steuerprofilLesen = () => fetch(`${base}/steuerprofil/aktuell`, { headers: { 'Authorization': `Bearer ${authHeader}` } }).catch(() => null);
     if (lesemodus === 'zeitraum') {
       let zeitraum;
-      [profilRes, zeitraum] = await Promise.all([
+      [profilRes, zeitraum, steuerprofilRes] = await Promise.all([
         fetch(`${base}/profil/settings`, { headers: { 'Authorization': `Bearer ${authHeader}` } }),
-        datevDokumenteZeitraum(base, userId, jahr, authHeader)
+        datevDokumenteZeitraum(base, userId, jahr, authHeader),
+        steuerprofilLesen()
       ]);
       dokDocs = zeitraum.dokDocs; vorabDocs = zeitraum.vorab;
     } else {
-      [profilRes, dokDocs, kundenDocs] = await Promise.all([
+      [profilRes, dokDocs, kundenDocs, steuerprofilRes] = await Promise.all([
         fetch(`${base}/profil/settings`, { headers: { 'Authorization': `Bearer ${authHeader}` } }),
         firestoreListAll(`${base}/dokumente`, authHeader),
-        firestoreListAll(`${base}/kunden`, authHeader)
+        firestoreListAll(`${base}/kunden`, authHeader),
+        steuerprofilLesen()
       ]);
     }
 
@@ -5443,7 +5486,15 @@ async function handleDatevExport(body, env, cors = {}) {
     for (const kDoc of kundenDocs || []) kundeEintragen(kDoc); // Zeitraum-Modus: nur die referenzierten Kunden, nach dem Nachladen der Originale (unten)
 
     const profilFields = profilRes.ok ? ((await profilRes.json()).fields || {}) : {};
-    const kleinunternehmer = isKleinunternehmer(profilFields);
+    // A2 (Fund KU-1): Kleinunternehmer-Status je Beleg am maßgeblichen Tag (Leistungs-, sonst Rechnungs-, sonst Zahltag) aus dem bestätigten Steuerprofil (Kern statusAm).
+    // Ohne bestätigtes Profil oder ohne Status für den Tag: das Profilfeld kleinunternehmer (heutiger Stand) wie bisher für alle Belege.
+    let steuerprofilDaten = null;
+    try { if (steuerprofilRes && steuerprofilRes.ok) steuerprofilDaten = datevDekodiereFelder((await steuerprofilRes.json()).fields || {}); } catch { steuerprofilDaten = null; }
+    const kuStatus = datevKuStatus(steuerprofilDaten, isKleinunternehmer(profilFields));
+    const kuFuerFelder = (f, belegDatumF) => {
+      const st = f && f.steuer ? datevDekodiereFelder({ steuer: f.steuer }).steuer : null;
+      return kuStatus.kuAm(datevStatusTag({ steuer: st, leistungsdatum: firestoreValue(f && f.leistungsdatum), datum: firestoreValue(f && f.datum), bezahlt_am: firestoreValue(f && f.bezahlt_am) }, belegDatumF));
+    };
     // Default = Istversteuerung, siehe Onboarding/Einstellungen ("versteuerungsart"-Feld,
     // Standard für die meisten Selbstständigen unter 800.000€ Vorjahresumsatz).
     const istSollversteuerung = (firestoreValue(profilFields.versteuerungsart) || '').toString().startsWith('Soll');
@@ -5971,10 +6022,11 @@ async function handleDatevExport(body, env, cors = {}) {
           // A-N4: Import-Konto des Originals gilt auch für die Gegenbuchung; Kleinunternehmer nach Profil (wie das Original im selben Stapel) mit einer Zeile ohne Satz
           const impKonto = firestoreValue(of.datev_konto) || '';
           const impGilt = impKonto && (firestoreValue(of.datev_skr) || '') === skr && (firestoreValue(of.datev_kategorie_import) || '') === katOrig;
-          const einSatz = kleinunternehmer || kg.ku === true;
+          const kuOrig = kuFuerFelder(of, rzDatum); // A2: die Gegenbuchung folgt dem Status des Originals an dessen Tag (wie das Original im Stapel)
+          const einSatz = kuOrig || kg.ku === true;
           const gruppenListe = einSatz ? [{ satz: 'keine', brutto_cent: kg.rueckzahlung_cent }] : kg.gruppen;
           bucheGruppen({
-            gruppen: gruppenListe, korrektur: true, ku: kleinunternehmer, istEinnahme: origEinnahme,
+            gruppen: gruppenListe, korrektur: true, ku: kuOrig, istEinnahme: origEinnahme,
             // G3-N5: das Import-Konto nur bei einer Gruppe (sonst bekäme der 7-%-Anteil ohne Schlüssel auf einem Automatikkonto 19 %)
             kategorie: katOrig, importKonto: impGilt && gruppenListe.length === 1 ? impKonto : '', belegDatum: rzDatum, belegfeld1: nr,
             textBasis: freiOrig ? `${basisOrig} ${freiOrig}`.trim() : basisOrig,
@@ -6017,6 +6069,7 @@ async function handleDatevExport(body, env, cors = {}) {
       if (String(belegDatum.getFullYear()) !== String(jahr) && !(kasseMarke && kasseMarke.stornoImJahr)) continue; // stornierte Kassenausgabe aus dem Vorjahr: Gegenbuchung dieses Jahres
 
       if (!bezahlt) { skippedUnpaid++; continue; }
+      const kleinunternehmer = kuFuerFelder(fields, belegDatum); // A2: Status dieses Belegs (Leistungs-/Rechnungs-/Zahltag), nicht der heutige Stand für das ganze Jahr
 
       // Kategorie und Importkonto früh (AfA-Belege brauchen keine Rechnungsnummer, Finanzamt-Belege dürfen keine haben).
       const kategorie = firestoreValue(fields.kategorie) || '';
@@ -6350,6 +6403,12 @@ async function handleDatevExport(body, env, cors = {}) {
       }), { status: 422, headers: { ...cors, 'Content-Type': 'application/json' } });
     }
 
+    // A2: Statuswechsel Kleinunternehmer/Regel im Exportjahr (aus dem bestätigten Steuerprofil)
+    const kuWechsel = kuStatus.wechselImJahr(jahr);
+    if (kuWechsel.length) {
+      const tt = (t) => `${t.slice(8, 10)}.${t.slice(5, 7)}.${t.slice(0, 4)}`;
+      datevWarning = (datevWarning ? datevWarning + ' ' : '') + `Statuswechsel im Zeitraum am ${kuWechsel.map((w) => `${tt(w.tag)} (ab dann ${w.status === 'ku' ? 'Kleinunternehmer' : 'Regelbesteuerung'})`).join(', ')}: Jeder Beleg steht mit dem Status an seinem Leistungs- bzw. Rechnungstag im Stapel (Kleinunternehmer auf dem Konto für § 19 UStG ohne Steuerschlüssel).`;
+    }
     if (ohneSatzAusgelassen > 0) {
       datevWarning = (datevWarning ? datevWarning + ' ' : '') + `${ohneSatzAusgelassen} Einnahme(n) ohne Steuersatz wurden NICHT exportiert (der Satz wird nicht geraten). Bitte den Steuersatz in der App ergänzen und erneut exportieren.`;
     }
@@ -6841,7 +6900,7 @@ export async function fristErinnerungenSenden(env, optionen = {}) {
 // Aufbewahrungsende ist Ende des Jahres der Sperre plus 10 Jahre. Das ist konservativ: alle
 // Belege sind höchstens im Sperrjahr entstanden, also reicht ein Datum für das ganze Konto.
 const ARCHIV_VORWARN_TAGE = 30;
-const UMZUG_OHNE_URLS = ['tagesbuchungen', 'klaerliste_kurs', 'tageskurs_gestattung', 'plattformbericht_status', 'plattformimporte', 'plattformpakete', 'plattformtage', 'plattformauszahlungen', 'plattformbank']; // Sammlungen ohne Speicher-URLs: der Speicher-Umzug liest sie nicht
+const UMZUG_OHNE_URLS = ['tagesbuchungen', 'klaerliste_kurs', 'tageskurs_gestattung', 'plattformbericht_status', 'plattform_meldungen', 'plattformimporte', 'plattformpakete', 'plattformtage', 'plattformauszahlungen', 'plattformbank']; // Sammlungen ohne Speicher-URLs: der Speicher-Umzug liest sie nicht
 const ARCHIV_SAMMLUNGEN = [
   'chats', 'dokumente', 'monatsabschluesse', 'abschreibungen', 'privatvorgaenge', 'tagesdaten',
   'audit_log', 'angebote', 'kunden', 'zeiteintraege', 'reisekosten', 'sammelbelege',
@@ -8312,9 +8371,15 @@ function kursNachtragDeps(env, token) {
     token, fetchFn: (...a) => fetch(...a), kv: env.PROFIL_KV,
     skrLaden: async (uid, fs) => { try { const d = await fs.get(`users/${uid}/profil/settings`); return (d && d.daten && d.daten.datev_skr) || 'SKR03'; } catch { return 'SKR03'; } },
     sachkontoFuer: (kategorie, skr) => resolveSachkonto(kategorie, skr),
+    // A3 (06.12.): wie der normale Webhook-Weg (writeBelegAsAdmin, webhookTag) bekommt der Kern das Rechnungs- und Leistungsdatum, sonst bliebe der umgerechnete Beleg im Modus 'an'
+    // UNBEKANNT / datum_fehlt (Sackgasse). Vorrang hat ein vom Nutzer gesetztes Leistungsdatum, dann ein schon gespeichertes datum, dann Bestell- bzw. Zahltag (webhookDatumFuerKern; ust_unklar
+    // ist zu diesem Zeitpunkt schon entfernt). Das Altfeld datum geht mit in den Fingerabdruck und wird nur geschrieben, wenn der Kern wirklich einen Steuerteil bildet (Rückgabe datum).
     v2Neu: async (uid, id, dok) => {
-      const e = await schreibwegV2(env, dok.quelle || 'webhook', uid, token, { ...dok, herkunft: 'plattform' }, kodiereFirestoreFelder(dok), { nieAblehnen: true, plattformDaten: dok.plattform_daten || null });
-      return e && e.steuer ? { steuer: e.steuer } : null;
+      const eigen = [dok.leistungsdatum, dok.datum].find((v) => typeof v === 'string' && istKalenderDatum(v));
+      const tag = dok.mischsatzB ? null : webhookDatumFuerKern(eigen ? { ...dok, bestelltag: eigen } : dok);
+      const dokK = tag ? { ...dok, datum: tag } : dok;
+      const e = await schreibwegV2(env, dok.quelle || 'webhook', uid, token, { ...dokK, herkunft: 'plattform', ...(tag ? { webhookTag: tag } : {}) }, kodiereFirestoreFelder(dokK), { nieAblehnen: true, plattformDaten: dok.plattform_daten || null });
+      return e && e.steuer ? { steuer: e.steuer, ...(tag ? { datum: tag } : {}) } : null;
     },
   };
 }
@@ -8699,11 +8764,34 @@ export const GUTSCHRIFT_MIT_UST_WERTE = Object.freeze(['ja', 'nein', 'unbekannt'
 export const gutschriftMitUstWert = (v) => (GUTSCHRIFT_MIT_UST_WERTE.includes(v) ? v : 'unbekannt');
 export const HINWEIS_GUTSCHRIFT_UNBEKANNT = 'USt auf der Gutschrift unbestätigt: bitte in den Einstellungen der Digistore24-Integration angeben.';
 export const HINWEIS_ANTEIL_FEHLT = 'Verkäuferanteil nicht gesendet: Kundenpreis gebucht, bitte prüfen.';
+// A4 (06.12.): Kleinunternehmer mit Integrationssatz 19/7 (Digistore24): ohne USt gebucht
+export const HINWEIS_KU_SATZ_FALSCH = 'Satz der Integration passt nicht zu deinem Status Kleinunternehmer: ohne USt gebucht. Bitte die Einstellung der Integration prüfen.';
 
 async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin) {
   const { action, plattform, mwstSetting } = body;
   if (!verifiedUid) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: { ...cors, 'Content-Type': 'application/json' } });
+  }
+  // A6a (06.12.): Plattform-Meldungen ohne Buchung (regel/plattform-meldung.js), plattformübergreifend für Dashboard und Karte. Nur das eigene Konto (UID aus dem Token).
+  if (action === 'meldungen' || action === 'meldung_erledigt') {
+    const antw = (status, daten) => new Response(JSON.stringify(daten), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
+    if (!checkRateLimit(`webhook-settings|meldungen|uid|${verifiedUid}`, 60, 10 * 60 * 1000)) return antw(429, { error: 'Too Many Requests' });
+    try {
+      const adminTokenM = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
+      if (action === 'meldungen') {
+        const r = await meldungenLesen({ uid: verifiedUid, token: adminTokenM });
+        if (!r.ok) return antw(503, { error: 'Die Hinweise der Anbindungen konnten gerade nicht gelesen werden.', code: 'LESEFEHLER' });
+        return antw(200, { meldungen: r.meldungen, offen: r.offen });
+      }
+      const r = await meldungErledigen({ uid: verifiedUid, token: adminTokenM, id: body.id });
+      if (r.ok) return antw(200, { success: true, id: body.id, status: 'erledigt' });
+      if (r.code === 'FORM') return antw(400, { error: 'Die Anfrage war nicht gültig.', code: 'FORM' });
+      if (r.code === 'NICHT_GEFUNDEN') return antw(404, { error: 'Diesen Hinweis gibt es nicht (mehr).', code: 'NICHT_GEFUNDEN' });
+      return antw(503, { error: 'Der Hinweis konnte gerade nicht gespeichert werden. Bitte versuche es gleich noch einmal.', code: 'SCHREIBFEHLER' });
+    } catch (e) {
+      console.error('Plattform-Meldungen:', String(e?.message || '').slice(0, 200));
+      return antw(503, { error: 'Die Hinweise der Anbindungen konnten gerade nicht gelesen werden.', code: 'LESEFEHLER' });
+    }
   }
   const plattformConfig = WEBHOOK_SECRET_FELDER[plattform];
   if (!plattformConfig) {
@@ -8784,6 +8872,8 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         ...(plattform === 'ablefy' ? { verkaufsmodell: firestoreValue(fields.verkaufsmodell) || null, nurBestellereignisse: !!firestoreValue(fields.ablefy_nur_bestellung) } : {}),
         // Digistore24: weist die Gutschrift Umsatzsteuer aus? 'ja' | 'nein' | 'unbekannt' (Standard bei Bestandsintegrationen)
         ...(plattform === 'digistore24' ? { gutschriftMitUst: gutschriftMitUstWert(firestoreValue(fields.gutschrift_mit_ust)) } : {}),
+        // A6a (06.12.): offene Plattform-Meldungen dieser Anbindung (nur PayPal und Digistore24; Lesefehler: null, die Karte zeigt dann nichts statt eines Fehlers)
+        ...(MELDUNG_PLATTFORMEN.includes(plattform) ? { meldungen: await (async () => { const r = await meldungenLesen({ uid: verifiedUid, token: adminToken, plattform }); return r.ok ? r.meldungen : null; })() } : {}),
         letzterEmpfang: firestoreValue(fields.letzter_empfang)
           ? { zeit: firestoreValue(fields.letzter_empfang), art: firestoreValue(fields.letzter_empfang_art) || 'nachricht', info: firestoreValue(fields.letzter_empfang_info) || '' }
           : null,
@@ -8944,6 +9034,9 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
           if (!gewaehlteGutschrift && !MWST_SETTINGS_ERLAUBT.includes(satzNeu)) {
             return new Response(JSON.stringify({ error: 'Bitte wähle den Umsatzsteuersatz für diese Integration.', code: 'MWST_PFLICHT' }), { status: 400, headers: { ...cors, 'Content-Type': 'application/json' } });
           }
+          // A5: Satz passt nicht zum Kleinunternehmer-Status: Kern 'an' sperrt ohne Bestätigung (satzTrotzdem), sonst Warnung in der Antwort
+          const satzWarnung = gewaehlterSatzGueltig ? await satzWarnungFuer(env, verifiedUid, adminToken, satzNeu, body.satzTrotzdem) : null;
+          if (satzWarnung && satzWarnung.sperre && !satzWarnung.bestaetigt) return satzWarnungSperrAntwort(cors, satzWarnung);
           const felderNeu = { updated_at: { timestampValue: new Date().toISOString() } };
           if (gewaehlterSatzGueltig) felderNeu.mwst_setting = { stringValue: satzNeu };
           if (plattform === 'ablefy' && gewaehltesModell) felderNeu.verkaufsmodell = { stringValue: gewaehltesModell };
@@ -8962,6 +9055,7 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
             success: true,
             webhookUrl: `${requestOrigin}/webhook/${plattform}/${verifiedUid}/${await urlSecretLesen(bf, env)}`,
             mwstSetting: satzNeu || null,
+            ...(satzWarnung ? { satzWarnung } : {}),
             ...(plattform === 'digistore24' ? { gutschriftMitUst: gewaehlteGutschrift || gutschriftMitUstWert(firestoreValue(bf.gutschrift_mit_ust)) } : {})
           }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
         }
@@ -9005,6 +9099,9 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
       if (!neuesMwstSetting) {
         return new Response(JSON.stringify({ error: 'Bitte wähle den Umsatzsteuersatz für diese Integration.', code: 'MWST_PFLICHT' }), { status: 400, headers: { ...cors, 'Content-Type': 'application/json' } });
       }
+      // A5: nur wenn ein Satz ausdrücklich gewählt ist (der behaltene alte Satz wird nicht erneut geprüft)
+      const satzWarnungVoll = erlaubteMwstSettings.includes(mwstSetting) ? await satzWarnungFuer(env, verifiedUid, adminToken, neuesMwstSetting, body.satzTrotzdem) : null;
+      if (satzWarnungVoll && satzWarnungVoll.sperre && !satzWarnungVoll.bestaetigt) return satzWarnungSperrAntwort(cors, satzWarnungVoll);
 
       const feldWerte = {};
       for (const f of felder) {
@@ -9071,6 +9168,7 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
         success: true,
         webhookUrl: `${requestOrigin}/webhook/${plattform}/${verifiedUid}/${urlSecret}`,
         mwstSetting: neuesMwstSetting,
+        ...(satzWarnungVoll ? { satzWarnung: satzWarnungVoll } : {}),
         ...(freigabeWarVorhanden ? { mischsatzBFreigabeZurueckgesetzt: true } : {}),
         ...(plattform === 'digistore24' ? { gutschriftMitUst: firestoreValue(feldWerte.gutschrift_mit_ust) } : {})
       }), { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } });
@@ -10187,11 +10285,18 @@ async function handleMollieWebhook(request, url, env, cors) {
 
       // ── MwSt-Setting + Sachkonto — identisches Muster wie handleStripeWebhook ──────────
       // BP-21a-W: Kundenland aus shippingAddress/billingAddress/countryCode, Steuerzeilen aus lines (nur bei Feature 'plattform' an)
-      const mischsatzMollie = !fremdwaehrungCode(payment.amount?.currency) && firestoreValue(fields.mwst_setting) !== 'keine' && mollieMischsatz(payment)
-        && await mischsatzAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId }); // Mischsatz A: lines mit verschiedenen Sätzen, nur mit Schalter mischsatz
+      // A4 (06.12.): meldet Mollie in lines genau EINEN Satz, der von der Einstellung 19/7 abweicht (auch 0 %), bleibt der Satz offen wie bei Shopify (satzAbweicht). Ohne lines wie bisher.
+      // Der Schalter mischsatz wird nur gelesen, wenn eine Mischung oder Abweichung erkannt ist (sonst keine zusätzliche Unteranfrage).
+      const mollieSetting = firestoreValue(fields.mwst_setting);
+      const mollieSz = !fremdwaehrungCode(payment.amount?.currency) && mollieSetting !== 'keine' ? mollieSaetze(payment) : [];
+      const mischRohMollie = mollieSz.length > 1;
+      const abweichRohMollie = mollieSz.length === 1 && (mollieSetting === '19' || mollieSetting === '7') && mollieSz[0] !== Number(mollieSetting) * 100;
+      const mischsatzSchalterMollie = (mischRohMollie || abweichRohMollie) && await mischsatzAn({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId }); // Mischsatz A, nur mit Schalter mischsatz
+      const mischsatzMollie = mischRohMollie && mischsatzSchalterMollie;
+      const satzAbweichtMollie = abweichRohMollie && mischsatzSchalterMollie;
       const kategorie = plattformAn
-        ? (await steuerfallFuerPlattformBeleg('mollie', belegData, payment, { env, userId, adminToken, mwstSetting: firestoreValue(fields.mwst_setting), ref: refBereinigen('mollie', payment.id), waehrung: payment.amount?.currency || null, mischsatz: mischsatzMollie })).kategorie
-        : mwstSettingAnwenden(belegData, firestoreValue(fields.mwst_setting), { mischsatz: mischsatzMollie }); // R2: ohne Wahl kein Satz (satz_offen)
+        ? (await steuerfallFuerPlattformBeleg('mollie', belegData, payment, { env, userId, adminToken, mwstSetting: mollieSetting, ref: refBereinigen('mollie', payment.id), waehrung: payment.amount?.currency || null, mischsatz: mischsatzMollie, satzAbweicht: satzAbweichtMollie })).kategorie
+        : mwstSettingAnwenden(belegData, mollieSetting, { mischsatz: mischsatzMollie, satzAbweicht: satzAbweichtMollie }); // R2: ohne Wahl kein Satz (satz_offen)
       // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
       const fremdKategorie = fremdwaehrungAnwenden(belegData, payment.amount?.currency, firestoreValue(fields.mwst_setting)) ? (belegData.kategorie || null) : kategorie;
       fremdPlattformVormerken(belegData, 'mollie', { payment }); // Stufe 2b-II W2: settlementAmount in EUR (wirkt nur, wenn fremdwaehrungAnwenden vorgemerkt hat)
@@ -10593,9 +10698,37 @@ async function handleDigistore24Webhook(request, url, env, cors) {
     const dedupKey = istErstattung ? `${transactionId}_${eventRaw}` : transactionId;
     if (await isAlreadyProcessed(userId, dedupKey, adminToken)) return ipnOk(cors);
 
-    const mwstSetting = firestoreValue(configFields.mwst_setting) || null; // R2: kein Standard '19'
+    // A4 (06.12.): ohne Verkäuferanteil (fehlt oder 0, auch bei gesetztem amount_affiliate) nie ersatzweise den Kundenpreis buchen. Stattdessen eine Plattform-Meldung
+    // (Baustein M, A6a): der Nutzer sieht sie in der App und bucht von Hand. Nicht als verarbeitet markiert (eine spätere Nachricht mit Anteil bucht normal); die Meldung ist idempotent.
+    const vendorRoh = parseFloat(fields.amount_vendor);
+    if (!(Number.isFinite(vendorRoh) && vendorRoh !== 0)) {
+      const kundeCent = Math.round(Math.abs(parseFloat(digistore24FieldValue(fields, 'transaction_amount', 'amount_brutto', 'amount')) || 0) * 100);
+      // Gegenlesung 06.12.: 0-€-Bestellung (Gratisprodukt) ohne Anteil: nichts zu buchen wie bisher, keine Meldung (sonst Hinweis „Verkauf ohne deinen Anteil“ für jeden Gratis-Download)
+      if (kundeCent === 0 && !((parseFloat(fields.amount_affiliate) || 0) !== 0)) return ipnOk(cors);
+      const tagDigi = berlinDatumAlsString(parseDigistore24Date(digistore24FieldValue(fields, 'transaction_date', 'transaction_processed_at', 'order_date', 'payment_date')));
+      const affiliate = (parseFloat(fields.amount_affiliate) || 0) !== 0;
+      const mErg = await meldungSchreiben({ uid: userId, token: adminToken, meldung: meldungBauen({ art: 'anteil_fehlt', plattform: 'digistore24', ref: transactionId, bezugRef: digistore24FieldValue(fields, 'order_id'),
+        richtung: istErstattung ? 'erstattung' : 'einnahme', tag: tagDigi, betragCent: kundeCent || null, waehrung: String(digistore24FieldValue(fields, 'currency') || '').toUpperCase() || null, affiliate }) });
+      console.warn('Digistore24-Webhook: Verkäuferanteil fehlt, nicht gebucht, Meldung', JSON.stringify({ ok: mErg.ok, neu: !!mErg.neu, grund: mErg.grund || null, affiliate }), 'userId=', kurz(userId));
+      return ipnOk(cors, 200, null);
+    }
+
+    const mwstSettingRoh = firestoreValue(configFields.mwst_setting) || null; // R2: kein Standard '19'
+    // A4 (Fund KU-3): Kleinunternehmer am Zahltag mit Integrationssatz 19/7: kein USt-Aufschlag auf den Verkäuferanteil, Beleg ohne USt mit Hinweis (Einstellung passt nicht zum Status).
+    // Gelesen wird der Status nur bei Satz 19/7 (sonst keine zusätzliche Unteranfrage). Unbekannter Status: wie bisher.
+    // Ausnahme gutschrift_mit_ust 'ja': Digistore24 hat laut Nutzer USt auf der Gutschrift ausgezahlt; dann bleibt es beim bisherigen Weg (Betrag mit USt, der Kern sperrt mit § 14c-Hinweis).
+    // Gegenlesung 06.12.: auch die Erstattung (sonst Zahlung 51,00, Erstattung 60,69: Gewinn zu niedrig). Sie folgt dem Original: Status am Bestelltag (order_date), sonst am Tag der Nachricht.
+    let kuFalschSatz = false;
+    if ((mwstSettingRoh === '19' || mwstSettingRoh === '7') && gutschriftMitUstWert(firestoreValue(configFields.gutschrift_mit_ust)) !== 'ja') {
+      const tagKu = berlinDatumAlsString(parseDigistore24Date(istErstattung
+        ? digistore24FieldValue(fields, 'order_date', 'transaction_date', 'transaction_processed_at', 'payment_date')
+        : digistore24FieldValue(fields, 'transaction_date', 'transaction_processed_at', 'order_date', 'payment_date')));
+      kuFalschSatz = (await kuStatusAmTag(userId, adminToken, tagKu)).ku === true;
+    }
+    const mwstSetting = kuFalschSatz ? 'keine' : mwstSettingRoh;
     const gutschriftMitUst = gutschriftMitUstWert(firestoreValue(configFields.gutschrift_mit_ust));
     const belegData = digistore24EventToBeleg(fields, mwstSetting, istErstattung, gutschriftMitUst);
+    if (kuFalschSatz) belegData.buchungstext = `${belegData.buchungstext} · ${HINWEIS_KU_SATZ_FALSCH}`;
     if (!istErstattung) belegData.plattformRef = refBereinigen('digistore24', digistore24FieldValue(fields, 'order_id')); // Stufe 2b-I S1
     // Stufe 2b-I S2: Original über die transaction_id (Dedup-Schlüssel der Zahlung; ob Digistore24 sie bei der Erstattung wiederholt, ist nicht belegt, geprüft wird das Original selbst), sonst order_id
     else belegData.erstattungInfo = { art: /charge_?back/i.test(String(eventRaw)) ? 'rueckbuchung' : 'erstattung', ref: refBereinigen('digistore24', transactionId), bezugRef: refBereinigen('digistore24', digistore24FieldValue(fields, 'order_id')), abgeleiteteIds: [await belegIdAusSchluessel(userId, transactionId)] };
@@ -11154,6 +11287,10 @@ async function handlePaypalWebhook(request, url, env, cors) {
       if (!(belegData.betrag > 0)) {
         // Nie still als Erfolg: kein Beleg möglich (writeBelegAsAdmin schreibt keinen 0-Beleg), deshalb Fehlerprotokoll; event.id wird NICHT als verarbeitet markiert
         console.error('PayPal-Webhook: Rückbuchung ohne Betrag, zu prüfen. userId=', kurz(userId), 'eventId=', event.id);
+        // A6a (06.12.): für den Nutzer sichtbar als Plattform-Meldung (Integrationskarte, Dashboard) mit dem Weg „Erstattung von Hand buchen“; idempotent je Refund-ID
+        const tagPP = (() => { const d = new Date(event.create_time || event.resource?.create_time || Date.now()); return berlinDatumAlsString(isNaN(d.getTime()) ? new Date() : d); })();
+        const mErg = await meldungSchreiben({ uid: userId, token: adminToken, meldung: meldungBauen({ art: 'rueckbuchung_ohne_betrag', plattform: 'paypal', ref: event.resource?.id || event.id, bezugRef: captureBezug, tag: tagPP }) });
+        if (!mErg.ok) console.error('PayPal-Webhook: Meldung nicht geschrieben', JSON.stringify({ grund: mErg.grund }), 'userId=', kurz(userId));
         return new Response(JSON.stringify({ received: true, ignored: 'rueckbuchung_ohne_betrag_zu_pruefen' }), {
           status: 200, headers: { ...cors, 'Content-Type': 'application/json' }
         });
@@ -12326,6 +12463,10 @@ export function shopifySteuerfreiNeben(payload) {
  * einen Satz hat). Zeilen ohne lesbare vatRate sagen nichts aus (nicht raten). Ohne lines: nicht erkennbar, dann gilt wie bisher der Satz der Integration.
  */
 export function mollieMischsatz(payment) {
+  return mollieSaetze(payment).length > 1;
+}
+/** A4 (06.12.): Sätze (Hundertstel Prozent) der Mollie-lines mit Betrag ungleich 0 und lesbarer vatRate (wie mollieMischsatz). Leer = Mollie sagt nichts (ohne lines: Einstellung wie bisher). */
+export function mollieSaetze(payment) {
   const lines = payment && Array.isArray(payment.lines) ? payment.lines : [];
   const raten = new Set();
   for (const l of lines) {
@@ -12335,7 +12476,7 @@ export function mollieMischsatz(payment) {
     const rate = parseFloat(l.vatRate);
     if (Number.isFinite(rate)) raten.add(Math.round(rate * 100));
   }
-  return raten.size > 1;
+  return [...raten];
 }
 
 function shopifyEventToBeleg(topic, payload) {

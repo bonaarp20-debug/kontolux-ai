@@ -67,12 +67,11 @@ test("'nein' (Digistore24 weist keine USt aus, J4): der erhaltene Betrag ist bru
   assert.equal(w(belege('digistore24_webhook')[0], 'betrag'), 51, 'Erstattung ohne Aufschlag');
 });
 
-test('Rückfall auf den Kundenpreis (kein amount_vendor) geschieht nicht mehr stillschweigend: Hinweis am Beleg (Digistore24)', async () => {
+test('Kein Rückfall auf den Kundenpreis (kein amount_vendor): A4 (06.12.) bucht gar nicht, sondern legt eine Plattform-Meldung an (Digistore24, test/rep-a4-a6a.test.mjs)', async () => {
   zuruecksetzen(); cfg('19', 'ja');
   await sende(zahlung({ amount_vendor: undefined }));
-  const b = belege('digistore24_webhook')[0];
-  assert.equal(w(b, 'betrag'), 97);
-  assert.match(w(b, 'buchungstext'), /Verkäuferanteil nicht gesendet: Kundenpreis gebucht, bitte prüfen/);
+  assert.equal(belege('digistore24_webhook').length, 0);
+  assert.equal([...docs.keys()].filter((p) => p.startsWith(`users/${USER}/plattform_meldungen/`)).length, 1);
 });
 
 test('Rückfall auf den Kundenpreis bei CopeCart (kein transaction_earned_amount): Hinweis am Beleg', async () => {
