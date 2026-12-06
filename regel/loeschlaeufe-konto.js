@@ -38,6 +38,7 @@ async function kvAufraeumen(ctx, uid) {
     if (Array.isArray(liste) && liste.includes(uid)) await kv.put('sumup_sync_uids', JSON.stringify(liste.filter((u) => u !== uid)));
   } catch { /* best effort */ }
   try { await kv.delete(`sumup_sync_u:${uid}`); } catch { /* best effort, der SumUp-Cron räumt Konten ohne Zugangsdaten ohnehin ab */ } // Integrationen Stufe 1: eigener SumUp-Schlüssel je Nutzer
+  try { await kv.delete(`awin_sync_u:${uid}`); } catch { /* best effort, der AWIN-Cron räumt Konten ohne Schlüssel ohnehin ab */ } // AWIN (regel/awin.js KV_PRAEFIX): Abrufliste je Nutzer
 }
 
 // Vorbedingung je Art. Liefert null (ok) oder einen Grund, warum nicht (weiter) gelöscht werden darf.

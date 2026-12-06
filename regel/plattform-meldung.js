@@ -17,9 +17,13 @@ export const MELDUNG_ARTEN = Object.freeze({
   // Welle A, A6a-Nachtrag S2 (06.12.2026, Datenvertrag Version 2): dieselbe Transaktion kam nach einer Meldung ohne Buchung doch noch mit Betrag/Anteil. Nicht automatisch gebucht
   // (der Nutzer kann schon von Hand gebucht haben); betrag_cent ist der Betrag, den Kontolux sonst gebucht hätte. Weg nach richtung.
   betrag_nachgeliefert: null,
+  // AWIN (Zweig awin, 06.12.2026, regel/awin.js): Auszahlung ohne zugeordneten Beleg (Gutschrift hochladen oder Bankeingang zuordnen); ref = paymentId
+  awin_auszahlung_offen: 'gutschrift_zuordnen',
+  // AWIN: Verbindung gestört (Schlüssel abgelehnt, kein Zugriff auf die Publisher-ID); ref = Monat (eine Meldung je Monat), kein Betrag
+  awin_verbindung: 'verbindung_pruefen',
 });
 export const MELDUNG_VERSION_NACHGELIEFERT = 2;
-export const MELDUNG_PLATTFORMEN = Object.freeze(['paypal', 'digistore24', 'copecart']); // copecart: Welle A (06.12.2026), wie Digistore24 (anteil_fehlt)
+export const MELDUNG_PLATTFORMEN = Object.freeze(['paypal', 'digistore24', 'copecart', 'awin']); // copecart: Welle A (06.12.2026), wie Digistore24 (anteil_fehlt); awin: Zweig awin
 const REF_MUSTER = /^[A-Za-z0-9_.\-]{1,80}$/;
 const TAG_MUSTER = /^\d{4}-\d{2}-\d{2}$/;
 
