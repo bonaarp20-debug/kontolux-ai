@@ -302,12 +302,12 @@ test('Stripe Kleinunternehmer mit Einstellung 19: ohne USt gebucht, Hinweis "Ein
 async function paypalMitOrder(setting, taxTotal) {
   einrichten({ satz: 'an' });
   config('paypal', { client_id: S('AbCdLiveClientId123'), client_secret: S('live_secret_123456'), webhook_id: S('WH-123456') }, setting);
-  const order = { id: 'ORD1', purchase_units: [{ amount: { currency_code: 'EUR', value: '119.00', breakdown: { tax_total: { currency_code: 'EUR', value: taxTotal } } }, shipping: { address: { country_code: 'DE' } } }] };
+  const order = { id: 'ORD1', purchase_units: [{ amount: { currency_code: 'EUR', value: '119.00', breakdown: taxTotal === null ? { item_total: { currency_code: 'EUR', value: '119.00' } } : { tax_total: { currency_code: 'EUR', value: taxTotal } } }, shipping: { address: { country_code: 'DE' } } }] };
   await mitFetch((url) => (url.startsWith('https://api-m.paypal.com/v2/checkout/orders/') ? jsonAntwort(200, order) : null), () =>
     post('paypal', JSON.stringify({ id: 'E1', event_type: 'PAYMENT.CAPTURE.COMPLETED', create_time: '2026-10-26T09:00:00Z', resource: { id: 'CAP1', amount: { value: '119.00', currency_code: 'EUR' }, supplementary_data: { related_ids: { order_id: 'ORD1' } } } }), PP_H()));
   return einnahme('paypal_webhook');
 }
-test('PayPal tax_total als Prüfsignal: passt zu 19 % bestätigt; passt nicht zu 7 % offen; 0,00 = keine Angabe (Einstellung)', async () => {
+test('PayPal tax_total als Prüfsignal: passt zu 19 % bestätigt; passt nicht zu 7 % offen; ausdrücklich 0,00 offen; ohne tax_total = keine Angabe (Einstellung)', async () => {
   let e = await paypalMitOrder('19', '19.00');
   assert.deepEqual(sq(e), { version: 1, art: 'einstellung', grund: 'pruefsignal_bestaetigt', saetze: [1900] });
   assert.equal(e.d.mwst_satz, '19');
@@ -315,7 +315,11 @@ test('PayPal tax_total als Prüfsignal: passt zu 19 % bestätigt; passt nicht zu
   e = await paypalMitOrder('7', '19.00');
   assert.equal(sq(e).grund, 'steuer_passt_nicht');
   assert.equal(e.d.mwst_satz, 'keine');
-  e = await paypalMitOrder('19', '0.00');
+  e = await paypalMitOrder('19', '0.00'); // Saetze C (08.12.2026): 0 ist nicht "fehlt"
+  assert.deepEqual(sq(e), { version: 1, art: 'offen', grund: 'steuer_null' });
+  assert.equal(e.d.mwst_satz, 'keine');
+  assert.ok(e.d.buchungstext.includes('Steuersatz offen: PayPal meldet 0 € Umsatzsteuer, in der Integration ist ein Satz gewählt.'));
+  e = await paypalMitOrder('19', null);
   assert.deepEqual(sq(e), { version: 1, art: 'einstellung', grund: 'plattform_ohne_angabe', saetze: [1900] });
   assert.equal(e.d.mwst_satz, '19');
 });
@@ -348,8 +352,8 @@ test('Digistore24 (Wiederverkäufer): Kundenrechnung 7 %, Einstellung 19: Hinwei
   assert.ok(!/Gutschrift von Digistore24 prüfen/.test(einnahme('digistore24_webhook').d.buchungstext));
 });
 
-test('CopeCart und SumUp: mit Schalter dieselben Dokumente wie ohne (keine Plattformsätze)', async () => {
-  for (const name of ['copecart', 'sumup']) {
+test('CopeCart: mit Schalter dieselben Dokumente wie ohne (keine Plattformsätze); SumUp seit Saetze C mit Einzelabruf (test/saetze-c.test.mjs)', async () => {
+  for (const name of ['copecart']) {
     for (const kern of ['an', 'aus']) assert.deepEqual(await laufen(name, { kern, satz: 'an' }), golden[`${kern}:${name}`], `${name} Kern ${kern}`);
   }
 });
@@ -465,7 +469,7 @@ test('Mollie mit Einstellung "Keine Angabe" (offen) und lines mit einem Satz: bl
 });
 
 test('Konstanten: Plattformliste der Einstellung, Texte ohne verbotene Wörter', () => {
-  assert.deepEqual([...WK.SATZ_PLATTFORM_WERT_PLATTFORMEN], ['shopify', 'mollie', 'ablefy']);
+  assert.deepEqual([...WK.SATZ_PLATTFORM_WERT_PLATTFORMEN], ['shopify', 'mollie', 'ablefy', 'sumup']); // Saetze C (08.12.2026): SumUp schickt im Einzelabruf Sätze je Artikel
   assert.deepEqual(WK.MWST_SETTINGS_ERLAUBT, ['19', '7', 'keine', 'offen'], 'die Liste ohne Schalter bleibt');
   for (const re of [/steuerberat/i, /garant/i, /rechtssicher/i, /\bkorrekt/i]) assert.ok(!re.test(WK.HINWEIS_LAND_FEHLT_PLATTFORM));
 });

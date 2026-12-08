@@ -52,7 +52,9 @@ import { featureAnFuerKonto } from './regel/erstattung-korrektur.js';
 import { erstattungKorrekturFelder, erstattungKorrekturAn, istPlattformErstattungKorrektur, istWebhookErstattungKorrektur, fremdwaehrungSperreAn, fremdwaehrungSperren, mischsatzAn } from './regel/erstattung-korrektur.js'; // Integrationen Stufe 2b-I: Erstattung als Korrekturbeleg (S3), Sofortsperre Fremdwährung (S0)
 import { phase2SchalterAn, stripeErstattungText } from './regel/phase2-schalter.js'; // Phase 2: Schalter-Leser für Webhooks
 import { mischsatzBEntscheiden, mischsatzBEingabe, mischsatzBAnwenden, mischsatzBBereit, mischsatzBSchalterAn, mischsatzBKuAnwenden, kuSteuerAusgewiesen, kuE7SchalterStand, MISCHSATZ_B_HINWEIS, freigabeGueltig as mischsatzBFreigabeGueltig, mischsatzKartenBlock, MISCHSATZ_B_FREIGABE_VERSION, shopifyAdapterSperre, shopifyVersandSperre, shopifyZeilenJeSatz } from './regel/mischsatz-b.js'; // Mischsatz B: Shopify-Mischbestellung aufgeteilt buchen (Schalter mischsatz_b, Freigabe der Integration)
-import { satzEntscheiden, erstattungSatzEntscheiden, satzQuelleText, satzQuelleFeld, satzKontextLaden, kuStatusAus, satzPlattformInConfig, mollieAdapterSperre, mollieZeilenJeSatz, MWST_SETTING_PLATTFORM } from './regel/satzquelle.js'; // Schritt 2 (06.12.2026): Steuersatz je Plattformbeleg, Schalter satz_plattform
+import { satzEntscheiden, erstattungSatzEntscheiden, satzQuelleText, satzQuelleFeld, satzKontextLaden, kuStatusAus, satzPlattformInConfig, mollieAdapterSperre, mollieZeilenJeSatz, MWST_SETTING_PLATTFORM, sumupZeilenJeSatz, REGELN_UNLESBAR } from './regel/satzquelle.js'; // Schritt 2 (06.12.2026): Steuersatz je Plattformbeleg, Schalter satz_plattform
+import { regelnLesen, regelnFuer, regelSpeichern, regelLoeschen, REGEL_MAX } from './regel/satzregeln.js'; // Saetze C (08.12.2026, F7): Produktregeln, nur mit Schalter satz_plattform
+import { stripeSitzungMerken, stripeSitzungLesen, stripeSitzungLoeschen } from './regel/stripe-sitzung.js'; // Saetze C (08.12.2026, F3): Steuerbetrag der Checkout Session als Prüfsignal
 import { agbZustimmungAb, AGB_FASSUNG_RELEASE_B, AGB_MINDESTFASSUNG_KASSE, FEATURE_INTEGRATIONEN_VERWALTEN, CONFIG_PFAD as FEATURES_CONFIG_PFAD, configBereinigen as featuresBereinigen, configFuerKonto as featuresFuerKonto, featureAktiv as featureAktivGemeinsam, featureAusAntwort, plattformPausiert as plattformPausiertGemeinsam, PLATTFORM_PAUSE_SCHALTER } from './regel/gemeinsam.js'; // KX-EB A6; Integrationen Stufe 1: Schalter integrationen_verwalten
 import { plattformAuswerten, plattformFeatureAn, versandFeatureAn, plattformEingabe, plattformSteuerKennzeichnen, plattformDatenFeld, originalZurErstattung, stripeChargeLaden, paypalOrderLaden, refBereinigen, waehrungCode, hinweisAusland, HINWEIS_LAND_FEHLT, plattformConfigAusCache } from './regel/plattform.js';
 import { plattformDatenSigFeld, plattformDatenPruefen, SIG_FELD as PLATTFORM_SIG_FELD } from './regel/plattform-signatur.js'; // POLITUR-B
@@ -8827,6 +8829,39 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
       return antw(503, { error: 'Die Hinweise der Anbindungen konnten gerade nicht gelesen werden.', code: 'LESEFEHLER' });
     }
   }
+  // Saetze C (08.12.2026, F7): Produktregeln („für dieses Produkt merken“) lesen, speichern (nur mit bestaetigt: true), löschen. Nur das eigene Konto (UID aus dem Token),
+  // nur mit Schalter satz_plattform (Feature plattform und AGB-Bindung wie die Einstellung „plattform“). Ohne Schalter: 404 AUS, sonst nichts.
+  if (action === 'satzregeln' || action === 'satzregel_speichern' || action === 'satzregel_loeschen') {
+    const antw = (status, daten) => new Response(JSON.stringify(daten), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
+    if (!checkRateLimit(`webhook-settings|satzregeln|uid|${verifiedUid}`, 60, 10 * 60 * 1000)) return antw(429, { error: 'Too Many Requests' });
+    try {
+      const adminTokenR = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
+      if (!(await satzPlattformWertAn(adminTokenR, verifiedUid))) return antw(404, { error: 'Diese Funktion ist für dein Konto noch nicht eingeschaltet.', code: 'AUS' });
+      const fetchFn = (...a) => fetch(...a);
+      if (action === 'satzregel_loeschen') {
+        const r = await regelLoeschen({ uid: verifiedUid, token: adminTokenR, fetchFn, id: body.id });
+        if (r.ok) return antw(200, { success: true, id: r.id });
+        return r.code === 'FORM' ? antw(400, { error: 'Die Anfrage war nicht gültig.', code: 'FORM' }) : antw(503, { error: 'Die Regel konnte gerade nicht gelöscht werden. Bitte versuche es gleich noch einmal.', code: 'SCHREIBFEHLER' });
+      }
+      const liste = await regelnLesen({ uid: verifiedUid, token: adminTokenR, fetchFn });
+      if (!liste.ok) return antw(503, { error: 'Deine gemerkten Sätze konnten gerade nicht gelesen werden.', code: 'LESEFEHLER' });
+      if (action === 'satzregeln') return antw(200, { regeln: liste.regeln, max: REGEL_MAX });
+      const r = await regelSpeichern({ uid: verifiedUid, token: adminTokenR, fetchFn, eingabe: body, anzahl: liste.regeln.length });
+      if (r.ok) return antw(200, { success: true, regel: r.regel });
+      const TEXTE = {
+        PLATTFORM: 'Für diese Plattform lassen sich keine Sätze je Produkt merken.',
+        SCHLUESSEL: 'Das Produkt ist nicht erkennbar.',
+        SATZ: 'Bitte 19 % oder 7 % wählen.',
+        BESTAETIGUNG: 'Bitte bestätige, dass dieser Satz künftig für jede Zahlung mit diesem Produkt gelten soll.',
+        VOLL: `Du hast schon ${REGEL_MAX} gemerkte Sätze. Lösche zuerst einen, den du nicht mehr brauchst.`,
+      };
+      if (TEXTE[r.code]) return antw(400, { error: TEXTE[r.code], code: r.code });
+      return antw(503, { error: 'Die Regel konnte gerade nicht gespeichert werden. Bitte versuche es gleich noch einmal.', code: 'SCHREIBFEHLER' });
+    } catch (e) {
+      console.error('Produktregeln:', String(e?.message || '').slice(0, 200));
+      return antw(503, { error: 'Deine gemerkten Sätze konnten gerade nicht gelesen werden.', code: 'LESEFEHLER' });
+    }
+  }
   const plattformConfig = WEBHOOK_SECRET_FELDER[plattform];
   if (!plattformConfig) {
     return new Response(JSON.stringify({ error: 'Unbekannte Plattform' }), { status: 400, headers: { ...cors, 'Content-Type': 'application/json' } });
@@ -9350,7 +9385,8 @@ export function mwstSettingAnwenden(belegData, mwstSetting, opts = {}) {
 // Plattformen, für die die Einstellung 'plattform' ("Satz von {Plattform} übernehmen, sonst fragen") gespeichert werden darf: nur die, die heute einen Satz mitschicken
 // (Shopify, Mollie mit lines, Ablefy im eigenen Namen). Stripe (PaymentIntent ohne Steuer) und PayPal (nur Steuerbetrag als Prüfsignal) schicken nie einen Satz, dort bliebe jeder
 // Beleg offen; Digistore24, CopeCart und Ablefy im Wiederverkäufer-Modell sind Wiederverkäufer (Kundensätze nie); SumUp hat keine Plattformdaten. Gleich der App (S2-A).
-export const SATZ_PLATTFORM_WERT_PLATTFORMEN = Object.freeze(['shopify', 'mollie', 'ablefy']);
+// Saetze C (08.12.2026, F4): SumUp schickt mit dem Einzelabruf je Artikel einen Satz (products[].vat_rate), deshalb auch dort.
+export const SATZ_PLATTFORM_WERT_PLATTFORMEN = Object.freeze(['shopify', 'mollie', 'ablefy', 'sumup']);
 // Ablefy nur im Verkauf im eigenen Namen (Feld verkaufsmodell der Integration bzw. die Wahl im selben Speichern)
 const satzPlattformWertFuer = (plattform, verkaufsmodell) => SATZ_PLATTFORM_WERT_PLATTFORMEN.includes(plattform) && (plattform !== 'ablefy' || verkaufsmodell === 'eigener_name');
 // Land fehlt, Satz aber von der Plattform (Gegenstück zu HINWEIS_LAND_FEHLT, das "aus der Integrationseinstellung" sagt)
@@ -9445,7 +9481,7 @@ export function satzQuelleAnwenden(belegData, sq, { plattform = null, mwstSettin
   }
   // einstellung (plattform_ohne_angabe, pruefsignal_bestaetigt): wie heute mwstSettingAnwenden
   const kategorie = mwstSettingAnwenden(belegData, sq.mwst_satz);
-  if (sq.grund === 'pruefsignal_bestaetigt') textAnhaengen(belegData, text);
+  if (sq.grund === 'pruefsignal_bestaetigt' || sq.grund === 'produktregel') textAnhaengen(belegData, text);
   if (fall === 'land_fehlt' && kategorie) textAnhaengen(belegData, HINWEIS_LAND_FEHLT);
   return kategorie;
 }
@@ -10098,6 +10134,15 @@ async function handleStripeWebhook(request, url, env, cors) {
       }
     }
 
+    // Saetze C (F3, nur mit Schalter satz_plattform): checkout.session.completed bucht nichts; der Steuerbetrag der Session wird je PaymentIntent gemerkt und beim
+    // payment_intent.succeeded als Prüfsignal gelesen (regel/stripe-sitzung.js). Ohne Schalter läuft das Ereignis wie bisher in "nicht ausgewertet" (200, ignored).
+    if (event.type === 'checkout.session.completed' && (await satzKontextFuer(env, userId, adminToken, await plattformFeatureAktiv(adminToken, userId))).an) {
+      const m = await stripeSitzungMerken({ uid: userId, token: adminToken, fetchFn: (...a) => fetch(...a), session: event.data?.object });
+      return new Response(JSON.stringify({ received: true, ...(m.ok ? { gemerkt: true } : { ignored: m.grund || 'nicht_gemerkt' }) }), {
+        status: m.ok || m.grund !== 'schreibfehler' ? 200 : 500, headers: { ...cors, 'Content-Type': 'application/json' }
+      });
+    }
+
     const belegData = stripeEventToBeleg(event);
     if (!belegData) {
       // Event-Typ, den wir nicht auswerten (Nutzer kann im Stripe-Dashboard weitere Typen
@@ -10121,6 +10166,7 @@ async function handleStripeWebhook(request, url, env, cors) {
     // BP-21a-W: Kundenland (PaymentIntent.shipping; Charge nur mit optionalem Schlüssel des Nutzers), Erstattung mit Bezug
     const plattformAn = await plattformFeatureAktiv(adminToken, userId); // KX-EB A6
     let pfKategorie = null;
+    let stripeSitzungNachher = null; // Saetze C (F3): gemerkte Checkout Session, nach dem Buchen gelöscht
     if (plattformAn && !gescheitertId) { // Gegenbuchung (2a b): kein Steuerfall aus einem Erstattungsobjekt (kein Kundenland, kein Zahlungsobjekt)
       const obj = event.data?.object || {};
       const istErst = event.type === 'refund.created';
@@ -10132,12 +10178,20 @@ async function handleStripeWebhook(request, url, env, cors) {
           if (!extra.charge) hinweise.push('abruf_fehlgeschlagen');
         }
       }
+      const satzK = await satzKontextFuer(env, userId, adminToken, true);
+      // Saetze C (F3): gemerkter Steuerbetrag der Checkout Session zu diesem PaymentIntent (nur Schalter an, nur Zahlung). Fehlt er, sagt Stripe nichts (E8, wie bisher).
+      let sitzungPfad = null;
+      if (satzK.an && !istErst && event.type === 'payment_intent.succeeded') {
+        const g = await stripeSitzungLesen({ uid: userId, token: adminToken, fetchFn: (...a) => fetch(...a), paymentIntent: obj.id, betragCent: Number.isSafeInteger(obj.amount_received) ? obj.amount_received : obj.amount, waehrung: obj.currency });
+        if (g.sitzung) { extra.stripeSitzung = g.sitzung; sitzungPfad = g.pfad; }
+      }
       ({ kategorie: pfKategorie } = await steuerfallFuerPlattformBeleg('stripe', belegData, obj, {
         env, userId, adminToken, mwstSetting: firestoreValue(fields.mwst_setting), extra, hinweise,
         ref: istErst ? null : refBereinigen('stripe', obj.id), bezugRef: istErst ? refBereinigen('stripe', obj.payment_intent || obj.charge) : null,
         waehrung: obj.currency || null, leistungHerkunft: istErst ? 'erstattungsdatum' : 'zahlungsdatum',
-        ...await (async () => { const k = await satzKontextFuer(env, userId, adminToken, true); return k.an ? { satz: k } : {}; })(), // Schritt 2: PaymentIntent ohne Steuer = Einstellung (E8)
+        ...(satzK.an ? { satz: satzK } : {}), // Schritt 2: PaymentIntent ohne Steuer = Einstellung (E8); Saetze C: mit gemerkter Session Prüfsignal (E10)
       }));
+      stripeSitzungNachher = sitzungPfad; // nach dem Schreiben des Belegs gelöscht (Datensparsamkeit), siehe unten
     }
     // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
     if (belegData.typ === 'rechnung_eingehend') {
@@ -10194,6 +10248,7 @@ async function handleStripeWebhook(request, url, env, cors) {
     // Beleg (sichtbar/korrigierbar im Belegarchiv) — das ist das kleinere Risiko gegenüber
     // einem fälschlich VORHER gesetzten Marker, der einen echten Beleg dauerhaft verschluckt.
     await markAsProcessed(userId, event.id, adminToken);
+    if (stripeSitzungNachher) await stripeSitzungLoeschen({ token: adminToken, fetchFn: (...a) => fetch(...a), pfad: stripeSitzungNachher }); // Saetze C (F3), fail-safe
     // Stufe 2a (b): Marker für das Scheitern: jede gebuchte Erstattung (pending und succeeded) merken (nur dann kann sie später gegengebucht werden); eine gegengebuchte merken
     if (event.type === 'refund.created' && (event.data?.object?.status === 'pending' || event.data?.object?.status === 'succeeded') && event.data.object.id && !result.skipped) { // U-M4: jede gebuchte Erstattung (auch succeeded) kann später scheitern
       try { await markAsProcessed(userId, `stripe_refund_pending_${event.data.object.id}`, adminToken); } catch (e) { console.warn('Stripe: Erstattungs-Marker nicht gesetzt:', e.message); }
@@ -11670,6 +11725,29 @@ async function sumupGet(pfad, apiKey) {
   return res.json();
 }
 
+// Saetze C (08.12.2026, F4, nur mit Schalter satz_plattform): Einzelabruf je Zahlung für die Steuersätze je Artikel. GET /v2.1/merchants/{merchant_code}/transactions mit genau
+// einem der Parameter id, transaction_code, foreign_transaction_id, client_transaction_id (developer.sumup.com/api/transactions/get, abgerufen 08.12.2026).
+// Abruflimits: SumUp nennt keine Zahlen; HTTP 429 heißt laut developer.sumup.com/tools/errors „Rate limits were exceeded. Retry with exponential backoff.“
+// Deshalb höchstens SUMUP_DETAIL_MAX Einzelabrufe je Konto und Lauf (auch gegen die Unteranfragen-Grenze des Workers); bei 429, 5xx oder Netzfehler endet der Lauf vor
+// dieser Zahlung, der Abruf-Cursor bleibt davor stehen, der nächste Lauf (Cron alle 3 Stunden oder „Jetzt abrufen“) setzt dort fort. Nichts wird ohne Steuerangaben gebucht.
+export const SUMUP_DETAIL_MAX = 100;
+export async function sumupTransaktionLaden(merchantCode, item, apiKey) {
+  const code = typeof item?.transaction_code === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(item.transaction_code) ? item.transaction_code : null;
+  const idRoh = item?.id ?? item?.transaction_id;
+  const id = typeof idRoh === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(idRoh) ? idRoh : null;
+  const q = code ? `transaction_code=${encodeURIComponent(code)}` : id ? `id=${encodeURIComponent(id)}` : null;
+  if (!q) return { ok: false };
+  try {
+    const res = await fetch(`${SUMUP_API}/v2.1/merchants/${encodeURIComponent(merchantCode)}/transactions?${q}`, { headers: { 'Authorization': `Bearer ${apiKey}`, 'Accept': 'application/json' } });
+    if (res.status === 429 || res.status >= 500) return { spaeter: true };
+    if (!res.ok) return { ok: false };
+    let t = null; try { t = await res.json(); } catch { return { ok: false }; } // unlesbare Antwort: offen (plattformdaten_fehlen), nicht endlos wiederholen
+    if (!t || typeof t !== 'object' || Array.isArray(t)) return { ok: false };
+    if (code && typeof t.transaction_code === 'string' && t.transaction_code !== code) return { ok: false };
+    return { ok: true, transaktion: t };
+  } catch { return { spaeter: true }; }
+}
+
 /** Händler-Code zum API-Key (für die Transaktions-Endpunkte nötig) — prüft damit zugleich den Key. */
 async function sumupMerchantCode(apiKey) {
   try {
@@ -11751,6 +11829,8 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
   let cursorGesperrt = false;
   let gebucht = 0;
   let pendingAbgelaufen = 0;
+  // Saetze C (F4): Satz je Artikel nur mit Schalter satz_plattform (Kontext einmal je Lauf, erst bei der ersten Zahlung gelesen). Ohne Schalter Ablauf wie bisher.
+  let satzK = null; let regelnSumup; let skrSumup; let detailRest = SUMUP_DETAIL_MAX; let satzVertagt = false;
 
   for (let seite = 0; seite < 10 && query; seite++) {
     const daten = await sumupGet(basis + query, apiKey);
@@ -11761,6 +11841,7 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
         else cursorGesperrt = true;
         continue;
       }
+      const cursorVorher = cursor;
       if (!cursorGesperrt && item.timestamp) cursor = item.timestamp;
       const belegData = sumupTransaktionZuBeleg(item);
       if (!belegData) continue;
@@ -11768,8 +11849,27 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
       if (await isAlreadyProcessed(userId, dedupKey, adminToken)) continue;
       if (belegData.typ === 'rechnung_ausgehend') {
         belegData.plattformRef = refBereinigen('sumup', item.transaction_id || item.id || item.transaction_code); // Stufe 2b-I S1
-        mwstSettingAnwenden(belegData, sumupSatz);
-        if (sachkonto) belegData.sachkonto = sachkonto;
+        if (satzK === null) satzK = await satzKontextFuer(env, userId, adminToken, await plattformFeatureAktiv(adminToken, userId));
+        if (satzK.an) {
+          // Saetze C (F4): Einzelabruf; Grenze oder vorübergehender Fehler: Lauf hier beenden, Cursor vor dieser Zahlung (nächster Lauf setzt fort)
+          const d = detailRest > 0 ? await sumupTransaktionLaden(merchantCode, item, apiKey) : { spaeter: true };
+          if (d.spaeter) { cursor = cursorVorher; satzVertagt = true; break; }
+          detailRest--;
+          const regelnLaden = async () => { if (regelnSumup === undefined) { const rl = await regelnLesen({ uid: userId, token: adminToken, fetchFn: (...a) => fetch(...a) }); regelnSumup = rl.ok ? regelnFuer(rl.regeln, 'sumup') : REGELN_UNLESBAR; } return regelnSumup; };
+          const pt = String(item.payment_type || '').toUpperCase();
+          const { kategorie: kat } = await steuerfallFuerPlattformBeleg('sumup', belegData, d.transaktion || item, {
+            env, userId, adminToken, mwstSetting: sumupSatz, extra: d.ok ? { transaktion: d.transaktion } : {}, ref: belegData.plattformRef,
+            waehrung: (d.ok && d.transaktion.currency) || item.currency || null, hinweise: d.ok ? [] : ['abruf_fehlgeschlagen'], satz: satzK,
+            satzOpts: { datenFehlen: !d.ok, vorOrt: pt === 'POS' || pt === 'CASH', mischsatzMoeglich: sumupSatz === MWST_SETTING_PLATTFORM, zeilenJeSatz: d.ok ? sumupZeilenJeSatz(d.transaktion) : null, produktRegelnLaden: regelnLaden },
+          });
+          if (kat) {
+            if (skrSumup === undefined) { try { skrSumup = firestoreValue((await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken))?.fields?.datev_skr) || 'SKR03'; } catch (e) { skrSumup = null; } }
+            if (skrSumup) belegData.sachkonto = resolveSachkonto(kat, skrSumup) || '';
+          }
+        } else {
+          mwstSettingAnwenden(belegData, sumupSatz);
+          if (sachkonto) belegData.sachkonto = sachkonto;
+        }
       }
       // Stufe 2b-I S2: Ob ein REFUND die Ursprungstransaktion nennt, ist nicht belegt: kein Bezug, die Erstattung wird (mit Schalter) zur Zuordnung markiert
       if (belegData.typ === 'rechnung_eingehend') belegData.erstattungInfo = { art: String(item.type || '').toUpperCase() === 'CHARGE_BACK' ? 'rueckbuchung' : 'erstattung', ref: refBereinigen('sumup', item.transaction_id || item.id || item.transaction_code), bezugRef: null, abgeleiteteIds: [] };
@@ -11778,6 +11878,7 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
       await markAsProcessed(userId, dedupKey, adminToken);
       if (!erg?.duplicate && !erg?.skipped) gebucht++; // ein paralleler Lauf (Knopf und Cron) hat den Beleg schon angelegt: nicht als neu zählen
     }
+    if (satzVertagt) break; // Saetze C (F4): Lauf endet vor der Zahlung ohne Einzelabruf
     const next = (daten?.links || []).find(l => l.rel === 'next')?.href;
     query = next ? (next.includes('?') ? next.slice(next.indexOf('?')) : null) : null;
   }
@@ -11790,8 +11891,8 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
     headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ fields: { sync_cursor: { stringValue: cursor }, sync_letzter_lauf: { timestampValue: new Date().toISOString() }, sync_pending_ausgelassen: { stringValue: String(pendingGesamt) } } })
   });
-  await merkeEmpfang(env, userId, 'sumup', 'abruf', `${gebucht} neue Umsätze${pendingGesamt ? ` · ${pendingGesamt} Zahlung(en) länger als 48 Stunden ausstehend, nicht gebucht` : ''}`);
-  return { gebucht };
+  await merkeEmpfang(env, userId, 'sumup', 'abruf', `${gebucht} neue Umsätze${pendingGesamt ? ` · ${pendingGesamt} Zahlung(en) länger als 48 Stunden ausstehend, nicht gebucht` : ''}${satzVertagt ? ' · weitere Zahlungen folgen beim nächsten Abruf (Steuersätze je Artikel)' : ''}`);
+  return { gebucht, ...(satzVertagt ? { vertagt: true } : {}) };
 }
 
 async function registriereSumupSync(userId, env) {
@@ -12604,15 +12705,28 @@ async function steuerfallFuerPlattformBeleg(plattform, belegData, payload, { env
   const r = plattformAuswerten(plattform, payload, {
     mitVersand, k3Hinweis, extra, ref, bezug: bezugRef ? { ref: bezugRef, beleg_id: (orig && orig.beleg_id) || null } : null, original: (orig && orig.gegenpartei) || null,
     waehrung, waehrungKunde, leistungDatum: belegData.bezahlt_am, leistungHerkunft, hinweise: hw, ohneSteuer,
+    ...(satzAn ? { satzPlattform: true } : {}), // Saetze C: Adapter PayPal (0 ≠ fehlt), SumUp (Einzelabruf), Stripe (gemerkte Checkout Session), Produktkennungen (F7)
   });
+  // Saetze C (F7): Produktregeln nur, wenn die Zahlung Produktkennungen trägt (Plattform ohne Steuerangabe). Aufrufer mit vielen Belegen (SumUp-Abruf) geben sie vorab mit.
+  let produktRegeln = null;
+  if (satzAn && belegData.typ === 'rechnung_ausgehend' && r.daten && Array.isArray(r.daten.produkte) && r.daten.produkte.length) {
+    if (satzOpts.produktRegeln !== undefined) produktRegeln = satzOpts.produktRegeln;
+    else if (typeof satzOpts.produktRegelnLaden === 'function') produktRegeln = await satzOpts.produktRegelnLaden(); // SumUp: einmal je Lauf, erst beim ersten Beleg mit Produktkennungen
+    else {
+      const rl = await regelnLesen({ uid: userId, token: adminToken, fetchFn: (...a) => fetch(...a) });
+      produktRegeln = rl.ok ? regelnFuer(rl.regeln, plattform) : REGELN_UNLESBAR;
+    }
+  }
   let kategorie = null;
   const satzTag = (r.daten && r.daten.leistung && r.daten.leistung.datum) || belegData.bezahlt_am;
   const bruttoCent = Math.round((Number(belegData.betrag) || 0) * 100);
   if (belegData.typ === 'rechnung_ausgehend' && satzAn) {
-    const sq = satzEntscheiden({ daten: r.daten, bruttoCent, mwstSetting, kuStatus: kuStatusAus(satz, satzTag), tag: satzTag, waehrung,
+    // satzOpts.datenFehlen (SumUp: Einzelabruf gescheitert): die Steuerangaben sind unbekannt, nicht "keine" -> offen plattformdaten_fehlen (E1), nie die Einstellung
+    const sq = satzEntscheiden({ daten: satzOpts.datenFehlen === true ? null : r.daten, bruttoCent, mwstSetting, kuStatus: kuStatusAus(satz, satzTag), tag: satzTag, waehrung,
       mischsatzMoeglich: satzOpts.mischsatzMoeglich === true && satz.kernBereit === true, adapterSperre: satzOpts.adapterSperre || null,
-      zeilenJeSatz: satzOpts.zeilenJeSatz || null, kuFirmaBuchen: satz.kuFirmaBuchen === true });
-    kategorie = satzQuelleAnwenden(belegData, sq, { plattform, mwstSetting, land: r.land, fall: r.fall, waehrung });
+      zeilenJeSatz: satzOpts.zeilenJeSatz || null, kuFirmaBuchen: satz.kuFirmaBuchen === true, produktRegeln });
+    // satzOpts.vorOrt (SumUp Kartenterminal bzw. Barzahlung): Verkauf vor Ort, das Kundenland spielt keine Rolle; kein Hinweis "Kundenland nicht übermittelt" (Rechtsfragen 20, S-3)
+    kategorie = satzQuelleAnwenden(belegData, sq, { plattform, mwstSetting, land: r.land, fall: satzOpts.vorOrt === true && r.fall === 'land_fehlt' ? null : r.fall, waehrung });
     if (r.daten && sq.satz_quelle) r.daten.satz_quelle = sq.satz_quelle;
   } else if (satzAn && (bezugRef || belegData.erstattungInfo)) {
     // Erstattung: nur die Satzquelle (Information). Gebucht wird weiter über den Korrekturweg (regel/erstattung-korrektur.js, Kern, A6b); die Altfelder bleiben wie bisher.

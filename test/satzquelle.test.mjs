@@ -35,7 +35,8 @@ const mollie = (lines, betrag, extra = {}) => ({ id: 'tr_1', amount: { currency:
 const datenMollie = (p) => plattformAuswerten('mollie', p, { ref: 'mollie:tr_1', waehrung: 'EUR', leistungDatum: TAG }).daten;
 const mollieEnt = (p, e = {}) => SQ.satzEntscheiden({ daten: datenMollie(p), bruttoCent: cent(p.amount.value), mwstSetting: '19', kuStatus: false, tag: TAG, zeilenJeSatz: SQ.mollieZeilenJeSatz(p), ...e });
 
-const paypalDaten = (taxTotal) => plattformAuswerten('paypal', {}, { ref: 'paypal:1', waehrung: 'EUR', leistungDatum: TAG,
+// Saetze C (08.12.2026): mit Schalter satz_plattform liest der Adapter tax_total so, dass 0,00 nicht mit "fehlt" verwechselt wird (satzPlattform: true wie im Worker)
+const paypalDaten = (taxTotal) => plattformAuswerten('paypal', {}, { ref: 'paypal:1', waehrung: 'EUR', leistungDatum: TAG, satzPlattform: true,
   extra: taxTotal === undefined ? {} : { order: { purchase_units: [{ amount: { value: '23.80', breakdown: taxTotal === null ? {} : { tax_total: { value: taxTotal } } }, shipping: { address: { country_code: 'DE' } } }] } } }).daten;
 
 // ── Bausteine ───────────────────────────────────────────────────────────────────────────────────
@@ -223,15 +224,16 @@ test('Fehlende Angabe: Mollie ohne lines -> Einstellung 19/7; ohne Einstellung o
 });
 
 // ── PayPal und Stripe: nur Steuerbetrag (Prüfsignal) ───────────────────────────────────────────
-test('PayPal tax_total als Prüfsignal: passt auf den Cent -> Einstellung bestätigt; Abweichung offen; 0 € oder ohne Order = keine Angabe', () => {
+test('PayPal tax_total als Prüfsignal: passt auf den Cent -> Einstellung bestätigt; Abweichung offen; ausdrücklich 0,00 offen (steuer_null); ohne tax_total oder ohne Order = keine Angabe', () => {
   const ent = (tax, e = {}) => SQ.satzEntscheiden({ daten: paypalDaten(tax), bruttoCent: 2380, mwstSetting: '19', kuStatus: false, tag: TAG, ...e });
   const ok = ent('3.80');
   assert.equal(ok.art, 'einstellung'); assert.equal(ok.grund, 'pruefsignal_bestaetigt'); assert.equal(ok.mwst_satz, '19');
   assert.equal(ent('3.79').art, 'einstellung', '1 Cent Rundung je Artikel erlaubt');
   assert.equal(ent('3.80', { mwstSetting: '7' }).grund, 'steuer_passt_nicht');
   assert.equal(ent('1.50').grund, 'steuer_passt_nicht');
-  assert.equal(ent('0.00').art, 'einstellung', 'PayPal summiert fehlende Angaben als 0: zählt als keine Angabe');
-  assert.equal(ent(null).art, 'einstellung');
+  assert.equal(ent('0.00').grund, 'steuer_null', 'Saetze C: PayPal schickt ausdrücklich 0,00 € Steuer, Einstellung 19: Widerspruch, offen');
+  assert.equal(ent('0.00', { mwstSetting: 'keine', kuStatus: true }).art, 'kleinunternehmer', '0 € beim Kleinunternehmer: passt');
+  assert.equal(ent(null).grund, 'plattform_ohne_angabe', 'breakdown ohne tax_total: PayPal sagt nichts (nicht 0 %)');
   assert.equal(ent(undefined).art, 'einstellung', 'Order nicht geladen: plattform_steuer fehlt');
   assert.equal(ent('3.80', { mwstSetting: undefined }).grund, 'keine_einstellung', 'ohne Einstellung wird kein Satz aus Beträgen errechnet (E3)');
   // Kleinbetrag: 0,10 € mit 0,01 € Steuer passt zu 19 % (0,02) und zu 7 % (0,01)
