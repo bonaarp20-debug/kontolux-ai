@@ -42,7 +42,7 @@ import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLese
 // BP-13: Sammlungen der Regelbesteuerung im Löschlauf/Archiv/Export samt Unterkollektionen (verlauf, versionen)
 // NP-05/BP-13: Schreibweg v2 im Kern-Modus 'an' (steuer im selben PATCH wie die Legacy-Felder)
 import { kernEnvFuerKonto, istTestkontoUid } from './regel/kern-modus.js'; // Kern 'an' nur für Testkonten (WEBHOOK_TESTKONTEN)
-import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren, profilBereit } from './regel/schreibweg-v2.js';
+import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren, profilBereit, wertabgabeFeld, WERTABGABE_CODE } from './regel/schreibweg-v2.js';
 import { meldungBauen, meldungSchreiben, meldungenLesen, meldungErledigen, meldungNachlieferung, MELDUNG_PLATTFORMEN } from './regel/plattform-meldung.js'; // A6a (06.12.): Plattform-Meldung ohne Buchung
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
 import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse)
@@ -3533,6 +3533,20 @@ async function handleDocument(body, env, cors = {}, ctx) {
       if (v2 && v2.felder) Object.assign(metadata.fields, v2.felder);
       // Antwortfeld nur für das Beleg-Formular v2 (BP-09); der Modus 'an' ändert die Antwort nicht
       steuerGespeichert = !!(v2 && v2.clientSteuer && v2.felder && v2.felder.steuer);
+      // Eingabemaske Wertabgabe: zum gespeicherten Steuerfall A_WERTABGABE das Dokumentfeld wertabgabe im selben PATCH; fehlt es oder ist es ungültig, nichts speichern
+      // (der Kern schlösse den Beleg sonst ohne Ausweg in der App aus). Zu anderen Steuerfällen wird es nicht gespeichert.
+      let wertabgabeGespeichert = false;
+      if (steuerGespeichert && v2.steuer && v2.steuer.steuerfall === 'A_WERTABGABE') {
+        const wa = wertabgabeFeld(body.wertabgabe);
+        if (!wa) {
+          return new Response(JSON.stringify({ error: 'Beleg nicht gespeichert: die Angaben zur Wertabgabe fehlen oder sind ungültig.', codes: [WERTABGABE_CODE] }), {
+            status: 400,
+            headers: { ...cors, 'Content-Type': 'application/json' }
+          });
+        }
+        metadata.fields.wertabgabe = kodiereFirestoreWert(wa);
+        wertabgabeGespeichert = true;
+      }
 
       const firestoreRes = await fetch(firestoreUrl, {
         method: 'PATCH',
@@ -3596,6 +3610,7 @@ async function handleDocument(body, env, cors = {}, ctx) {
         typ: typ || 'rechnung_eingehend',
         message: 'Beleg erfolgreich gespeichert',
         ...(steuerGespeichert ? { steuer_gespeichert: true } : {}),
+        ...(wertabgabeGespeichert ? { wertabgabe_gespeichert: true } : {}), // Eingabemaske Wertabgabe
         ...nachFestschreibungAntwort(v2), // ABSCHLUSS-FIX C1-01
         ...((tagesbewegungWarnung || duplikatWarnung) ? { warning: [tagesbewegungWarnung, duplikatWarnung].filter(Boolean).join(' ') } : {}),
         ...(duplikatWarnung ? { duplikat_warnung: true } : {})
@@ -3744,6 +3759,9 @@ async function handleDocument(body, env, cors = {}, ctx) {
       if (!v2) v2 = await schreibwegV2(env, 'beleg_speichern', userId, token, { typ, betrag, mwst_satz, datum: metadata.fields.datum.stringValue, bezahlt, bezahlt_am: metadata.fields.bezahlt_am?.stringValue }, metadata.fields, { nieAblehnen: true });
       if (v2 && v2.felder) Object.assign(metadata.fields, v2.felder);
       const steuerGespeichert = !!(v2 && v2.clientSteuer && v2.felder && v2.felder.steuer);
+      // Eingabemaske Wertabgabe: wie BELEG_MANUELL, aber der Upload-Weg lehnt nie ab (D7): ungültige Angaben werden nicht gespeichert (der Kern schließt den Beleg mit Weg aus)
+      const waDatei = steuerGespeichert && v2.steuer && v2.steuer.steuerfall === 'A_WERTABGABE' ? wertabgabeFeld(body.wertabgabe) : null;
+      if (waDatei) metadata.fields.wertabgabe = kodiereFirestoreWert(waDatei);
 
       const firestoreRes = await fetch(firestoreUrl, {
         method: 'PATCH',
@@ -3812,6 +3830,7 @@ async function handleDocument(body, env, cors = {}, ctx) {
         message: 'Beleg erfolgreich gespeichert',
         // Nur wenn der Browser steuer mitgeschickt hat (Beleg-Formular v2); ohne steuer im Body bleibt die Antwort wie bisher
         ...(steuerGespeichert ? { steuer_gespeichert: true } : {}),
+        ...(waDatei ? { wertabgabe_gespeichert: true } : {}), // Eingabemaske Wertabgabe
         ...(clientSteuerCodes ? { steuer_gespeichert: false, steuer_codes: clientSteuerCodes } : {}),
         ...nachFestschreibungAntwort(v2), // ABSCHLUSS-FIX C1-01
         ...((tagesbewegungWarnung || duplikatWarnung) ? { warning: [tagesbewegungWarnung, duplikatWarnung].filter(Boolean).join(' ') } : {}),

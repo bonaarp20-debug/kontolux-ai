@@ -190,6 +190,26 @@ export function ossZeilenOk(s, legacy) {
   return lb === null || Math.abs(lb) === summe;
 }
 
+// Eingabemaske Wertabgabe (App regel/wertabgabe-maske.js, Kern -32 wirkung.js wertabgabeFehlt): BELEG_MANUELL/BELEG_SPEICHERN bringen zum Steuerfall A_WERTABGABE das
+// Dokumentfeld wertabgabe { art, vorsteuerabzug, euer_wert_cent } mit. Gespeichert wird es nur zum gespeicherten Steuerfall A_WERTABGABE und nur in dieser Form
+// (art 'sache' | 'nutzung' | 'leistung'; vorsteuerabzug true/false, bei 'leistung' ohne; euer_wert_cent ganze Cent 1 bis 10 Mio. EUR), sonst null.
+// Die Fälle, die der Kern nicht rechnet (pkw, geschenk, anlagegut), nimmt der Worker nicht an: die App zeigt dafür den Weg statt einer Eingabe.
+export const WERTABGABE_CODE = 'PF_WERTABGABE';
+const WERTABGABE_ARTEN = Object.freeze(['sache', 'nutzung', 'leistung']);
+export function wertabgabeFeld(roh) {
+  if (!istObjekt(roh) || !WERTABGABE_ARTEN.includes(roh.art)) return null;
+  const erlaubt = roh.art === 'leistung' ? ['art', 'euer_wert_cent', 'vorsteuerabzug'] : ['art', 'vorsteuerabzug', 'euer_wert_cent'];
+  if (!Object.keys(roh).every((k) => erlaubt.includes(k))) return null;
+  if (!Number.isSafeInteger(roh.euer_wert_cent) || roh.euer_wert_cent <= 0 || roh.euer_wert_cent > 1000000000) return null;
+  const out = { art: roh.art };
+  if (roh.art !== 'leistung') {
+    if (typeof roh.vorsteuerabzug !== 'boolean') return null;
+    out.vorsteuerabzug = roh.vorsteuerabzug;
+  }
+  out.euer_wert_cent = roh.euer_wert_cent;
+  return out;
+}
+
 export function clientSteuerPruefen({ steuer, legacy, stichtag, festPerioden = [], profil = null, kernOptionen }) {
   if (!istObjekt(steuer) || !Object.keys(steuer).every((k) => STEUER_SCHLUESSEL.includes(k)) || typeof steuer.steuerfall !== 'string') return { ablehnen: true, codes: ['PF_SCHEMA'], steuer: null };
   if (steuer.oss !== undefined && steuer.oss !== null) {
