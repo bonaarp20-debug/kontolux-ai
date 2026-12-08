@@ -366,6 +366,7 @@ export function ustvaFuer(wirkungen, profil, periode, optionen) {
   const kzBasis = (kz) => { const l = berechnet.filter((w) => UMSATZ_ROLLEN.includes(w.rolle) && w.kz === kz); let b = 0; for (const w of l) b = addSicher(b, w.netto_cent); return { l, b, hat: l.length > 0 }; };
   const k41 = kzBasis(41);
   const k43 = kzBasis(43);
+  const k21 = kzBasis(21); // Kern -31 (E5): Z.35 Kz 21, Leistungen an Unternehmer im EU-Ausland (§ 18b S. 1 Nr. 2), netto, volle Euro, keine Steuer (nur mit Kern-Option eu_leistung)
   const k48sf = kzBasis(48); // PHASE2-L2 K2.4: steuerfreie Umsätze nach § 4 Nr. 8 bis 29 (Z.23), zusammen mit den Kleinunternehmer-Umsätzen im Wechseljahr
   let z49 = 0;
   const va = voranmeldungAm(profil, periodenEnde(periode));
@@ -448,6 +449,7 @@ export function ustvaFuer(wirkungen, profil, periode, optionen) {
   if (kz48Cent_ !== null) zeilen.push(zeile(tabelle, 23, { kz_basis: 48, basis_cent: kz48Cent_, basis_euro: basisInEuro(kz48Cent_, mod), steuer_cent: 0, belege: k48.belege, wechseljahr: true, offen: k48.offen, zwischenwert: k48.offen > 0 }));
   if (hatRc && rc46.anzahl) zeilen.push(zeile(tabelle, 30, { kz_basis: 46, kz_steuer: 47, basis_cent: rc46.basis, basis_euro: basisInEuro(rc46.basis, mod), steuer_cent: rc46.steuer, belege: rc46.belege }));
   if (hatRc && rc84.anzahl) zeilen.push(zeile(tabelle, 32, { kz_basis: 84, kz_steuer: 85, basis_cent: rc84.basis, basis_euro: basisInEuro(rc84.basis, mod), steuer_cent: rc84.steuer, belege: rc84.belege }));
+  if (k21.hat) zeilen.push(zeile(tabelle, 35, { kz_basis: 21, basis_cent: k21.b, basis_euro: basisInEuro(k21.b, mod), steuer_cent: 0, belege: belege(k21.l) })); // Kern -31 (E5)
   if (hat45) zeilen.push(zeile(tabelle, 36, { kz_basis: 45, basis_cent: b45, basis_euro: basisInEuro(b45, mod), steuer_cent: 0, belege: belege(kz45) }));
   zeilen.push(zeile(tabelle, 37, { betrag_cent: primaer.z37_cent }));
   zeilen.push(zeile38);
@@ -475,6 +477,7 @@ export function ustvaFuer(wirkungen, profil, periode, optionen) {
   if (hat45) kennzahlen['45'] = b45;
   if (k41.hat) kennzahlen['41'] = k41.b;
   if (k43.hat) kennzahlen['43'] = k43.b;
+  if (k21.hat) kennzahlen['21'] = k21.b; // Kern -31 (E5)
 
   return {
     periode, jahr, zeilen, kennzahlen,
@@ -489,7 +492,7 @@ export function ustvaFuer(wirkungen, profil, periode, optionen) {
     },
     unvollstaendig,
     ausgeschlossene: ausg,
-    nicht_berechnet: nichtBerechnet(tabelle, ausg.map((a) => (a.beleg_id === null || a.beleg_id === undefined ? null : (steuerfallVon.get(a.beleg_id) || null))), alle.includes('W_KU_GRENZE_UEBERSCHRITTEN'), kz48Cent_ !== null, [...(kernOpt.rc_eingang ? [30, 32, 41] : []), ...(kernOpt.uneinbringlichkeit ? [51, 52] : []), ...(k41.hat ? [19] : []), ...(k43.hat ? [22] : []), ...(kernOpt.oss && !ausg.some((a) => steuerfallVon.get(a.beleg_id) === 'A_NICHT_STEUERBAR_DRITTLAND_B2B_DL') ? [36] : [])], k48sf.hat), // KERN-C: Z.36 nur dann berechnet, wenn kein B2B-Drittlandsfall (Kz 45, Stufe 3b) offen ist
+    nicht_berechnet: nichtBerechnet(tabelle, ausg.map((a) => (a.beleg_id === null || a.beleg_id === undefined ? null : (steuerfallVon.get(a.beleg_id) || null))), alle.includes('W_KU_GRENZE_UEBERSCHRITTEN'), kz48Cent_ !== null, [...(kernOpt.rc_eingang ? [30, 32, 41] : []), ...(kernOpt.uneinbringlichkeit ? [51, 52] : []), ...(k41.hat ? [19] : []), ...(k43.hat ? [22] : []), ...(k21.hat && !ausg.some((a) => steuerfallVon.get(a.beleg_id) === 'A_NICHT_STEUERBAR_EU_B2B_DL') ? [35] : []), ...(kernOpt.oss && !ausg.some((a) => steuerfallVon.get(a.beleg_id) === 'A_NICHT_STEUERBAR_DRITTLAND_B2B_DL') ? [36] : [])], k48sf.hat), // KERN-C: Z.36 nur dann berechnet, wenn kein B2B-Drittlandsfall (Kz 45, Stufe 3b) offen ist
     ...(hat65 ? { kz65_vorschlag: vorschlag65, kz65_variante: variante65 } : {}),
     hinweise: alle,
     warnungen: alle.filter((c) => c.startsWith('W_')),

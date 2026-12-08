@@ -247,7 +247,7 @@ export function plattformPausiert(config, plattform) {
 }
 // ELSTER E2: Schalter elster_dateien (Protokoll elster_dateien, regel/elster-dateien.js; in der App die Karte „Angaben für ELSTER-Dateien“). Fehlt = aus (featureAktiv), Kontenliste für
 // Pilotkonten; gleicher Name im Lader der App (regel/loader.js FEATURES, STANDARD_AUS, FEATURES_KONTEN). regel/elster-dateien.js prüft die Liste zusätzlich selbst (fail-closed).
-export const FEATURES_ELSTER = Object.freeze(['elster_dateien', 'dauerfrist_hilfe', 'elster_zm_datei', 'elster_oss_datei']); // dauerfrist_hilfe: Meldehilfe Dauerfrist/Sondervorauszahlung (nur App; hier nur für die Kontenliste). ELSTER E3: elster_zm_datei, elster_oss_datei (Datei-Karten; regel/elster-dateien.js prüft sie zusätzlich beim Protokoll)
+export const FEATURES_ELSTER = Object.freeze(['elster_dateien', 'dauerfrist_hilfe', 'elster_zm_datei', 'elster_oss_datei', 'eu_leistung']); // KERN-B (Kern -31): eu_leistung = Kern-Option eu_leistung (Kz 21, ZM Art S), hier nur für die Kontenliste; fehlt = aus // dauerfrist_hilfe: Meldehilfe Dauerfrist/Sondervorauszahlung (nur App; hier nur für die Kontenliste). ELSTER E3: elster_zm_datei, elster_oss_datei (Datei-Karten; regel/elster-dateien.js prüft sie zusätzlich beim Protokoll)
 // AWIN (Zweig awin, 06.12.2026, regel/awin.js FEATURE_AWIN): Anbindung für Affiliates (Publisher), Standard aus, Pilotkonten über die Kontenliste; gleicher Name im Lader der App
 // (regel/loader.js FEATURES, STANDARD_AUS, FEATURES_KONTEN).
 export const FEATURES_MARKT = Object.freeze(['awin']);
@@ -315,7 +315,8 @@ export const FEATURE_UST_KURSE = 'ust_kurse';
 export const FEATURES_INTEGRATIONEN_2B2 = Object.freeze([FEATURE_FREMDWAEHRUNG, FEATURE_UST_KURSE]);
 // Funktionen mit Zahlenwirkung aus 2b-II, deren Kern-Regeln nur mit Zustimmung ab AGB_FASSUNG_RELEASE_B wirken (gleich Steuerkern.KERN_FEATURES_AGB.B, K12). Bewusst nicht in
 // FEATURES_AGB_RELEASE_B (diese Liste ist mit dem Lader der App paritätsgetestet; die App trägt beide Namen bei A1 selbst ein).
-export const FEATURES_AGB_2B2 = Object.freeze([FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG]);
+// KERN-B (Kern -31): dieselbe Bindung für die neuen Kern-Optionen ware_korrektur (Feature ausland_ware) und eu_leistung (Feature eu_leistung), gleich Steuerkern.KERN_FEATURES_AGB.B
+export const FEATURES_AGB_2B2 = Object.freeze([FEATURE_ERSTATTUNG_KORREKTUR, FEATURE_FREMDWAEHRUNG, 'ausland_ware', 'eu_leistung']);
 // KASSE-P1b (M15): Mindestfassung der Nutzungsbedingungen für das Kassenbuch (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS). P6-Fassungs-Commit
 // (23.11.2026): echte Fassung mit den Kassenbuch-Texten (Nutzungsbedingungen 2b/2c, Stand 25. November 2026), gleich App AGB_VERSION und Lader
 // AGB_MINDESTFASSUNG_KASSE (scripts/rollout-vorpruefung.mjs). Das Datum darf nicht nach dem Deploy-Tag liegen (agbZustimmungPruefen in worker.js lehnt

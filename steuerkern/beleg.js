@@ -686,8 +686,10 @@ export function normalisiereEingabe(eingabe, kontext) {
           sperrgrund = 'ust_ausgewiesen_ku_14c';
           unsicherheiten.push(hin('W_14C_STEUERAUSWEIS_KU', 'steuerwahl', 'USt-Ausweis bei Kleinunternehmer-Status'));
         } else steuerfall = 'A_KU';
-      } else if (!istKorrektur && (wahl === 'ig_lieferung' || wahl === 'ausfuhr')) {
+      } else if (wahl === 'ig_lieferung' || wahl === 'ausfuhr') {
         // KERN-30 (K1.4): Warenlieferung an ein Unternehmen im EU-Ausland bzw. ins Drittland, steuerfrei; gerechnet nur mit Pflichtangaben (wirkung.js)
+        // Kern -31 (B1): auch für den Korrekturbeleg (Storno, Gutschrift) mit der Steuerwahl des Originals; gerechnet nur mit Kern-Option ware_korrektur
+        // (sonst ausgeschlossen als ausland_ware_korrektur, wie ein Korrekturbeleg mit diesem Steuerfall bisher)
         steuerfall = wahl === 'ig_lieferung' ? 'A_IG_LIEFERUNG' : 'A_AUSFUHR';
         satzBp = SATZ_NULL_BP;
       } else if (!istKorrektur && wahl === 'steuerfrei_4_8_29') {
