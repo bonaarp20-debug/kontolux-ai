@@ -210,6 +210,13 @@ export function wertabgabeFeld(roh) {
   return out;
 }
 
+// Gegenlesung 08.12.: Will der Browser eine Wertabgabe speichern (Dokumentfeld wertabgabe oder Steuerteil A_WERTABGABE)? Ohne übernommenes Steuerteil wäre der Beleg
+// eine unbezahlte Ausgangsrechnung (offene Forderung, Mahnung, Kunde, Kontoauszug). BELEG_MANUELL lehnt dann ab, BELEG_SPEICHERN (D7) speichert ihn als gelöscht.
+export function wertabgabeAngefragt(body) {
+  if (!istObjekt(body)) return false;
+  return (body.wertabgabe !== undefined && body.wertabgabe !== null) || (istObjekt(body.steuer) && body.steuer.steuerfall === 'A_WERTABGABE');
+}
+
 export function clientSteuerPruefen({ steuer, legacy, stichtag, festPerioden = [], profil = null, kernOptionen }) {
   if (!istObjekt(steuer) || !Object.keys(steuer).every((k) => STEUER_SCHLUESSEL.includes(k)) || typeof steuer.steuerfall !== 'string') return { ablehnen: true, codes: ['PF_SCHEMA'], steuer: null };
   if (steuer.oss !== undefined && steuer.oss !== null) {

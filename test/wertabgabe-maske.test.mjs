@@ -119,13 +119,34 @@ test('BELEG_MANUELL: Steuerfall A_WERTABGABE ohne gültige Angaben -> 400 PF_WER
   assert.equal(r.patches[0].body.fields.wertabgabe, undefined);
 });
 
-test('BELEG_MANUELL ohne Freigabe des Formulars (kern_max aus): steuer ignoriert wie bisher, wertabgabe nicht gespeichert', async () => {
-  const r = await senden(mock({ config: { ...AN, kern_max: 'aus' } }), MANUELL());
+// Gegenlesung 08.12.: ohne übernommenes Steuerteil wäre die Wertabgabe eine unbezahlte Ausgangsrechnung (offene Forderung, Mahnung, Kunde „Kaffeemaschine“)
+test('BELEG_MANUELL ohne Freigabe des Formulars (kern_max aus) oder ohne Steuerteil des Servers: Wertabgabe abgelehnt (400 PF_WERTABGABE), nichts geschrieben', async () => {
+  for (const config of [{ ...AN, kern_max: 'aus' }, { ...AN, features: { wertabgabe: 'an' } }]) {
+    const r = await senden(mock({ config }), MANUELL());
+    assert.equal(r.status, 400, JSON.stringify(r.json));
+    assert.deepEqual(r.json.codes, ['PF_WERTABGABE']);
+    assert.equal(r.patches.length, 0);
+  }
+  // nur das Steuerteil sagt Wertabgabe (ohne Feld): ebenso
+  const s = await senden(mock({ config: { ...AN, kern_max: 'aus' } }), MANUELL({ wertabgabe: undefined }));
+  assert.equal(s.status, 400);
+  assert.equal(s.patches.length, 0);
+});
+
+test('BELEG_SPEICHERN ohne übernommenes Steuerteil: nie abgelehnt (D7), aber als gelöscht gespeichert (keine offene Forderung), Antwort sagt es', async () => {
+  const r = await senden(mock({ config: { ...AN, kern_max: 'aus' } }), DATEI());
   assert.equal(r.status, 200, JSON.stringify(r.json));
-  assert.equal(r.json.steuer_gespeichert, undefined);
   assert.equal(r.json.wertabgabe_gespeichert, undefined);
-  assert.equal(r.patches[0].body.fields.steuer, undefined);
-  assert.equal(r.patches[0].body.fields.wertabgabe, undefined);
+  assert.equal(r.json.wertabgabe_geloescht, true);
+  const d = dekodiereFelder(r.patches[0].body.fields);
+  assert.equal(d.deleted, true);
+  assert.equal(d.deleted_by, 'wertabgabe_ohne_steuer');
+  assert.equal(d.wertabgabe, undefined);
+  // normaler Beleg ohne Wertabgabe: unverändert
+  const n = await senden(mock({ config: { ...AN, kern_max: 'aus' } }), DATEI({ steuer: undefined, wertabgabe: undefined, mwst_satz: '19' }));
+  assert.equal(n.status, 200);
+  assert.equal(n.json.wertabgabe_geloescht, undefined);
+  assert.equal(dekodiereFelder(n.patches[0].body.fields).deleted, undefined);
 });
 
 test('BELEG_SPEICHERN (Datei-Zustand): gültig gespeichert und bestätigt; ungültig nie abgelehnt (D7), Feld nicht gespeichert', async () => {
