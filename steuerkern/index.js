@@ -22,3 +22,5 @@ export * from './kasse.js';
 export * from './korrektur-anteilig.js';
 export * from './zm.js';
 export * from './gruppe.js';
+// Kern -33 (Zweig ust-jahr): Meldehilfe Umsatzsteuer-Jahreserklärung (USt 2 A)
+export * from './ustjahr.js';
