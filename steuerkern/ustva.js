@@ -194,7 +194,8 @@ export function kernOptionenAusWirkungen(wirkungen, optionen) {
   const unMit = ws.some((w) => istObjekt(w) && (w.uneinbringlich === true || w.regel_id === 'R-KOR-06'));
   // KERN-C: Kz 45 aus ossWirkungen (rolle nst_umsatz) oder Zuordnungs-Ausschluss (hinweis_detail oss_*) zeigt oss; ein Beleg mit steuer.oss ohne Zuordnung
   // (oss_ohne_option) zeigt, dass die Wirkungen ohne die Option gerechnet wurden
-  const ossMit = ws.some((w) => istObjekt(w) && (w.rolle === 'nst_umsatz' || det(w).startsWith('oss_')));
+  // Kern -32 (F2): Kz 45 aus der Drittland-Leistung (Kern-Option drittland_leistung, gleiche Rolle) ist keine Spur von oss
+  const ossMit = ws.some((w) => istObjekt(w) && ((w.rolle === 'nst_umsatz' && w.steuerfall !== 'A_NICHT_STEUERBAR_DRITTLAND_B2B_DL') || det(w).startsWith('oss_')));
   const ossOhne = ws.some((w) => istObjekt(w) && w.oss_ohne_option === true);
   const ossOpt = regelAn(opt, 'oss');
   const unOhne = ws.some((w) => istObjekt(w) && w.rolle === 'hinweis' && det(w) === 'korrektur_grund_uneinbringlich');
@@ -492,7 +493,7 @@ export function ustvaFuer(wirkungen, profil, periode, optionen) {
     },
     unvollstaendig,
     ausgeschlossene: ausg,
-    nicht_berechnet: nichtBerechnet(tabelle, ausg.map((a) => (a.beleg_id === null || a.beleg_id === undefined ? null : (steuerfallVon.get(a.beleg_id) || null))), alle.includes('W_KU_GRENZE_UEBERSCHRITTEN'), kz48Cent_ !== null, [...(kernOpt.rc_eingang ? [30, 32, 41] : []), ...(kernOpt.uneinbringlichkeit ? [51, 52] : []), ...(k41.hat ? [19] : []), ...(k43.hat ? [22] : []), ...(k21.hat && !ausg.some((a) => steuerfallVon.get(a.beleg_id) === 'A_NICHT_STEUERBAR_EU_B2B_DL') ? [35] : []), ...(kernOpt.oss && !ausg.some((a) => steuerfallVon.get(a.beleg_id) === 'A_NICHT_STEUERBAR_DRITTLAND_B2B_DL') ? [36] : [])], k48sf.hat), // KERN-C: Z.36 nur dann berechnet, wenn kein B2B-Drittlandsfall (Kz 45, Stufe 3b) offen ist
+    nicht_berechnet: nichtBerechnet(tabelle, ausg.map((a) => (a.beleg_id === null || a.beleg_id === undefined ? null : (steuerfallVon.get(a.beleg_id) || null))), alle.includes('W_KU_GRENZE_UEBERSCHRITTEN'), kz48Cent_ !== null, [...(kernOpt.rc_eingang ? [30, 32, 41] : []), ...(kernOpt.uneinbringlichkeit ? [51, 52] : []), ...(k41.hat ? [19] : []), ...(k43.hat ? [22] : []), ...(k21.hat && !ausg.some((a) => steuerfallVon.get(a.beleg_id) === 'A_NICHT_STEUERBAR_EU_B2B_DL') ? [35] : []), ...((kernOpt.oss || kz45.some((w) => w.steuerfall === 'A_NICHT_STEUERBAR_DRITTLAND_B2B_DL')) && !ausg.some((a) => steuerfallVon.get(a.beleg_id) === 'A_NICHT_STEUERBAR_DRITTLAND_B2B_DL') ? [36] : [])], k48sf.hat), // KERN-C: Z.36 nur dann berechnet, wenn kein B2B-Drittlandsfall (Kz 45, Stufe 3b) offen ist
     ...(hat65 ? { kz65_vorschlag: vorschlag65, kz65_variante: variante65 } : {}),
     hinweise: alle,
     warnungen: alle.filter((c) => c.startsWith('W_')),

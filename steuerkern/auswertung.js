@@ -42,6 +42,12 @@ function umsatzPosten(wirkungen, jahr) {
     if (w.welt === 'euer' && w.periode === J && w.status === 'information' && (w.rolle === 'ku_umsatz_mehrzweck' || w.rolle === 'ku_umsatz_minderung') && istDatum(w.datum_wirk) && istCent(w.betrag_cent)) { posten.push({ datum: w.datum_wirk, netto_cent: w.betrag_cent, beleg_id: w.beleg_id }); continue; }
     // Stufe 2b-II (K7, X1 Nr. 6): Kursdifferenz aus der Umrechnung einer Fremdwährungs-Einnahme ist kein Entgelt für eine Leistung und zählt nie zum Gesamtumsatz
     if (w.rolle === 'kursdifferenz') continue;
+    // Kern -32 (F2, nur mit Kern-Option wertabgabe): gerechnete unentgeltliche Wertabgabe ist ein steuerbarer Umsatz (§ 3 Abs. 1b, 9a i. V. m. § 1 Abs. 1 Nr. 1 UStG) und zählt mit
+    // ihrer Bemessungsgrundlage (§ 10 Abs. 4) am Tag der Entnahme zum Gesamtumsatz (§ 19 Abs. 2 S. 1); sie hat keine Einnahme mit Kz 112, darum aus der Voranmeldungs-Wirkung
+    if (w.welt === 'ust' && w.steuerfall === 'A_WERTABGABE' && w.status === 'berechnet' && w.rolle === 'umsatz' && istDatum(w.datum_wirk) && w.datum_wirk.slice(0, 4) === J.padStart(4, '0') && istCent(w.netto_cent)) {
+      posten.push({ datum: w.datum_wirk, netto_cent: w.netto_cent, beleg_id: w.beleg_id });
+      continue;
+    }
     if (w.welt !== 'euer' || w.periode !== J || w.spalte !== 'einnahme') continue;
     const datum = istDatum(w.datum_wirk) ? w.datum_wirk : null;
     if (w.status === 'berechnet' && UMSATZ_KZ.includes(w.kz) && UMSATZ_STEUERFAELLE.includes(w.steuerfall)) {

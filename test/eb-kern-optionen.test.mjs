@@ -60,7 +60,7 @@ const kz = (snap, k) => (snap.zeilen.find((z) => z.kz === String(k)) || {});
 
 test('kernOptionenFuer: wie Steuerkern.optionenAusFeatures, fehlend/aus/kaputt = aus, kern_max aus = alles aus', () => {
   assert.deepEqual(kernOptionenFuer(configBereinigen(AN)).regeln, regelnMit({ rc_eingang: true }));
-  assert.deepEqual(Object.keys(kernOptionenFuer(null).regeln).sort(), ['anlagegut_vorsteuer_sofort', 'eu_leistung', 'fremdwaehrung', 'kz39_verzicht', 'oss', 'plattform_erstattung', 'rc_eingang', 'uneinbringlichkeit', 'ware_korrektur']); // KERN-B (Kern -31): eu_leistung, ware_korrektur
+  assert.deepEqual(Object.keys(kernOptionenFuer(null).regeln).sort(), ['anlagegut_vorsteuer_sofort', 'drittland_leistung', 'eu_leistung', 'fremdwaehrung', 'kz39_verzicht', 'oss', 'plattform_erstattung', 'rc_eingang', 'uneinbringlichkeit', 'vorsteuer_ausland', 'ware_korrektur', 'wertabgabe']); // KERN-F2 (Kern -32): drittland_leistung, vorsteuer_ausland, wertabgabe // KERN-B (Kern -31): eu_leistung, ware_korrektur
   assert.deepEqual(kernOptionenFuer(configBereinigen({ kern_max: 'aus', features: { ausland: 'an', korrektur: 'an' } })).regeln.rc_eingang, false);
   assert.deepEqual(kernOptionenFuer(configBereinigen(null)), Steuerkern.optionenAusFeatures({}));
   assert.equal(kernOptionenFuer(configBereinigen({ kern_max: 'an', features: { korrektur: 'kaputt', anlagegut: 'an', voranmeldung: 'an' } })).regeln.uneinbringlichkeit, false);

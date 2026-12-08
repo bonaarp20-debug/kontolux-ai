@@ -1,7 +1,7 @@
 {
  "format": 1,
  "art": "pruefberichte",
- "kern_version": "2026.12.11-31",
+ "kern_version": "2026.12.11-32",
  "quelle": "docs/regelbesteuerung/07-*.md und 08-gegenpruefung-phase1.md: Schlüsselzahlen von Hand, Rest Kern-Ausgabe",
  "vektoren": [
   {
@@ -1825,13 +1825,16 @@
     "optionen": {
      "regeln": {
       "anlagegut_vorsteuer_sofort": false,
+      "drittland_leistung": false,
       "eu_leistung": false,
       "fremdwaehrung": false,
       "kz39_verzicht": false,
       "plattform_erstattung": false,
       "rc_eingang": true,
       "uneinbringlichkeit": false,
-      "ware_korrektur": false
+      "vorsteuer_ausland": false,
+      "ware_korrektur": false,
+      "wertabgabe": false
      }
     },
     "belege_eingaben": [
@@ -1983,13 +1986,16 @@
     "optionen": {
      "regeln": {
       "anlagegut_vorsteuer_sofort": false,
+      "drittland_leistung": false,
       "eu_leistung": false,
       "fremdwaehrung": false,
       "kz39_verzicht": false,
       "plattform_erstattung": false,
       "rc_eingang": true,
       "uneinbringlichkeit": false,
-      "ware_korrektur": false
+      "vorsteuer_ausland": false,
+      "ware_korrektur": false,
+      "wertabgabe": false
      }
     },
     "belege_eingaben": [
@@ -2199,13 +2205,16 @@
     "optionen": {
      "regeln": {
       "anlagegut_vorsteuer_sofort": false,
+      "drittland_leistung": false,
       "eu_leistung": false,
       "fremdwaehrung": false,
       "kz39_verzicht": false,
       "plattform_erstattung": false,
       "rc_eingang": true,
       "uneinbringlichkeit": false,
-      "ware_korrektur": false
+      "vorsteuer_ausland": false,
+      "ware_korrektur": false,
+      "wertabgabe": false
      }
     },
     "belege_eingaben": [
@@ -2368,13 +2377,16 @@
     "optionen": {
      "regeln": {
       "anlagegut_vorsteuer_sofort": true,
+      "drittland_leistung": false,
       "eu_leistung": false,
       "fremdwaehrung": false,
       "kz39_verzicht": true,
       "plattform_erstattung": false,
       "rc_eingang": true,
       "uneinbringlichkeit": true,
-      "ware_korrektur": false
+      "vorsteuer_ausland": false,
+      "ware_korrektur": false,
+      "wertabgabe": false
      }
     },
     "belege_eingaben": [
@@ -2583,6 +2595,7 @@
     "optionen": {
      "regeln": {
       "anlagegut_vorsteuer_sofort": false,
+      "drittland_leistung": false,
       "eu_leistung": false,
       "fremdwaehrung": false,
       "kz39_verzicht": false,
@@ -2590,7 +2603,9 @@
       "plattform_erstattung": false,
       "rc_eingang": false,
       "uneinbringlichkeit": false,
-      "ware_korrektur": false
+      "vorsteuer_ausland": false,
+      "ware_korrektur": false,
+      "wertabgabe": false
      }
     },
     "belege_eingaben": [
@@ -2942,6 +2957,7 @@
     "optionen": {
      "regeln": {
       "anlagegut_vorsteuer_sofort": false,
+      "drittland_leistung": false,
       "eu_leistung": false,
       "fremdwaehrung": false,
       "kz39_verzicht": false,
@@ -2949,7 +2965,9 @@
       "plattform_erstattung": false,
       "rc_eingang": false,
       "uneinbringlichkeit": false,
-      "ware_korrektur": false
+      "vorsteuer_ausland": false,
+      "ware_korrektur": false,
+      "wertabgabe": false
      }
     },
     "belege_eingaben": [
@@ -3291,6 +3309,7 @@
     "optionen": {
      "regeln": {
       "anlagegut_vorsteuer_sofort": false,
+      "drittland_leistung": false,
       "eu_leistung": false,
       "fremdwaehrung": false,
       "kz39_verzicht": false,
@@ -3298,7 +3317,9 @@
       "plattform_erstattung": false,
       "rc_eingang": false,
       "uneinbringlichkeit": false,
-      "ware_korrektur": false
+      "vorsteuer_ausland": false,
+      "ware_korrektur": false,
+      "wertabgabe": false
      }
     },
     "belege_eingaben": [
