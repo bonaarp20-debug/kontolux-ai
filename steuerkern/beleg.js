@@ -328,7 +328,7 @@ export function fremdKursMonat(steuer, profil) {
 // K4: ein gültiges fremd wird als eingefrorene Kopie an den Kern-Beleg gehängt (nur Daten, keine Zahlenänderung); ohne gültiges Feld bleibt der Beleg wie er ist
 // KERN-30 (K1.3, K1.4): Daten am Dokument (oberste Ebene, nie in steuer; docs/phase2/kern30-schnittstelle.md Abschnitt 0). Nur übernommen, wenn vorhanden (Rückfall byte-gleich).
 // CS M-1 (W-4): auch die K2-Felder bestaetigung_mehrzweck und klaerung_gruppe (sonst rechnen App über belegFuerKern und Worker mit rohen Daten verschieden)
-const DOK_FELDER_30 = Object.freeze(['bestaetigung', 'ausgewiesene_steuer_cent', 'berichtigung_14c', 'eigene_ust_id', 'bestaetigung_mehrzweck', 'klaerung_gruppe', 'steuerfrei_nummer']); // PHASE2-L2 K2.4: steuerfrei_nummer
+const DOK_FELDER_30 = Object.freeze(['bestaetigung', 'ausgewiesene_steuer_cent', 'berichtigung_14c', 'eigene_ust_id', 'bestaetigung_mehrzweck', 'klaerung_gruppe', 'steuerfrei_nummer', 'wertabgabe']); // PHASE2-L2 K2.4: steuerfrei_nummer // Kern -32 (F2): wertabgabe { art, vorsteuerabzug, euer_wert_cent } (wirkung.js wertabgabeFehlt)
 export function mitDokFeldern(beleg, dok) {
   if (istObjekt(beleg) && istObjekt(dok)) for (const f of DOK_FELDER_30) if (Object.hasOwn(dok, f) && dok[f] !== undefined) beleg[f] = frierTief(JSON.parse(JSON.stringify(dok[f])));
   return beleg;
@@ -678,6 +678,11 @@ export function normalisiereEingabe(eingabe, kontext) {
       const map = { reverse_charge_eu: 'E_13B_EU_DL', reverse_charge_drittland: 'E_13B_DRITTLAND_DL', nicht_steuerbar_eu_b2b: 'A_NICHT_STEUERBAR_EU_B2B_DL', nicht_steuerbar_drittland_b2b: 'A_NICHT_STEUERBAR_DRITTLAND_B2B_DL' };
       steuerfall = map[wahl];
       satzBp = null;
+    } else if (richtung === 'ausgang' && !istKorrektur && wahl === 'wertabgabe') {
+      // Kern -32 (F2): unentgeltliche Wertabgabe (§ 3 Abs. 1b Nr. 1, Abs. 9a UStG), Bemessungsgrundlage netto mit Satz 19 % oder 7 % (§ 10 Abs. 4 UStG). Gerechnet nur mit
+      // Kern-Option wertabgabe und den Angaben am Dokument (wirkung.js wertabgabeFehlt; Kleinunternehmer dort ausgeschlossen); ohne Option ausgeschlossen wie jeder
+      // Stufe-3c-Fall (vorher UNBEKANNT bzw. beim Kleinunternehmer A_KU; diese Steuerwahl bot keine Oberfläche an).
+      steuerfall = 'A_WERTABGABE';
     } else if (richtung === 'ausgang') {
       if (status === 'ku') {
         if (w === 'inland_19' || w === 'inland_7') {

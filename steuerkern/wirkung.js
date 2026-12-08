@@ -45,7 +45,13 @@ const istObjekt = (x) => x !== null && typeof x === 'object' && !Array.isArray(x
 //                                                     A_AUSFUHR Kz 43) im Zeitraum der Änderung (§ 17 sinngemäß, § 18b S. 3, § 18a Abs. 7 S. 2 UStG); Kz 41 nach § 18b S. 2 auch bei Ist
 //   eu_leistung                  (Feature eu_leistung)   Kern -31 (E5): Leistung an Unternehmer im EU-Ausland (§ 3a Abs. 2, A_NICHT_STEUERBAR_EU_B2B_DL): Kz 21 (Zeile 35),
 //                                                     EÜR Kz 103, ZM Art S (zm.js); Korrekturen im Zeitraum der Änderung
-export const KERN_REGELN = Object.freeze(['uneinbringlichkeit', 'anlagegut_vorsteuer_sofort', 'kz39_verzicht', 'rc_eingang', 'oss', 'fremdwaehrung', 'plattform_erstattung', 'ware_korrektur', 'eu_leistung']);
+//   drittland_leistung           (Feature drittland_leistung)  Kern -32 (F2): Leistung an ein Unternehmen außerhalb der EU (§ 3a Abs. 2, A_NICHT_STEUERBAR_DRITTLAND_B2B_DL):
+//                                                     Kz 45 (Zeile 36) im Zeitraum der Leistung, EÜR Kz 103; Korrekturen ausgeschlossen mit Weg von Hand
+//   vorsteuer_ausland            (Feature vorsteuer_ausland)   Kern -32 (F2): Umsatzsteuer eines anderen Landes auf der Rechnung (Sonderfall ausland_vorsteuer): keine Vorsteuer,
+//                                                     EÜR brutto bei Zahlung (E_VORSTEUER_NICHT_ABZIEHBAR, Anleitung USt 1 A 2026 Zeilen 38 bis 42)
+//   wertabgabe                   (Feature wertabgabe)          Kern -32 (F2): unentgeltliche Wertabgabe (§ 3 Abs. 1b Nr. 1, Abs. 9a UStG, A_WERTABGABE): Kz 81/86 im Zeitraum der
+//                                                     Entnahme (§ 13 Abs. 1 Nr. 2), EÜR Kz 108 und Kz 140 (Anlage EÜR 2026 Zeilen 17, 21)
+export const KERN_REGELN = Object.freeze(['uneinbringlichkeit', 'anlagegut_vorsteuer_sofort', 'kz39_verzicht', 'rc_eingang', 'oss', 'fremdwaehrung', 'plattform_erstattung', 'ware_korrektur', 'eu_leistung', 'drittland_leistung', 'vorsteuer_ausland', 'wertabgabe']);
 export function regelAn(optionen, name) {
   return istObjekt(optionen) && istObjekt(optionen.regeln) && optionen.regeln[name] === true;
 }
@@ -67,6 +73,9 @@ export const KERN_OPTION_FEATURES = Object.freeze({
   plattform_erstattung: 'erstattung_korrektur', // Stufe 2b-II (K12): derselbe Schalter wie der Schreibweg der Erstattungs-Korrekturbelege im Worker
   ware_korrektur: 'ausland_ware', // Kern -31 (B1): derselbe Schalter wie der Dialog „Warenlieferung ins Ausland“ (ohne ihn entstehen keine K7-Belege in der App)
   eu_leistung: 'eu_leistung', // Kern -31 (E5): eigener Schalter, Standard aus, Kontenliste (App regel/loader.js, Worker regel/gemeinsam.js FEATURES_ELSTER)
+  drittland_leistung: 'drittland_leistung', // Kern -32 (F2): je eigener Schalter, Standard aus, Kontenliste (App regel/loader.js, Worker regel/gemeinsam.js FEATURES_ELSTER)
+  vorsteuer_ausland: 'vorsteuer_ausland',
+  wertabgabe: 'wertabgabe',
 });
 export function optionenAusFeatures(features) {
   let f = istObjekt(features) ? features : {};
@@ -91,7 +100,8 @@ export function optionenAusFeatures(features) {
 export const KERN_FEATURES_AGB = Object.freeze({
   // Stufe 2b-II (K12): fremdwaehrung und erstattung_korrektur vorläufig in B (gleiche Bindung wie FEATURES_AGB_ERSTATTUNG im Worker); die endgültige Zuordnung folgt der AGB-Prüfung (O8, J1)
   // Kern -31: ausland_ware (Option ware_korrektur) und eu_leistung (Option eu_leistung) wie alle Regeln mit Zahlenwirkung in B (Worker FEATURES_AGB_2B2, Lader FEATURES_AGB_RELEASE_B)
-  B: Object.freeze(['zahlung', 'korrektur', 'anlagegut', 'ausland', 'plattform', 'auszahlung', 'rechnung', 'erechnung', 'datev_import', 'kz39', 'fremdwaehrung', 'erstattung_korrektur', 'ausland_ware', 'eu_leistung']),
+  // Kern -32: drittland_leistung, vorsteuer_ausland, wertabgabe ebenso (Worker FEATURES_AGB_2B2, Lader FEATURES_AGB_RELEASE_B)
+  B: Object.freeze(['zahlung', 'korrektur', 'anlagegut', 'ausland', 'plattform', 'auszahlung', 'rechnung', 'erechnung', 'datev_import', 'kz39', 'fremdwaehrung', 'erstattung_korrektur', 'ausland_ware', 'eu_leistung', 'drittland_leistung', 'vorsteuer_ausland', 'wertabgabe']),
   C: Object.freeze(['oss']),
 });
 // Optionen (optionenAusFeatures) für ein Konto: Regeln, deren Feature in KERN_FEATURES_AGB[F] steht, nur mit zustimmung[F] === true, sonst aus.
@@ -1092,6 +1102,17 @@ export function belegWirkungen(beleg, profil, optionen) {
       schliesseAus(s, profil, ctx, out, fz.aus, fz.code ? [fz.code] : []);
     } else if (OSS_FAELLE.includes(sf) && regelAn(opt, 'oss')) {
       ossWirkungen(s, profil, ctx, out);
+    } else if (sf === 'SPERRE_STUFE4' && s.sperrgrund === 'ausland_vorsteuer' && s.richtung === 'eingang' && !KORREKTUR_ARTEN.includes(s.beleg_art) && regelAn(opt, 'vorsteuer_ausland')) {
+      // Kern -32 (F2, nur mit Kern-Option vorsteuer_ausland): Rechnung mit Umsatzsteuer eines anderen Landes. Abziehbar ist nur die nach deutschem Recht geschuldete Steuer
+      // (Anleitung USt 1 A 2026 Zeilen 38 bis 42; Vergütung beim BZSt): keine Vorsteuer, die ganze Zahlung ist Betriebsausgabe (R-EUER-30, R-13B-04). Fehlt das Land oder ist es
+      // Deutschland, bleibt der Beleg ausgeschlossen (vorsichtig, nie geraten).
+      const fehlt = vorsteuerAuslandFehlt(s);
+      if (fehlt) schliesseAus(s, profil, ctx, out, fehlt, ['HN_VORSTEUER_AUSLAND_ANGABEN']);
+      else {
+        ctx.steuerfall = 'E_VORSTEUER_NICHT_ABZIEHBAR';
+        if (!hinweise.includes('HN_VORSTEUER_AUSLAND')) hinweise.push('HN_VORSTEUER_AUSLAND');
+        eingangWirkungen({ ...s, steuerfall: 'E_INLAND_OHNE_VORSTEUER', sperrgrund: null, ausschluss: { vorsteuer: 'nein', grund: 'ausland_vorsteuer' } }, profil, ctx, out, opt);
+      }
     } else if (sf === 'SPERRE_STUFE4' || (typeof s.sperrgrund === 'string' && s.sperrgrund !== '' && sf !== 'FA_ZAHLUNG')) {
       // TR-ausland-014: ein gesetzter Sperrgrund sperrt den Beleg auch an einem sonst gerechneten Steuerfall (W_SPERRGRUND_BEI_STEUERFALL)
       if (sf !== 'SPERRE_STUFE4' && !hinweise.includes('W_SPERRGRUND_BEI_STEUERFALL')) hinweise.push('W_SPERRGRUND_BEI_STEUERFALL');
@@ -1140,6 +1161,23 @@ export function belegWirkungen(beleg, profil, optionen) {
         const fehlt = euLeistungFehlt(beleg, s, profil);
         if (fehlt) schliesseAus(s, profil, ctx, out, fehlt, ['HN_EU_LEISTUNG_NACHWEIS']);
         else { if (!hinweise.includes('HN_ZM_ART_S')) hinweise.push('HN_ZM_ART_S'); euLeistungWirkungen(s, profil, ctx, out, opt); }
+      }
+    } else if (sf === 'A_NICHT_STEUERBAR_DRITTLAND_B2B_DL' && regelAn(opt, 'drittland_leistung')) {
+      // Kern -32 (F2): Leistung an ein Unternehmen außerhalb der EU (§ 3a Abs. 2 UStG): Kz 45 (Zeile 36) im Zeitraum der Leistung, EÜR Kz 103. Korrekturen rechnet der Kern
+      // nicht (kein § 18b für Drittland; Zeitraum der Minderung nicht belegt): ausgeschlossen im Zeitraum des Wirkdatums mit Weg von Hand.
+      if (KORREKTUR_ARTEN.includes(s.beleg_art)) korrekturAusschluss(s, profil, ctx, out, 'drittland_leistung_korrektur', ['HN_DRITTLAND_LEISTUNG_KORREKTUR']);
+      else {
+        const fehlt = drittlandLeistungFehlt(beleg, s, profil);
+        if (fehlt) schliesseAus(s, profil, ctx, out, fehlt, ['HN_DRITTLAND_LEISTUNG_NACHWEIS']);
+        else { if (!hinweise.includes('HN_DRITTLAND_LEISTUNG')) hinweise.push('HN_DRITTLAND_LEISTUNG'); drittlandLeistungWirkungen(s, profil, ctx, out, opt); }
+      }
+    } else if (sf === 'A_WERTABGABE' && regelAn(opt, 'wertabgabe')) {
+      // Kern -32 (F2): unentgeltliche Wertabgabe (§ 3 Abs. 1b Nr. 1, Abs. 9a UStG). Gerechnet nur mit allen Angaben am Dokument (wertabgabeFehlt), sonst ausgeschlossen mit Weg.
+      if (KORREKTUR_ARTEN.includes(s.beleg_art)) korrekturAusschluss(s, profil, ctx, out, 'wertabgabe_korrektur', ['HN_WERTABGABE_ANGABEN']);
+      else {
+        const fehlt = wertabgabeFehlt(beleg, s, profil);
+        if (fehlt) schliesseAus(s, profil, ctx, out, fehlt, ['HN_WERTABGABE_ANGABEN']);
+        else { if (!hinweise.includes('HN_WERTABGABE')) hinweise.push('HN_WERTABGABE'); wertabgabeWirkungen(beleg, s, profil, ctx, out); }
       }
     } else if (STEUERFAELLE_STUFE_NICHT_GERECHNET.includes(sf)) {
       ctx.beleg_status = 'ausgeschlossen';
@@ -1943,6 +1981,126 @@ export function steuerfrei48Fehlt(beleg, s, profil) {
   const b = istObjekt(beleg) && istObjekt(beleg.bestaetigung) ? beleg.bestaetigung : {};
   if (b.steuerfrei_4_8_29 !== true) return 'steuerfrei_bestaetigung_fehlt';
   return null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Kern -32 (F2, nur mit Kern-Option drittland_leistung): Leistung an ein Unternehmen außerhalb der EU, Ort nach § 3a Abs. 2 UStG am Sitz des Kunden (docs/quellen/ustg-3a.md),
+// in Deutschland nicht steuerbar. Voranmeldung: Zeile 36 Kz 45 netto, keine Steuer (Anleitung USt 1 A 2026 Zeile 36, docs/quellen/bmf-2025-12-29-ust-voranmeldung-2026-
+// vordruck-und-anleitung.md Z. 1875 ff.). Zeitraum: Ausführung der Leistung, auch bei Ist und Anzahlung (keine Steuer entsteht; wie Kz 45 der Drittland-TBE, ossWirkungen;
+// Rechtsfrage D1 in docs/roadmap-endspurt/19-kern-f2-rechtsfragen.md). Skonto nach der Leistung mindert im Zeitraum der Zahlung. EÜR je Zahlung Kz 103 (Zeile 16, nicht
+// umsatzsteuerbare Betriebseinnahmen). Rolle nst_umsatz wie Kz 45 aus OSS (ustvaFuer, Drilldown); kernOptionenAusWirkungen zählt sie nicht als oss.
+// Vorsichtig gerechnet nur mit allen Angaben; die Unternehmereigenschaft und die Ausnahmen des § 3a Abs. 3, 6, 8 bestätigt der Nutzer mit der Wahl (Hinweis HN_DRITTLAND_LEISTUNG).
+// ---------------------------------------------------------------------------------------------
+export function drittlandLeistungFehlt(beleg, s, profil) {
+  if (s.richtung !== 'ausgang') return 'drittland_leistung_richtung';
+  const bis = istObjekt(s.leistung) && istDatum(s.leistung.bis) ? s.leistung.bis : null;
+  if (bis === null) return 'drittland_leistung_leistung_fehlt';
+  if (statusAm(profil, bis).status !== 'regel') return 'drittland_leistung_kleinunternehmer';
+  if (istTeilleistung(s)) return 'drittland_leistung_teilleistung';
+  const pos = Array.isArray(s.positionen) ? s.positionen : [];
+  if (!istObjekt(s.summe) || s.summe.ust_cent !== 0 || pos.some((p) => !istObjekt(p) || p.ust_cent !== 0)) return 'drittland_leistung_steuer_ausgewiesen';
+  if ((s.waehrung !== undefined && s.waehrung !== null && s.waehrung !== 'EUR') || (istObjekt(beleg) && istObjekt(beleg.fremd))) return 'drittland_leistung_fremdwaehrung';
+  const gp = istObjekt(s.gegenpartei) ? s.gegenpartei : {};
+  const land = textOk(gp.land) ? gp.land.trim().toUpperCase() : null;
+  if (land === null) return 'drittland_leistung_land_fehlt';
+  if (land === 'XI') return 'drittland_leistung_land_nordirland'; // W_NORDIRLAND_UNGEKLAERT (Konfidenz C): nicht gerechnet
+  if (anbieterLage(land, gp.gebiet) !== 'drittland') return 'drittland_leistung_land_nicht_drittland';
+  const netto = s.summe.netto_cent;
+  if (!istCent(netto) || netto <= 0) return 'drittland_leistung_betrag';
+  const zs = aktiveZahlungen(s);
+  if (zs.some((z) => z.betrag_cent < 0)) return 'drittland_leistung_negative_zahlung';
+  if (zs.some((z) => istCent(z.rabatt_cent) && z.rabatt_cent !== 0)) return 'drittland_leistung_rabatt_in_zahlung';
+  if (zs.some((z) => istCent(z.skonto_cent) && z.skonto_cent < 0)) return 'drittland_leistung_skonto_negativ';
+  let gezahlt = 0;
+  for (const z of zs) gezahlt += z.betrag_cent + (istCent(z.skonto_cent) ? z.skonto_cent : 0);
+  if (gezahlt > netto) return 'drittland_leistung_ueberzahlung';
+  return null;
+}
+function drittlandLeistungWirkungen(s, profil, ctx, out, opt) {
+  const bis = s.leistung.bis;
+  const zs = aktiveZahlungen(s);
+  const vl = istObjekt(opt) && opt.vorLeistungAbzug instanceof Map && typeof ctx.id === 'string' ? opt.vorLeistungAbzug.get(ctx.id) : null;
+  let netto = s.summe.netto_cent;
+  if (vl) { if (vl.voll) netto = 0; else for (const ab of vl.gruppen.values()) netto -= ab.netto_cent; }
+  const skontoSpaeter = [];
+  for (const z of zs) {
+    if (!(istCent(z.skonto_cent) && z.skonto_cent > 0)) continue;
+    if (z.datum < bis) netto -= z.skonto_cent; else skontoSpaeter.push(z);
+  }
+  const hinw = [];
+  if (netto !== 0 && !(vl && vl.voll)) out.push(mk(ctx, { welt: 'ust', periode: ustPeriode(profil, bis, hinw), datum_wirk: bis, kz: 45, netto_cent: netto, ust_cent: 0, rolle: 'nst_umsatz', satz_bp: null, regel_id: 'R-KZ-36', hinweise: hinw.slice() }));
+  for (const z of skontoSpaeter) {
+    const h = [];
+    out.push(mk(ctx, { welt: 'ust', periode: ustPeriode(profil, z.datum, h), datum_wirk: z.datum, kz: 45, netto_cent: 0 - z.skonto_cent, ust_cent: 0, rolle: 'nst_umsatz', satz_bp: null, regel_id: 'R-KOR-02', hinweise: h, ereignis_id: z.id }));
+  }
+  for (const z of zs) {
+    if (z.betrag_cent === 0) continue;
+    out.push(mk(ctx, { welt: 'euer', periode: String(jahrVon(z.datum)), datum_wirk: z.datum, kz: 103, netto_cent: z.betrag_cent, betrag_cent: z.betrag_cent, rolle: 'einnahme', spalte: 'einnahme', satz_bp: 0, regel_id: 'R-EUER-03', ereignis_id: z.id }));
+  }
+}
+
+// Kern -32 (F2, nur mit Kern-Option vorsteuer_ausland): Angaben für eine Rechnung mit Umsatzsteuer eines anderen Landes (Sonderfall ausland_vorsteuer). Ergebnis null oder Grund.
+function vorsteuerAuslandFehlt(s) {
+  const gp = istObjekt(s.gegenpartei) ? s.gegenpartei : {};
+  const land = textOk(gp.land) ? gp.land.trim().toUpperCase() : null;
+  if (land === null) return 'vorsteuer_ausland_land_fehlt';
+  if (land === 'DE') return 'vorsteuer_ausland_land_deutschland';
+  if (!istObjekt(s.leistung) || !istDatum(s.leistung.bis)) return 'vorsteuer_ausland_leistung_fehlt';
+  if (s.dialog === 'dialog_erforderlich') return 'vorsteuer_ausland_dialog'; // Bewirtung ohne vollständigen Nachweis: erst klären
+  if (aktiveZahlungen(s).some((z) => z.betrag_cent < 0)) return 'vorsteuer_ausland_negative_zahlung';
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Kern -32 (F2, nur mit Kern-Option wertabgabe): unentgeltliche Wertabgabe (A_WERTABGABE). Angaben am Dokument (oberste Ebene, mitDokFeldern):
+//   wertabgabe { art: 'sache' (§ 3 Abs. 1b Nr. 1: Entnahme eines Gegenstands) | 'nutzung' (§ 3 Abs. 9a Nr. 1: private Verwendung eines Gegenstands) |
+//                     'leistung' (§ 3 Abs. 9a Nr. 2: andere sonstige Leistung, zum Beispiel Arbeit von Personal am Privathaus),
+//                vorsteuerabzug: true | false (hat der Gegenstand zum Vorsteuerabzug berechtigt? § 3 Abs. 1b S. 2, Abs. 9a Nr. 1; bei 'leistung' ohne Bedeutung),
+//                euer_wert_cent: Wert für die Anlage EÜR ohne Umsatzsteuer (Teilwert bzw. Selbstkosten, Anleitung Anlage EÜR 2026 Zeilen 19, 21) }
+// Bemessungsgrundlage der Umsatzsteuer (§ 10 Abs. 4 Nr. 1 bis 3 UStG) = Netto des Belegs mit Satz 19 % oder 7 % (Eingabe des Nutzers). Voranmeldung: Kz 81/86 mit Steuer im
+// Zeitraum der Entnahme, auch bei Ist (§ 13 Abs. 1 Nr. 2 UStG, docs/quellen/ustg-13.md Z. 44). EÜR im Jahr der Entnahme: Kz 108 (Zeile 21) mit euer_wert_cent und Kz 140
+// (Zeile 17, Umsatzsteuer auf unentgeltliche Wertabgaben im Zeitpunkt ihrer Entstehung). Nicht gerechnet (Ausschluss mit Weg): Kleinunternehmer, private Kfz-Nutzung
+// (Kz 106, eigene Wertermittlung), Zuwendungen und Geschenke (§ 3 Abs. 1b Nr. 2, 3), Entnahme von Anlagevermögen (Kz 102, Restbuchwert), Zahlungen am Beleg, andere Sätze.
+// ---------------------------------------------------------------------------------------------
+const WERTABGABE_ARTEN = Object.freeze(['sache', 'nutzung', 'leistung']);
+const WERTABGABE_AUSGESCHLOSSEN = Object.freeze({ pkw: 'wertabgabe_pkw', geschenk: 'wertabgabe_geschenk', anlagegut: 'wertabgabe_anlagegut' });
+export function wertabgabeFehlt(beleg, s, profil) {
+  if (s.richtung !== 'ausgang') return 'wertabgabe_richtung';
+  const bis = istObjekt(s.leistung) && istDatum(s.leistung.bis) ? s.leistung.bis : null;
+  if (bis === null) return 'wertabgabe_datum_fehlt';
+  if (statusAm(profil, bis).status !== 'regel') return 'wertabgabe_kleinunternehmer';
+  const wa = istObjekt(beleg) && istObjekt(beleg.wertabgabe) ? beleg.wertabgabe : null;
+  if (wa === null || typeof wa.art !== 'string') return 'wertabgabe_art_fehlt';
+  if (Object.hasOwn(WERTABGABE_AUSGESCHLOSSEN, wa.art)) return WERTABGABE_AUSGESCHLOSSEN[wa.art];
+  if (!WERTABGABE_ARTEN.includes(wa.art)) return 'wertabgabe_art_fehlt';
+  if (wa.art !== 'leistung' && typeof wa.vorsteuerabzug !== 'boolean') return 'wertabgabe_vorsteuer_offen';
+  if (!istCent(wa.euer_wert_cent) || wa.euer_wert_cent <= 0) return 'wertabgabe_euer_wert_fehlt';
+  if (aktiveZahlungen(s).length || (Array.isArray(s.zahlungen) && s.zahlungen.some((z) => istObjekt(z) && z.status !== 'rueckgaengig'))) return 'wertabgabe_zahlung';
+  if ((s.waehrung !== undefined && s.waehrung !== null && s.waehrung !== 'EUR') || (istObjekt(beleg) && istObjekt(beleg.fremd))) return 'wertabgabe_fremdwaehrung';
+  if (istTeilleistung(s)) return 'wertabgabe_teilleistung';
+  const pos = Array.isArray(s.positionen) ? s.positionen : [];
+  if (!pos.length || pos.some((p) => !istObjekt(p) || (p.satz_bp !== SATZ_REGEL_BP && p.satz_bp !== SATZ_ERMAESSIGT_BP) || !istCent(p.netto_cent) || p.netto_cent <= 0 || !istCent(p.ust_cent) || p.ust_cent !== ustAusNetto(p.netto_cent, p.satz_bp))) return 'wertabgabe_satz';
+  return null;
+}
+function wertabgabeWirkungen(beleg, s, profil, ctx, out) {
+  const wa = beleg.wertabgabe;
+  const bis = s.leistung.bis;
+  const jahr = String(jahrVon(bis));
+  const steuerbar = wa.art === 'leistung' || wa.vorsteuerabzug === true;
+  let ustSumme = 0;
+  if (steuerbar) {
+    const hinw = [];
+    const per = ustPeriode(profil, bis, hinw);
+    const jeSatz = new Map();
+    for (const p of s.positionen) { const e = jeSatz.get(p.satz_bp) || { n: 0, u: 0 }; e.n += p.netto_cent; e.u += p.ust_cent; jeSatz.set(p.satz_bp, e); }
+    for (const satz of [...jeSatz.keys()].sort((a, b) => b - a)) {
+      const e = jeSatz.get(satz);
+      ustSumme += e.u;
+      out.push(mk(ctx, { welt: 'ust', periode: per, datum_wirk: bis, kz: satz === SATZ_REGEL_BP ? 81 : 86, netto_cent: e.n, ust_cent: e.u, rolle: 'umsatz', satz_bp: satz, regel_id: satz === SATZ_REGEL_BP ? 'R-KZ-13' : 'R-KZ-14', hinweise: hinw.slice() }));
+    }
+  } else if (!ctx.hinweise.includes('HN_WERTABGABE_OHNE_STEUER')) ctx.hinweise.push('HN_WERTABGABE_OHNE_STEUER');
+  out.push(mk(ctx, { welt: 'euer', periode: jahr, datum_wirk: bis, kz: 108, netto_cent: wa.euer_wert_cent, betrag_cent: wa.euer_wert_cent, rolle: 'einnahme', spalte: 'einnahme', satz_bp: null, regel_id: 'R-EUER-08' }));
+  if (ustSumme !== 0) out.push(mk(ctx, { welt: 'euer', periode: jahr, datum_wirk: bis, kz: 140, netto_cent: ustSumme, betrag_cent: ustSumme, rolle: 'einnahme', spalte: 'einnahme', satz_bp: null, regel_id: 'R-EUER-04' }));
 }
 
 // KERN-30 (K1.3, CK L3): Steuerausweis eines Kleinunternehmers ist ein unrichtiger Steuerausweis nach § 14c Abs. 1 UStG (UStAE 14c.1 Abs. 2 S. 1, Stand 13.11.2026,
