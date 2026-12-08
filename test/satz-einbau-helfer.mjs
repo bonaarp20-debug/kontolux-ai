@@ -14,6 +14,13 @@ export const SH = 'shopify_satz_einbau_geheimnis_123';
 export const PASS = 'digistore_passphrase_test';
 export const COPE = 'copecart_shared_secret_test';
 export const FREIGABE_VERSION = '2026-11-30-1';
+// Feste Uhr (Gegenlesung KERN-B 08.12.2026): Die Golden-Datei wurde am 06.12.2026 erzeugt; der Worker schreibt das Tagesdatum (z. B. herkunft.erfasst_am) in die
+// Dokumente. Beide Tests, die die Golden-Datei lesen, stellen Date mit mock.timers auf diesen Tag (nur Date, keine Timer); Produktionscode unverändert.
+export const GOLDEN_UHR = Date.parse('2026-12-06T11:00:00.000Z');
+export function uhrFestsetzen(mock, after) {
+  mock.timers.enable({ apis: ['Date'], now: GOLDEN_UHR });
+  after(() => mock.timers.reset());
+}
 export const PROFIL = (status = 'regel') => ({
   version: 1, gewinnermittlung: 'euer', bestaetigt_am: '2026-01-01T10:00:00.000Z',
   status_verlauf: [{ gueltig_ab: '2026-01-01', status, grund: 'beginn' }],

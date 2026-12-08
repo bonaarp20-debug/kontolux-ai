@@ -78,7 +78,7 @@ function datumText(d) { return istDatum(d) ? `${d.slice(8, 10)}.${d.slice(5, 7)}
 // ---------------------------------------------------------------------------------------------
 // Umsatzsteuer-Voranmeldung
 // ---------------------------------------------------------------------------------------------
-const BASIS_ZEILEN = Object.freeze([13, 14, 15, 19, 22, 23, 30, 32, 36, 51]); // 19/22: KERN-30 K1.4 (Kz 41/43, Gate 1); 30/32/51: KERN-B (§ 13b Kz 46/84, Kz 50); 36: KERN-C4 (Kz 45, nur mit Option oss); nur wenn der Kern sie liefert
+const BASIS_ZEILEN = Object.freeze([13, 14, 15, 19, 22, 23, 30, 32, 35, 36, 51]); // 35: Kern -31 (E5, Kz 21, nur mit Option eu_leistung) // 19/22: KERN-30 K1.4 (Kz 41/43, Gate 1); 30/32/51: KERN-B (§ 13b Kz 46/84, Kz 50); 36: KERN-C4 (Kz 45, nur mit Option oss); nur wenn der Kern sie liefert
 const RC_ZEILEN = Object.freeze([30, 32]); // Steuer Kz 47/85 trägt der Nutzer in Euro und Cent ein (keine Berechnung aus der vollen Euro-Basis)
 const STEUER_ZEILEN = Object.freeze([13, 14]);
 const SUMMEN_SCHLUESSEL = Object.freeze({ 37: 'z37_cent', 45: 'z45_cent', 48: 'z48_cent', 50: 'z50_cent' });
@@ -110,7 +110,7 @@ export function zahlenlisteUstva(u, optionen) {
       if (st) t += `; Steuer ${euroText(st.elster_cent)} EUR (aus dem eingetragenen Betrag), genau ${euroText(st.genau_cent)} EUR`;
       if (RC_ZEILEN.includes(z.z) && Number.isSafeInteger(z.steuer_cent)) { r.steuer = { genau_cent: z.steuer_cent, elster_cent: z.steuer_cent, kz: z.kz_steuer }; t += `; Steuer (Kz ${z.kz_steuer}) ${euroText(z.steuer_cent)} EUR`; }
       // KERN-C4 (E4): Zeile 36 Kz 45 ist nur Bemessungsgrundlage (Nettoumsätze, Anleitung USt 1 A 2026 Zeile 36), keine Steuer; ustvaFuer liefert sie nur mit Option oss
-      if (z.z === 36) t += '; keine Steuer in dieser Zeile';
+      if (z.z === 36 || z.z === 35) t += '; keine Steuer in dieser Zeile'; // Kern -31: Zeile 35 Kz 21 ebenso (Anleitung USt 1 A 2026 Zeile 35)
       if (z.z === 23 && z.zwischenwert === true) { r.zwischenwert = true; t += `; Zwischenwert: ${z.offen} Umsatz/Umsätze vor dem Wechsel noch nicht voll bezahlt`; }
       r.text = t;
       zeilen.push(r);
@@ -318,7 +318,7 @@ export function leseZahlenlisteCsv(text) {
 // Die Summe der Zeilen ist die Kennzahl vor der Rundung auf volle Euro; Ausgleichszeilen ohne Beleg nennen ihren Grund (Kleinbetragsrechnungen
 // je Satz aus der Bruttosumme, UStAE 15.4; Anzahlung aus der Kleinunternehmerzeit in Kz 65, Variante B).
 // ---------------------------------------------------------------------------------------------
-const UST_BASIS_KZ = Object.freeze([81, 86, 87, 41, 43]); // 41/43: KERN-30 K1.4 (Gate 1)
+const UST_BASIS_KZ = Object.freeze([81, 86, 87, 41, 43, 21]); // 41/43: KERN-30 K1.4 (Gate 1); 21: Kern -31 (E5)
 const UMSATZ_ROLLEN = Object.freeze(['umsatz', 'anzahlung', 'minderung']);
 
 function zeileAus(w, betrag) {

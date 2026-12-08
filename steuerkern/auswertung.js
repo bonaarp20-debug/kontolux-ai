@@ -46,6 +46,9 @@ function umsatzPosten(wirkungen, jahr) {
     const datum = istDatum(w.datum_wirk) ? w.datum_wirk : null;
     if (w.status === 'berechnet' && UMSATZ_KZ.includes(w.kz) && UMSATZ_STEUERFAELLE.includes(w.steuerfall)) {
       if (datum && istCent(w.betrag_cent)) posten.push({ datum, netto_cent: w.betrag_cent, beleg_id: w.beleg_id });
+    } else if (w.status === 'berechnet' && w.kz === 103 && NICHT_STEUERBAR.includes(w.steuerfall)) {
+      // Kern -31 (E5, nur mit Kern-Option eu_leistung): gerechnete EU-Leistung (Kz 103) ist nicht steuerbar und zählt nicht zum Gesamtumsatz, wie bisher als nicht steuerbar genannt
+      if (datum && istCent(w.betrag_cent)) posten.push({ datum, netto_cent: w.betrag_cent, nicht_steuerbar: true, beleg_id: w.beleg_id });
     } else if (w.status !== 'berechnet' || w.unsicher === true) {
       if (NICHT_STEUERBAR.includes(w.steuerfall) && datum && istCent(w.betrag_cent)) posten.push({ datum, netto_cent: w.betrag_cent, nicht_steuerbar: true, beleg_id: w.beleg_id });
       else if (w.beleg_id !== null && w.beleg_id !== undefined) offen.add(String(w.beleg_id));

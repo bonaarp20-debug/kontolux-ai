@@ -41,7 +41,11 @@ const istObjekt = (x) => x !== null && typeof x === 'object' && !Array.isArray(x
 //                                                     Erstattung in Fremdwährung (EÜR mit dem tatsächlichen Abfluss) (K5 bis K8)
 //   plattform_erstattung         (Feature erstattung_korrektur)  Stufe 2b-II (Kern -27): Teilerstattungen bis zur vollen Summe auf den Cent (Restbetragsregel), Kleinunternehmer-
 //                                                     Erstattung der Plattform, Rückbuchungs-Hinweis (K9 bis K11); wirkt nur an Korrekturbelegen mit migration.flags plattform_erstattung
-export const KERN_REGELN = Object.freeze(['uneinbringlichkeit', 'anlagegut_vorsteuer_sofort', 'kz39_verzicht', 'rc_eingang', 'oss', 'fremdwaehrung', 'plattform_erstattung']);
+//   ware_korrektur               (Feature ausland_ware)  Kern -31 (B1): Storno, Preisnachlass, Rückzahlung zu einer Warenlieferung ins Ausland (A_IG_LIEFERUNG Kz 41,
+//                                                     A_AUSFUHR Kz 43) im Zeitraum der Änderung (§ 17 sinngemäß, § 18b S. 3, § 18a Abs. 7 S. 2 UStG); Kz 41 nach § 18b S. 2 auch bei Ist
+//   eu_leistung                  (Feature eu_leistung)   Kern -31 (E5): Leistung an Unternehmer im EU-Ausland (§ 3a Abs. 2, A_NICHT_STEUERBAR_EU_B2B_DL): Kz 21 (Zeile 35),
+//                                                     EÜR Kz 103, ZM Art S (zm.js); Korrekturen im Zeitraum der Änderung
+export const KERN_REGELN = Object.freeze(['uneinbringlichkeit', 'anlagegut_vorsteuer_sofort', 'kz39_verzicht', 'rc_eingang', 'oss', 'fremdwaehrung', 'plattform_erstattung', 'ware_korrektur', 'eu_leistung']);
 export function regelAn(optionen, name) {
   return istObjekt(optionen) && istObjekt(optionen.regeln) && optionen.regeln[name] === true;
 }
@@ -61,6 +65,8 @@ export const KERN_OPTION_FEATURES = Object.freeze({
   oss: 'oss',
   fremdwaehrung: 'fremdwaehrung', // Stufe 2b-II (K12)
   plattform_erstattung: 'erstattung_korrektur', // Stufe 2b-II (K12): derselbe Schalter wie der Schreibweg der Erstattungs-Korrekturbelege im Worker
+  ware_korrektur: 'ausland_ware', // Kern -31 (B1): derselbe Schalter wie der Dialog „Warenlieferung ins Ausland“ (ohne ihn entstehen keine K7-Belege in der App)
+  eu_leistung: 'eu_leistung', // Kern -31 (E5): eigener Schalter, Standard aus, Kontenliste (App regel/loader.js, Worker regel/gemeinsam.js FEATURES_ELSTER)
 });
 export function optionenAusFeatures(features) {
   let f = istObjekt(features) ? features : {};
@@ -84,7 +90,8 @@ export function optionenAusFeatures(features) {
 // und Worker verdrahten sie mit L-C (bis dahin gelten dort ihre eigenen Listen).
 export const KERN_FEATURES_AGB = Object.freeze({
   // Stufe 2b-II (K12): fremdwaehrung und erstattung_korrektur vorläufig in B (gleiche Bindung wie FEATURES_AGB_ERSTATTUNG im Worker); die endgültige Zuordnung folgt der AGB-Prüfung (O8, J1)
-  B: Object.freeze(['zahlung', 'korrektur', 'anlagegut', 'ausland', 'plattform', 'auszahlung', 'rechnung', 'erechnung', 'datev_import', 'kz39', 'fremdwaehrung', 'erstattung_korrektur']),
+  // Kern -31: ausland_ware (Option ware_korrektur) und eu_leistung (Option eu_leistung) wie alle Regeln mit Zahlenwirkung in B (Worker FEATURES_AGB_2B2, Lader FEATURES_AGB_RELEASE_B)
+  B: Object.freeze(['zahlung', 'korrektur', 'anlagegut', 'ausland', 'plattform', 'auszahlung', 'rechnung', 'erechnung', 'datev_import', 'kz39', 'fremdwaehrung', 'erstattung_korrektur', 'ausland_ware', 'eu_leistung']),
   C: Object.freeze(['oss']),
 });
 // Optionen (optionenAusFeatures) für ein Konto: Regeln, deren Feature in KERN_FEATURES_AGB[F] steht, nur mit zustimmung[F] === true, sonst aus.
@@ -488,7 +495,7 @@ const STEUERFAELLE_GERECHNET = Object.freeze(['A_KU', 'A_INLAND_19', 'A_INLAND_7
 const ANLAGEGUT_VERDAECHTIG = Object.freeze(['Bürobedarf', 'Software/EDV/SaaS']);
 const KORREKTUR_GRUENDE_NICHT_UNTERSTUETZT = Object.freeze(['uneinbringlich', 'ust_falsch_ausgewiesen', 'geschenk_nachtraeglich', 'skonto']);
 const UST_ROLLEN_MIT_KZ = Object.freeze(['umsatz', 'anzahlung', 'minderung', 'vorsteuer', 'vorsteuer_minderung', 'rc_umsatz', 'rc_vorsteuer', 'nst_umsatz']);
-const UST_KZ_BEKANNT = Object.freeze([81, 86, 87, 66, 46, 84, 67, 45, 41, 43, 48]); // 48: PHASE2-L2 K2.4 (A_STEUERFREI_4_8_29) // 41/43: K1.4 (A_IG_LIEFERUNG, A_AUSFUHR) // 46/84/67 nur aus reverseChargeWirkung (Kern-Option rc_eingang), 45 nur aus ossWirkungen (Kern-Option oss)
+const UST_KZ_BEKANNT = Object.freeze([81, 86, 87, 66, 46, 84, 67, 45, 41, 43, 48, 21]); // 21: Kern -31 (E5, nur mit Kern-Option eu_leistung) // 48: PHASE2-L2 K2.4 (A_STEUERFREI_4_8_29) // 41/43: K1.4 (A_IG_LIEFERUNG, A_AUSFUHR) // 46/84/67 nur aus reverseChargeWirkung (Kern-Option rc_eingang), 45 nur aus ossWirkungen (Kern-Option oss)
 const satzOk = (x) => x === null || x === undefined || (Number.isSafeInteger(x) && x >= 0 && x <= 10000);
 
 // TR3-kern (Entscheidung 13.11.2026, Welle 3, offene Frage "Software/SaaS über 800 EUR"): Cloud- und Software-Abonnements sind regelmäßig laufende
@@ -1125,6 +1132,15 @@ export function belegWirkungen(beleg, profil, optionen) {
       if (perK) weitereHinweisWirkungen(s, profil, ctx, out, perK, { status: 'ausgeschlossen', regel_id: 'R-ZP-01', hinweis_detail: 'rc_korrektur' });
     } else if ((sf === 'E_13B_EU_DL' || sf === 'E_13B_DRITTLAND_DL') && regelAn(opt, 'rc_eingang')) {
       reverseChargeWirkung(s, profil, ctx, out);
+    } else if (sf === 'A_NICHT_STEUERBAR_EU_B2B_DL' && regelAn(opt, 'eu_leistung')) {
+      // Kern -31 (E5): Leistung an einen Unternehmer im EU-Ausland (§ 3a Abs. 2 UStG): Kz 21 im Zeitraum der Ausführung (§ 18b S. 2), EÜR Kz 103; Korrektur im
+      // Zeitraum der Änderung (§ 18b S. 3 mit § 17). Fehlt eine Angabe, ausgeschlossen mit Grund eu_leistung_* (vorsichtig, nie geraten).
+      if (KORREKTUR_ARTEN.includes(s.beleg_art)) auslandKorrekturWirkungen(s, profil, ctx, opt, out, beleg);
+      else {
+        const fehlt = euLeistungFehlt(beleg, s, profil);
+        if (fehlt) schliesseAus(s, profil, ctx, out, fehlt, ['HN_EU_LEISTUNG_NACHWEIS']);
+        else { if (!hinweise.includes('HN_ZM_ART_S')) hinweise.push('HN_ZM_ART_S'); euLeistungWirkungen(s, profil, ctx, out, opt); }
+      }
     } else if (STEUERFAELLE_STUFE_NICHT_GERECHNET.includes(sf)) {
       ctx.beleg_status = 'ausgeschlossen';
       hinweise.push('HN_NOCH_NICHT_UNTERSTUETZT');
@@ -1149,6 +1165,9 @@ export function belegWirkungen(beleg, profil, optionen) {
       for (const z of aktiveZahlungen(s)) {
         out.push(mk(ctx, { welt: 'euer', periode: String(jahrVon(z.datum)), datum_wirk: z.datum, kz: null, betrag_cent: z.betrag_cent, netto_cent: z.betrag_cent, rolle: s.richtung === 'ausgang' ? 'einnahme' : 'ausgabe', spalte: s.richtung === 'ausgang' ? 'einnahme' : 'ausgabe', status: 'unbekannt', regel_id: 'R-EUER-35', unsicher: true, ereignis_id: z.id }));
       }
+    } else if (K7_FAELLE.includes(sf) && KORREKTUR_ARTEN.includes(s.beleg_art) && regelAn(opt, 'ware_korrektur')) {
+      // Kern -31 (B1): Storno, Preisnachlass, Rückzahlung zu einer Warenlieferung ins Ausland: Minderung von Kz 41/43 im Zeitraum der Änderung (§ 17 sinngemäß)
+      auslandKorrekturWirkungen(s, profil, ctx, opt, out, beleg);
     } else if (K7_FAELLE.includes(sf)) {
       // KERN-30 (K1.4): ig. Lieferung (Kz 41) und Ausfuhr (Kz 43) nur mit allen Pflichtangaben, sonst ausgeschlossen mit Hinweis (EÜR-Zahlung als Lücke)
       const fehlt = KORREKTUR_ARTEN.includes(s.beleg_art) ? 'ausland_ware_korrektur' : auslandWareFehlt(beleg, s, profil);
@@ -1163,8 +1182,12 @@ export function belegWirkungen(beleg, profil, optionen) {
       } else {
         if (sf === 'A_IG_LIEFERUNG' && !hinweise.includes('HN_ZM_ZAHLENLISTE')) hinweise.push('HN_ZM_ZAHLENLISTE');
         const vor = out.length;
-        ausgangWirkungen(s, profil, ctx, out, opt);
-        if (sf === 'A_IG_LIEFERUNG') igLieferungZeitraumSetzen(s, profil, out, vor);
+        // Kern -31 (B1, nur mit Kern-Option ware_korrektur): Kz 41 der ig. Lieferung hängt nicht an der Vereinnahmung (§ 18b S. 2 UStG, wie die ZM § 18a Abs. 8 S. 1):
+        // auch bei Ist-Versteuerung das ganze Entgelt im Zeitraum der Rechnung (sonst fehlte eine unbezahlte Lieferung in Kz 41); Skonto mindert im Zeitraum der Zahlung
+        // (§ 18b S. 3 mit § 17 Abs. 1 S. 8 UStG) statt im Zeitraum der Rechnung. Ohne Option unverändert.
+        const b1 = sf === 'A_IG_LIEFERUNG' && regelAn(opt, 'ware_korrektur');
+        ausgangWirkungen(b1 ? { ...s, versteuerung_beleg: 'soll' } : s, profil, ctx, out, opt);
+        if (sf === 'A_IG_LIEFERUNG') igLieferungZeitraumSetzen(s, profil, out, vor, b1);
       }
     } else if (sf === 'A_STEUERFREI_4_8_29') {
       // PHASE2-L2 K2.4 (CK L5): Kz 48 nur mit Nummer, Bestätigung und Regelbesteuerung, sonst ausgeschlossen mit Weg (EÜR-Zahlung als Lücke wie K7)
@@ -1747,13 +1770,14 @@ export function igLieferungTag(s) {
   const spaetestens = monatsende(addiereMonate(s.leistung.bis, 1));
   return istDatum(s.rechnungsdatum) && s.rechnungsdatum < spaetestens ? s.rechnungsdatum : spaetestens;
 }
-function igLieferungZeitraumSetzen(s, profil, out, vor) {
+function igLieferungZeitraumSetzen(s, profil, out, vor, minderungBleibt) {
   const tag = igLieferungTag(s);
   const hin = [];
   const per = ustPeriode(profil, tag, hin);
   for (let i = vor; i < out.length; i++) {
     const w = out[i];
     if (w.welt !== 'ust' || w.kz !== 41) continue;
+    if (minderungBleibt === true && w.rolle === 'minderung') continue; // Kern -31: Skonto im Zeitraum der Zahlung (§ 17 sinngemäß)
     w.datum_wirk = tag; w.periode = per; w.zeile = ustZeile(41, jahrVon(tag));
     for (const h of hin) if (!w.hinweise.includes(h)) w.hinweise.push(h);
   }
@@ -1788,6 +1812,119 @@ export function auslandWareFehlt(beleg, s, profil, ohneStatus) { // ohneStatus: 
   if (lage !== 'drittland') return 'ausland_ware_land_nicht_drittland';
   if (b.ausfuhrnachweis !== true) return 'ausland_ware_ausfuhrnachweis_fehlt';
   return null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Kern -31 (E5, nur mit Kern-Option eu_leistung): Leistung an einen Unternehmer im EU-Ausland, Ort nach § 3a Abs. 2 UStG im Land des Empfängers, der die Steuer dort
+// schuldet (A_NICHT_STEUERBAR_EU_B2B_DL). Voranmeldung: Kz 21 (Zeile 35) netto im Voranmeldungszeitraum der Ausführung (§ 18b S. 1 Nr. 2, S. 2 UStG), unabhängig von
+// Soll/Ist und von Anzahlungen (docs/quellen/ustg-18b.md); Kz 83 unverändert. ZM Art S (zm.js, § 18a Abs. 2, 7 S. 1 Nr. 3, Abs. 8 S. 2). EÜR je Zahlung Kz 103 (Zeile 16,
+// nicht steuerbare Betriebseinnahmen). Vorsichtig gerechnet nur mit allen Angaben (euLeistungFehlt); sonst ausgeschlossen mit Grund (HN_EU_LEISTUNG_NACHWEIS).
+// Rechtsfragen: docs/roadmap-endspurt/18-kern-b-rechtsfragen.md.
+// ---------------------------------------------------------------------------------------------
+const EU_PRAEFIX = (land) => (land === 'GR' ? 'EL' : land);
+export function euLeistungFehlt(beleg, s, profil) {
+  if (s.richtung !== 'ausgang') return 'eu_leistung_richtung';
+  const bis = istObjekt(s.leistung) && istDatum(s.leistung.bis) ? s.leistung.bis : null;
+  if (bis === null) return 'eu_leistung_leistung_fehlt';
+  if (statusAm(profil, bis).status !== 'regel') return 'eu_leistung_kleinunternehmer';
+  if (istTeilleistung(s)) return 'eu_leistung_teilleistung';
+  const von = istDatum(s.leistung.von) && s.leistung.von <= bis ? s.leistung.von : bis;
+  if (bis >= addiereMonate(von, 12)) return 'eu_leistung_dauerleistung'; // § 13b Abs. 3 UStG beim Empfänger: Jahresgrenzen nicht gerechnet
+  const pos = Array.isArray(s.positionen) ? s.positionen : [];
+  if (!istObjekt(s.summe) || s.summe.ust_cent !== 0 || pos.some((p) => !istObjekt(p) || p.ust_cent !== 0)) return 'eu_leistung_steuer_ausgewiesen';
+  if ((s.waehrung !== undefined && s.waehrung !== null && s.waehrung !== 'EUR') || (istObjekt(beleg) && istObjekt(beleg.fremd))) return 'eu_leistung_fremdwaehrung';
+  const gp = istObjekt(s.gegenpartei) ? s.gegenpartei : {};
+  const land = textOk(gp.land) ? gp.land.trim().toUpperCase() : null;
+  if (land === null) return 'eu_leistung_land_fehlt';
+  if (land === 'XI') return 'eu_leistung_land_nordirland'; // BZSt-FAQ ZM: Dienstleistungen nach Nordirland gehören nicht in die ZM
+  if (anbieterLage(land, gp.gebiet) !== 'eu') return 'eu_leistung_land_nicht_eu';
+  const uid = textOk(gp.ust_id) ? gp.ust_id.replace(/[\s.\-]/g, '').toUpperCase() : null;
+  if (uid === null) return 'eu_leistung_ust_id_fehlt';
+  if (uid.startsWith('DE')) return 'eu_leistung_ust_id_deutsch';
+  if (!UST_ID_EU.test(uid) || uid.startsWith('XI') || !/\d/.test(uid)) return 'eu_leistung_ust_id_ungueltig';
+  if (uid.slice(0, 2) !== EU_PRAEFIX(land)) return 'eu_leistung_ust_id_land'; // vorsichtig: Nummer aus dem Land des Kunden
+  const netto = s.summe.netto_cent;
+  if (!istCent(netto) || netto <= 0) return 'eu_leistung_betrag';
+  const zs = aktiveZahlungen(s);
+  if (zs.some((z) => z.betrag_cent < 0)) return 'eu_leistung_negative_zahlung';
+  if (zs.some((z) => istCent(z.rabatt_cent) && z.rabatt_cent !== 0)) return 'eu_leistung_rabatt_in_zahlung';
+  if (zs.some((z) => istCent(z.skonto_cent) && z.skonto_cent < 0)) return 'eu_leistung_skonto_negativ';
+  let gezahlt = 0;
+  for (const z of zs) gezahlt += z.betrag_cent + (istCent(z.skonto_cent) ? z.skonto_cent : 0);
+  if (gezahlt > netto) return 'eu_leistung_ueberzahlung';
+  return null;
+}
+function euLeistungWirkungen(s, profil, ctx, out, opt) {
+  const bis = s.leistung.bis;
+  const zs = aktiveZahlungen(s);
+  // Rückgängigmachung vor der Leistung (TR-orakel-002, korrekturKontext): der unbezahlte Teil der Korrektur ist schon vom Leistungsposten abgezogen
+  const vl = istObjekt(opt) && opt.vorLeistungAbzug instanceof Map && typeof ctx.id === 'string' ? opt.vorLeistungAbzug.get(ctx.id) : null;
+  let netto = s.summe.netto_cent;
+  if (vl) { if (vl.voll) netto = 0; else for (const ab of vl.gruppen.values()) netto -= ab.netto_cent; }
+  // Skonto: bei Zahlung vor der Leistung mindert es das Entgelt schon bei der Ausführung, sonst im Zeitraum der Zahlung (§ 17 Abs. 1 S. 8 UStG sinngemäß, R-KOR-02)
+  const skontoSpaeter = [];
+  for (const z of zs) {
+    if (!(istCent(z.skonto_cent) && z.skonto_cent > 0)) continue;
+    if (z.datum < bis) netto -= z.skonto_cent; else skontoSpaeter.push(z);
+  }
+  const hinw = [];
+  if (netto !== 0 && !(vl && vl.voll)) out.push(mk(ctx, { welt: 'ust', periode: ustPeriode(profil, bis, hinw), datum_wirk: bis, kz: 21, netto_cent: netto, ust_cent: 0, rolle: 'umsatz', regel_id: 'R-KZ-35', hinweise: hinw.slice() }));
+  for (const z of skontoSpaeter) {
+    const h = [];
+    out.push(mk(ctx, { welt: 'ust', periode: ustPeriode(profil, z.datum, h), datum_wirk: z.datum, kz: 21, netto_cent: 0 - z.skonto_cent, ust_cent: 0, rolle: 'minderung', regel_id: 'R-KOR-02', hinweise: h, ereignis_id: z.id }));
+  }
+  for (const z of zs) {
+    if (z.betrag_cent === 0) continue;
+    out.push(mk(ctx, { welt: 'euer', periode: String(jahrVon(z.datum)), datum_wirk: z.datum, kz: 103, netto_cent: z.betrag_cent, betrag_cent: z.betrag_cent, rolle: 'einnahme', spalte: 'einnahme', satz_bp: 0, regel_id: 'R-EUER-03', ereignis_id: z.id }));
+  }
+}
+
+// Kern -31 (B1 mit ware_korrektur, E5 mit eu_leistung): Korrekturbeleg (Storno, Gutschrift/Preisnachlass, Rückzahlung) zu einer Warenlieferung ins Ausland oder einer
+// EU-Leistung. Gerechnet über korrekturWirkungen (Zerlegung nach Zahlungsstand, unbezahlter Teil am Wirkdatum, bezahlter Teil erst mit der Rückzahlung, EÜR Kz 183),
+// nur mit gültigem Grund (keine Uneinbringlichkeit: § 17 Abs. 2 Nr. 1 betrifft die Steuer, hier gibt es keine; Weg von Hand), ohne ausgewiesene Steuer und mit
+// demselben Kunden (Land, USt-IdNr.) wie das Original (die ZM-Zeile gehört zur USt-IdNr. des Originals). Sonst ausgeschlossen im Zeitraum des Wirkdatums.
+function korrekturAusschluss(s, profil, ctx, out, grund, extra) {
+  ctx.beleg_status = 'ausgeschlossen';
+  for (const h of ['HN_NOCH_NICHT_UNTERSTUETZT'].concat(extra || [])) if (!ctx.hinweise.includes(h)) ctx.hinweise.push(h);
+  const datum = istDatum(s.wirkdatum) ? s.wirkdatum : null;
+  out.push(mk(ctx, { welt: 'ust', periode: datum ? ustPeriode(profil, datum, ctx.hinweise) : null, datum_wirk: datum, rolle: 'hinweis', status: 'ausgeschlossen', regel_id: 'R-KOR-01', hinweis_detail: grund, euer_zahlungen: gesperrteZahlungen(s) }));
+}
+const kundeVon = (s) => {
+  const gp = istObjekt(s) && istObjekt(s.gegenpartei) ? s.gegenpartei : {};
+  return `${textOk(gp.land) ? gp.land.trim().toUpperCase() : ''}|${textOk(gp.ust_id) ? gp.ust_id.replace(/[\s.\-]/g, '').toUpperCase() : ''}`;
+};
+function auslandKorrekturGrund(s, orig) {
+  if (!KORREKTUR_GRUENDE.includes(s.korrektur_grund)) return 'korrektur_grund_fehlt';
+  if (s.korrektur_grund === 'tippfehler_berichtigung') return null;
+  if (KORREKTUR_GRUENDE_NICHT_UNTERSTUETZT.includes(s.korrektur_grund)) return `korrektur_grund_${s.korrektur_grund}`;
+  if (s.richtung !== 'ausgang') return 'auslandskorrektur_richtung';
+  const pos = Array.isArray(s.positionen) ? s.positionen : [];
+  if (!istObjekt(s.summe) || s.summe.ust_cent !== 0 || pos.some((p) => !istObjekt(p) || p.ust_cent !== 0)) return 'auslandskorrektur_steuer_ausgewiesen';
+  if (!istDatum(s.wirkdatum)) return 'auslandskorrektur_wirkdatum_fehlt';
+  if (istObjekt(orig) && istObjekt(orig.steuer) && (orig.steuer.steuerfall !== s.steuerfall || kundeVon(orig.steuer) !== kundeVon(s))) return 'auslandskorrektur_kunde_abweichend';
+  return null;
+}
+function auslandKorrekturWirkungen(s, profil, ctx, opt, out, beleg) {
+  const orig = opt.korrekturOriginal instanceof Map && opt.korrekturOriginal.has(beleg) ? opt.korrekturOriginal.get(beleg) : null;
+  const grund = auslandKorrekturGrund(s, orig);
+  if (grund) {
+    const hk = grund === 'auslandskorrektur_kunde_abweichend' ? ['W_KORREKTUR_KUNDE_ABWEICHEND'] : (grund === 'korrektur_grund_fehlt' ? ['W_KORREKTUR_GRUND_FEHLT'] : []);
+    korrekturAusschluss(s, profil, ctx, out, grund, hk);
+    return;
+  }
+  korrekturWirkungen(s, profil, ctx, opt, out, beleg);
+}
+// Rechnet der Kern dieses Original eines Auslandsfalls (für Korrekturen: Zerlegung und Rückgängigmachung vor der Leistung)? Nur mit der jeweiligen Option.
+function auslandOriginalRechnet(o, opt, profil) {
+  const os = o.steuer;
+  if (K7_FAELLE.includes(os.steuerfall)) return regelAn(opt, 'ware_korrektur') && auslandWareFehlt(o, os, profil) === null;
+  if (os.steuerfall === 'A_NICHT_STEUERBAR_EU_B2B_DL') return regelAn(opt, 'eu_leistung') && euLeistungFehlt(o, os, profil) === null;
+  return false;
+}
+// Kz 41 und Kz 21 hängen nicht an Soll/Ist (§ 18b S. 2 UStG); mit Option rechnet der Kern sie auch bei Ist im Zeitraum der Rechnung bzw. Leistung. Dann gilt für
+// die Korrektur auch der Soll-Weg (unbezahlter Teil am Wirkdatum). Kz 43 (Ausfuhr) folgt wie das Original der Versteuerungsart.
+function ohneIstWeg(sf, opt) {
+  return (sf === 'A_IG_LIEFERUNG' && regelAn(opt, 'ware_korrektur')) || (sf === 'A_NICHT_STEUERBAR_EU_B2B_DL' && regelAn(opt, 'eu_leistung'));
 }
 
 // PHASE2-L2 K2.4 (CK L5): Pflichtangaben des steuerfreien Umsatzes nach § 4 Nr. 8 bis 29 UStG (Kz 48, docs/quellen/ustg-4.md; Vordruck USt 1 A 2026 Zeile 23).
@@ -2754,7 +2891,9 @@ function korrekturWirkungen(s, profil, ctx, opt, out, beleg) {
   const kuPlattformOrig = kuPlattformErstattungOriginal(s, opt, beleg);
   if (kuPlattformOrig) { kuPlattformErstattungWirkungen(s, profil, ctx, opt, out, kuPlattformOrig); return; }
   if (s.korrektur_grund === 'tippfehler_berichtigung') { ctx.hinweise.push('HN_BERICHTIGUNG_OHNE_UST_WIRKUNG'); return; }
-  if (s.steuerfall !== 'A_INLAND_19' && s.steuerfall !== 'A_INLAND_7' && s.steuerfall !== 'A_INLAND_0_PV' && s.steuerfall !== 'E_INLAND_VORSTEUER') {
+  // Kern -31: Korrekturen zu Auslandsfällen nur über auslandKorrekturWirkungen und nur mit ihrer Option (K7: ware_korrektur, EU-Leistung: eu_leistung)
+  const ausland = (K7_FAELLE.includes(s.steuerfall) && regelAn(opt, 'ware_korrektur')) || (s.steuerfall === 'A_NICHT_STEUERBAR_EU_B2B_DL' && regelAn(opt, 'eu_leistung'));
+  if (s.steuerfall !== 'A_INLAND_19' && s.steuerfall !== 'A_INLAND_7' && s.steuerfall !== 'A_INLAND_0_PV' && s.steuerfall !== 'E_INLAND_VORSTEUER' && !ausland) {
     ctx.beleg_status = 'ausgeschlossen';
     ctx.hinweise.push('HN_NOCH_NICHT_UNTERSTUETZT');
     out.push(mk(ctx, { welt: 'ust', rolle: 'hinweis', status: 'ausgeschlossen', regel_id: 'R-KOR-01', hinweis_detail: 'korrektur_' + s.steuerfall }));
@@ -2768,7 +2907,7 @@ function korrekturWirkungen(s, profil, ctx, opt, out, beleg) {
     ? opt.korrekturOriginal.get(beleg)
     : (istObjekt(opt.originale) && typeof opt.originale.get === 'function' ? opt.originale.get(bezug) : null);
   const leistungOrig = orig && orig.steuer && orig.steuer.leistung ? orig.steuer.leistung.bis : wirk;
-  const istOrig = versteuerungAm(profil, leistungOrig).art === 'ist';
+  const istOrig = !ohneIstWeg(s.steuerfall, opt) && versteuerungAm(profil, leistungOrig).art === 'ist'; // Kern -31: Kz 41/21 ohne Ist-Weg (§ 18b S. 2)
   const eingang = s.richtung === 'eingang';
   const hinw = [];
   const vorher = opt.vorherKorrekturen instanceof Map && opt.vorherKorrekturen.has(beleg) ? opt.vorherKorrekturen.get(beleg) : { brutto: 0, anzahl: 0 };
@@ -2790,7 +2929,7 @@ function korrekturWirkungen(s, profil, ctx, opt, out, beleg) {
   // alleWirkungen den Betrag schon vom Leistungsposten des Originals abgezogen.
   const verrechnet = opt.vorLeistungKorrekturen instanceof Set && opt.vorLeistungKorrekturen.has(beleg);
   const unbezahltBuchen = !(istOrig && !eingang) && !verrechnet;
-  const kz = (g) => (eingang ? 66 : (s.steuerfall === 'A_INLAND_0_PV' ? 87 : basisKz(g.satz_bp)));
+  const kz = (g) => (eingang ? 66 : (s.steuerfall === 'A_INLAND_0_PV' ? 87 : s.steuerfall === 'A_IG_LIEFERUNG' ? 41 : s.steuerfall === 'A_AUSFUHR' ? 43 : s.steuerfall === 'A_NICHT_STEUERBAR_EU_B2B_DL' ? 21 : basisKz(g.satz_bp)));
   const rolle = eingang ? 'vorsteuer_minderung' : 'minderung';
   if (unbezahltBuchen && plan.unbezahlt_brutto > 0) {
     const per = ustPeriode(profil, wirk, hinw);
@@ -2952,7 +3091,7 @@ function uneinbringlichkeitsWirkung(s, profil, ctx, opt, out, beleg) {
   if (!ctx.hinweise.includes('W_UNEINBRINGLICH_MANUELL')) ctx.hinweise.push('W_UNEINBRINGLICH_MANUELL');
   const vorher = opt.vorherKorrekturen instanceof Map && opt.vorherKorrekturen.has(beleg) ? opt.vorherKorrekturen.get(beleg) : { brutto: 0, anzahl: 0 };
   const plan = korrekturPlan({ ...s, rueckzahlung: null }, orig, vorher);
-  const kz = (g) => (eingang ? 66 : (s.steuerfall === 'A_INLAND_0_PV' ? 87 : basisKz(g.satz_bp)));
+  const kz = (g) => (eingang ? 66 : (s.steuerfall === 'A_INLAND_0_PV' ? 87 : s.steuerfall === 'A_IG_LIEFERUNG' ? 41 : s.steuerfall === 'A_AUSFUHR' ? 43 : s.steuerfall === 'A_NICHT_STEUERBAR_EU_B2B_DL' ? 21 : basisKz(g.satz_bp)));
   const hinw = [];
   if (plan.bezahlt_brutto > 0) ctx.hinweise.push('W_UNEINBRINGLICH_TEIL_BEZAHLT');
   if (plan.unbezahlt_brutto <= 0) return;
@@ -3205,6 +3344,11 @@ function korrekturPruefung(korrekturen, originale, profil, opt, doppelteIds) {
 // Rechnet der Kern diese Korrektur tatsächlich in die USt-Voranmeldung? (gleiche Bedingungen wie belegWirkungen vor dem Aufruf von korrekturWirkungen)
 function korrekturRechnet(s, opt, profil) {
   if (!istObjekt(s) || s.wirkungslos === true || s.korrektur_grund === 'tippfehler_berichtigung' || s.dialog === 'dialog_erforderlich') return false;
+  // Kern -31: Korrekturen zu Auslandsfällen nur mit ihrer Option und nur, wenn auslandKorrekturWirkungen sie rechnet (Grund, keine Steuer, Wirkdatum; der Kunde wird je Original geprüft)
+  if ((K7_FAELLE.includes(s.steuerfall) && regelAn(opt, 'ware_korrektur')) || (s.steuerfall === 'A_NICHT_STEUERBAR_EU_B2B_DL' && regelAn(opt, 'eu_leistung'))) {
+    if (Array.isArray(s.entwurf_blocker) && s.entwurf_blocker.length) return false;
+    return datenFehler(s) === null && auslandKorrekturGrund(s, null) === null && !(typeof s.sperrgrund === 'string' && s.sperrgrund !== '');
+  }
   if (s.steuerfall !== 'A_INLAND_19' && s.steuerfall !== 'A_INLAND_7' && s.steuerfall !== 'A_INLAND_0_PV' && s.steuerfall !== 'E_INLAND_VORSTEUER') return false;
   if (Array.isArray(s.entwurf_blocker) && s.entwurf_blocker.length) return false;
   return datenFehler(s) === null && nichtUnterstuetzt(s, opt, profil) === null;
@@ -3232,8 +3376,8 @@ function korrekturKontext(akzeptiert, origVon, profil, opt) {
       return dx !== dy ? (dx < dy ? -1 : 1) : vergleicheBelege(x, y);
     });
     const os = o.steuer;
-    const oRechnet = typeof o.id === 'string' && STEUERFAELLE_GERECHNET.includes(os.steuerfall) && datenFehler(os) === null && nichtUnterstuetzt(os, opt, profil) === null && !(os.wirkungslos === true);
-    const istOrig = istObjekt(os.leistung) && istDatum(os.leistung.bis) ? versteuerungAm(profil, os.leistung.bis).art === 'ist' : false;
+    const oRechnet = typeof o.id === 'string' && (STEUERFAELLE_GERECHNET.includes(os.steuerfall) || auslandOriginalRechnet(o, opt, profil)) && datenFehler(os) === null && nichtUnterstuetzt(os, opt, profil) === null && !(os.wirkungslos === true); // Kern -31: Auslandsfälle nur mit Option
+    const istOrig = istObjekt(os.leistung) && istDatum(os.leistung.bis) && !ohneIstWeg(os.steuerfall, opt) ? versteuerungAm(profil, os.leistung.bis).art === 'ist' : false;
     let cum = 0;
     let anzahl = 0;
     const gcum = new Map(); // je Satz: Summe Netto und Steuer (abziehbar bei Eingang) der früheren Korrekturen

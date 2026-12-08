@@ -1,15 +1,15 @@
 {
-  "kern_version": "2026.12.11-30",
+  "kern_version": "2026.12.11-31",
   "dateien": {
-    "VERSION.js": "022f7377766440edb723fa71792d61dfd006e75f720c1f0f8b5445367883e585",
-    "auswertung.js": "611545e1bd6f8bfebffe5a7204c5a3ea55eba13935f19f7366633c35c5feb59c",
-    "beleg.js": "ee5b614437c54f364b87e20ad292ea3ff2c724920538db8443bfe76a5f3b6b86",
+    "VERSION.js": "088a1d2d7de048079e5ccdb462ff4f9ab0f8358ef1f1a533a52266e50579a19b",
+    "auswertung.js": "8c82cc83771d14f6a6a7b7a83c806dc7bb49c9b5b9c5ff974e9e712c6afd945c",
+    "beleg.js": "81e61d2a48ccdd5efeefcf6d30c0bd2e6c7283b397629a73213a49123fe4aaf3",
     "daten.js": "ca7e034d0da8d36c0f67c835038c545f8ae9f7590047ecde75a43791ddf56543",
     "drift.js": "2487b33a34d526a5b7e3490afa74a0ba278fed0f7eabe26fbc73b46bbf649886",
     "euer.js": "d64b935c1a066c4bb7546c2c9e71589b7696a7f4823f6396adecefadf1e0c43b",
     "geld.js": "5088847eac9557f12b327656bf7625c450027045fd057eb9f00f5f95c9970f8c",
     "gruppe.js": "290769c057187a0a97e141c29cd0963d16cd3466c940d6560a2a80bd24cb4f8f",
-    "hinweise.js": "c7e1be3cc4011284ea684012e2812cb3bdf8311ee3b1ecb41d93ecf14f3804ad",
+    "hinweise.js": "2b8103587637b00ba9132777f25dfd88755aea0bba6ae7cef5c6334d353b12c4",
     "index.js": "1264def1614588c6d8c744c2d7a9edf2f17c154d758617c5a44f54bb0eaa962c",
     "kasse.js": "d4c07375ed9406b4a8eec201243c67eceb879274b0b3053c0c336138c9551e0b",
     "korrektur-anteilig.js": "ce17f3f3e20266f22e798eeac86803f97d20d70c3f1397f00e0ff9b2aa0ca751",
@@ -18,15 +18,15 @@
     "regeln-basis.js": "7d00a83387e05624861ec60c6f042fed429156c417bc9784f39dd9eb68f6b832",
     "steuerprofil.js": "334d628cdecc373129da256be392aa356ff31491769e7617cf4085b296740cee",
     "tabellen.js": "ef95328d26ae7a949362a858934a463b6f35ed64953d0cb62ead6793d46f6320",
-    "ustva.js": "a939e72a71c5f1082b703445eb23162c402c3defa1f220c178946e9dc82f6e0a",
-    "wirkung.js": "1fc68d5792f2fb58c52755a85a42cb4320bb0f9e5f31b4bb098e8b6d9c468f2f",
-    "zahlenliste.js": "d911d69c045027bcb2cf00640d5f0e95c5f679cb94f8f319c11ad47988e6be5c",
-    "zm.js": "2213a87146c90c920a502f051521f2735e51a818432ba9db4713b0c5f137a270",
-    "golden/beleg-adapter.json": "2f8d1a83d2a912ed2a952ef428b3380e2c8e1fc64dc0fc8057b81462cea301a7",
-    "golden/pruefberichte.json": "84aab5a1cfaf5032df4b8537e98c550a2f7ec7411057b191fd8f6b2e3c02cd01",
-    "golden/referenzfaelle.json": "a19db8070e9fbefa70c3f29a3cc234c79c782a8ef49592a3fbb4677d040964c4"
+    "ustva.js": "1b92022d7965ffd2a52e5aacaec0d4e464307ec0a83b0c35f1fb9db855c1195f",
+    "wirkung.js": "dcddd11ba8afe69dc1dd28c0bd9614a66d145c54dd481a5ff5888b2f17d8acf4",
+    "zahlenliste.js": "23b826aacc3bd3e9917b7c028fdd03d7c3a5bc31d926e044bac85f87a209b2f6",
+    "zm.js": "610f8fc0ee54cda510dec4c8f398dd02b4e02619888a97cc9b4354af495ae6df",
+    "golden/beleg-adapter.json": "1637bb57bfafa268be4d6993008626b2af8c18a45cf4275ead0d8259346191da",
+    "golden/pruefberichte.json": "439c065f2da9407411fb386aed598b7232dcc9b8e3bca08aef0e4cd9a1106225",
+    "golden/referenzfaelle.json": "ef8936c07f96fe26e6f8347be52c1bb3627e5cd8eb223dfa39c58bd4aff18551"
   },
-  "erzeugt": "2026-12-04T23:01:56.869Z",
+  "erzeugt": "2026-12-08T15:20:20.601Z",
   "nur_app": [
     "schatten.js"
   ]

@@ -561,7 +561,9 @@ test('K1-Fix M-1: Historie der Kasse unlesbar: SumUp-Barbeleg bleibt auf der Ban
   assert.match(r.warnung, /1 SumUp-Barzahlung\(en\) stehen auf der Bank, nicht auf dem Kassenkonto: für ihren Tag ist die Datenquelle der Kasse nicht eindeutig \(Verlauf der Kassen-Stammdaten fehlt, ist unlesbar oder der Beleg hat kein gültiges Datum\)/);
 });
 
-test('M1-Fix G (F-4): Beleg mit unvollständigem Datum (nur Jahr) wird als Datenquelle-unbekannt gezählt, mit dem Grund „kein gültiges Datum“', async () => {
+test('M1-Fix G (F-4): Beleg mit unvollständigem Datum (nur Jahr) wird als Datenquelle-unbekannt gezählt, mit dem Grund „kein gültiges Datum“', async (t) => {
+  // Feste Uhr (Gegenlesung KERN-B 08.12.2026): das Ergebnis hing vom Tagesdatum ab (mit Uhr ab etwa 07.01.2027 fehlte der Beleg ohne gültiges Datum im Export 2026)
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-08T11:00:00.000Z') });
   const w = await welt();
   w.fs.setze(P('dokumente/s1'), sumupBeleg('TCBAR2', 'Barzahlung', 119, { bezahlt_am: '2026', datum: '2026' }));
   const r = await w.exp();
