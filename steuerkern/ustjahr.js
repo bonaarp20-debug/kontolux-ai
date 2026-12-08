@@ -27,6 +27,7 @@ import { statusAm, voranmeldungAm, kz70Datum, versteuerungAm, kz39Offen } from '
 import { ustvaFuer, ustvaPerioden } from './ustva.js';
 import { RUNDUNG_BASIS, SATZ_REGEL_BP, SATZ_ERMAESSIGT_BP } from './tabellen.js';
 import { pruefeWirkungen, regelAn } from './wirkung.js';
+import { ossSchwelle, ossVerzichtImJahr } from './oss.js';
 
 const istObjekt = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 const istDatumText = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
@@ -42,39 +43,43 @@ function frieren(x) {
 
 // ---------------------------------------------------------------------------------------------
 // Zeilen USt 2 A 2026. Fundstelle: ELSTER-Hilfe „Anleitung zur Umsatzsteuererklärung 2026“ (amtliche ELSTER-Seite, Abruf 11.11.2026),
-// docs/quellen/elster-hilfe-ust-erklaerung-2026.md, Datei-Zeile der Überschrift „Zeile n“. Kennzahlen: Der BMF-Vordruck USt 2 A 2026 (29.12.2025)
-// liegt nicht im Repo (Abruf 08.12.2026: HTTP 503); darum kz: null. Die Zeilennummern sind die Zeilen des Formulars in Mein ELSTER.
+// docs/quellen/elster-hilfe-ust-erklaerung-2026.md, Datei-Zeile der Überschrift „Zeile n“. Kennzahlen (Gegenlesung 08.12.2026): BMF-Vordruckmuster
+// USt 2 A 2026 vom 29.12.2025, docs/quellen/bmf-2025-12-29-muster-ust-erklaerung-2026.md (Tabelle „Zeile → Kennzahl“); Zeilennummern dort gleich der
+// ELSTER-Hilfe. kz = Feld der Bemessungsgrundlage bzw. des Betrags, kz_steuer = Steuerfeld (nur wo der Vordruck eines hat; Zeilen 24 bis 32 haben
+// keins, die Steuer rechnet das Formular). kz null nur, wo der Vordruck keine Kennzahl druckt (Zeile 125).
 // ---------------------------------------------------------------------------------------------
 const F_HILFE = 'docs/quellen/elster-hilfe-ust-erklaerung-2026.md';
-const zl = (z, datei, bez, extra) => ({ z, kz: null, bez, quelle: `ELSTER-Hilfe Umsatzsteuererklärung 2026, Zeile ${z} (${F_HILFE}, Datei-Zeile ${datei})`, ...(extra || {}) });
+const F_VORDRUCK = 'docs/quellen/bmf-2025-12-29-muster-ust-erklaerung-2026.md';
+const zl = (z, datei, kz, bez, extra) => ({ z, kz, kz_steuer: null, bez, quelle: datei ? `ELSTER-Hilfe Umsatzsteuererklärung 2026, Zeile ${z} (${F_HILFE}, Datei-Zeile ${datei})` : `BMF-Vordruckmuster USt 2 A 2026, Zeile ${z} (${F_VORDRUCK}; die ELSTER-Hilfe beschreibt die Zeile nicht)`, vordruck: `BMF-Vordruckmuster USt 2 A 2026, Zeile ${z}${kz ? `, Kz ${kz}` : ', ohne Kennzahl'}${extra && extra.kz_steuer ? `/${extra.kz_steuer}` : ''} (${F_VORDRUCK})`, ...(extra || {}) });
 
 const ZEILEN_2026 = [
-  zl(18, 62, 'Datum des Wechsels von der Kleinunternehmer-Regelung zur Regelbesteuerung', { art: 'datum' }),
-  zl(21, 74, 'Besteuerung nach vereinbarten oder vereinnahmten Entgelten', { art: 'wahl' }),
-  zl(22, 82, 'Verrechnung des Erstattungsbetrags erwünscht / Abtretung', { art: 'wahl' }),
-  zl(23, 86, 'Ergänzende Angaben zur Steuererklärung', { art: 'wahl' }),
-  zl(24, 104, 'Steuerpflichtige Lieferungen und sonstige Leistungen zum allgemeinen Steuersatz', { art: 'bemessung', satz_bp: SATZ_REGEL_BP }),
-  zl(25, 117, 'Unentgeltliche Wertabgaben nach § 3 Abs. 1b UStG zum allgemeinen Steuersatz', { art: 'bemessung', satz_bp: SATZ_REGEL_BP }),
-  zl(26, 123, 'Unentgeltliche Wertabgaben nach § 3 Abs. 9a UStG zum allgemeinen Steuersatz', { art: 'bemessung', satz_bp: SATZ_REGEL_BP }),
-  zl(27, 129, 'Steuerpflichtige Lieferungen und sonstige Leistungen zum ermäßigten Steuersatz', { art: 'bemessung', satz_bp: SATZ_ERMAESSIGT_BP }),
-  zl(28, 142, 'Unentgeltliche Wertabgaben nach § 3 Abs. 1b UStG zum ermäßigten Steuersatz', { art: 'bemessung', satz_bp: SATZ_ERMAESSIGT_BP }),
-  zl(29, 148, 'Unentgeltliche Wertabgaben nach § 3 Abs. 9a UStG zum ermäßigten Steuersatz', { art: 'bemessung', satz_bp: SATZ_ERMAESSIGT_BP }),
-  zl(30, 154, 'Lieferungen und sonstige Leistungen zum Steuersatz von 0 % (§ 12 Abs. 3 UStG)', { art: 'bemessung', satz_bp: 0 }),
-  zl(39, 263, 'Nachsteuer auf Anzahlungen aus der Kleinunternehmerzeit eines Vorjahres', { art: 'steuer' }),
-  zl(42, 274, 'Steuerfreie innergemeinschaftliche Lieferungen an Abnehmer mit USt-IdNr.', { art: 'bemessung' }),
-  zl(45, 287, 'Steuerfreie Ausfuhrlieferungen', { art: 'bemessung' }),
-  zl(53, 343, 'Steuerfreie Umsätze als Kleinunternehmer (§ 19 Abs. 1 UStG)', { art: 'bemessung' }),
-  zl(71, 487, 'Sonstige Leistungen eines im übrigen Gemeinschaftsgebiet ansässigen Unternehmers (§ 13b Abs. 1 UStG)', { art: 'bemessung_steuer' }),
-  zl(73, 517, 'Andere Leistungen, für die du die Steuer als Leistungsempfänger schuldest (§ 13b Abs. 2 UStG, u. a. Leistungen von Unternehmern aus dem Drittland)', { art: 'bemessung_steuer' }),
-  zl(80, 698, 'Nicht steuerbare sonstige Leistungen im übrigen Gemeinschaftsgebiet (Leistungsempfänger schuldet die Steuer)', { art: 'bemessung' }),
-  zl(81, 702, 'Übrige nicht steuerbare Umsätze (Leistungsort nicht im Inland)', { art: 'bemessung' }),
-  zl(84, 719, 'Minderung der Bemessungsgrundlage wegen Uneinbringlichkeit (zusätzlich zu den Zeilen 24 bis 33)', { art: 'bemessung' }),
-  zl(85, 732, 'Vorsteuer aus Rechnungen anderer Unternehmer', { art: 'steuer' }),
-  zl(89, 763, 'Vorsteuer aus Leistungen nach § 13b UStG', { art: 'steuer' }),
-  zl(94, 790, 'Minderung der Vorsteuer wegen Uneinbringlichkeit (zusätzlich, in Zeile 85 enthalten)', { art: 'steuer' }),
-  zl(121, 861, 'Beträge nach dem Wechsel von der Regelbesteuerung zur Kleinunternehmer-Regelung', { art: 'steuer' }),
-  zl(125, 872, 'Vorauszahlungssoll (Summe der angemeldeten Vorauszahlungen und Überschüsse einschließlich Sondervorauszahlung)', { art: 'steuer' }),
-  zl(126, 877, 'Abschlusszahlung / Erstattung', { art: 'steuer' }),
+  zl(18, 62, '136', 'Datum des Wechsels von der Kleinunternehmer-Regelung zur Regelbesteuerung', { art: 'datum' }),
+  zl(21, 74, '133', 'Besteuerung nach vereinbarten oder vereinnahmten Entgelten', { art: 'wahl' }),
+  zl(22, 82, '129', 'Verrechnung des Erstattungsbetrags erwünscht / Abtretung', { art: 'wahl' }),
+  zl(23, 86, '500', 'Ergänzende Angaben zur Steuererklärung', { art: 'wahl' }),
+  zl(24, 104, '177', 'Steuerpflichtige Lieferungen und sonstige Leistungen zum allgemeinen Steuersatz', { art: 'bemessung', satz_bp: SATZ_REGEL_BP }),
+  zl(25, 117, '178', 'Unentgeltliche Wertabgaben nach § 3 Abs. 1b UStG zum allgemeinen Steuersatz', { art: 'bemessung', satz_bp: SATZ_REGEL_BP }),
+  zl(26, 123, '179', 'Unentgeltliche Wertabgaben nach § 3 Abs. 9a UStG zum allgemeinen Steuersatz', { art: 'bemessung', satz_bp: SATZ_REGEL_BP }),
+  zl(27, 129, '275', 'Steuerpflichtige Lieferungen und sonstige Leistungen zum ermäßigten Steuersatz', { art: 'bemessung', satz_bp: SATZ_ERMAESSIGT_BP }),
+  zl(28, 142, '195', 'Unentgeltliche Wertabgaben nach § 3 Abs. 1b UStG zum ermäßigten Steuersatz', { art: 'bemessung', satz_bp: SATZ_ERMAESSIGT_BP }),
+  zl(29, 148, '196', 'Unentgeltliche Wertabgaben nach § 3 Abs. 9a UStG zum ermäßigten Steuersatz', { art: 'bemessung', satz_bp: SATZ_ERMAESSIGT_BP }),
+  zl(30, 154, '157', 'Lieferungen und sonstige Leistungen zum Steuersatz von 0 % (§ 12 Abs. 3 UStG)', { art: 'bemessung', satz_bp: 0 }),
+  zl(39, 263, '317', 'Nachsteuer auf Anzahlungen aus der Kleinunternehmerzeit eines Vorjahres', { art: 'steuer' }),
+  zl(42, 274, '741', 'Steuerfreie innergemeinschaftliche Lieferungen an Abnehmer mit USt-IdNr.', { art: 'bemessung' }),
+  zl(45, 287, '752', 'Steuerfreie Ausfuhrlieferungen', { art: 'bemessung' }),
+  zl(53, 343, '236', 'Steuerfreie Umsätze als Kleinunternehmer (§ 19 Abs. 1 UStG)', { art: 'bemessung' }),
+  zl(71, 487, '846', 'Sonstige Leistungen eines im übrigen Gemeinschaftsgebiet ansässigen Unternehmers (§ 13b Abs. 1 UStG)', { art: 'bemessung_steuer', kz_steuer: '847' }),
+  zl(73, 517, '877', 'Andere Leistungen, für die du die Steuer als Leistungsempfänger schuldest (§ 13b Abs. 2 UStG, u. a. Leistungen von Unternehmern aus dem Drittland)', { art: 'bemessung_steuer', kz_steuer: '878' }),
+  zl(80, 698, '721', 'Nicht steuerbare sonstige Leistungen im übrigen Gemeinschaftsgebiet (Leistungsempfänger schuldet die Steuer)', { art: 'bemessung' }),
+  zl(81, 702, '205', 'Übrige nicht steuerbare Umsätze (Leistungsort nicht im Inland)', { art: 'bemessung' }),
+  zl(84, 719, '650', 'Minderung der Bemessungsgrundlage wegen Uneinbringlichkeit (zusätzlich zu den Zeilen 24 bis 33)', { art: 'bemessung' }),
+  zl(85, 732, '320', 'Vorsteuer aus Rechnungen anderer Unternehmer', { art: 'steuer' }),
+  zl(89, 763, '467', 'Vorsteuer aus Leistungen nach § 13b UStG', { art: 'steuer' }),
+  zl(94, 790, '637', 'Minderung der Vorsteuer wegen Uneinbringlichkeit (zusätzlich, in den Zeilen 85, 90 und 91 enthalten)', { art: 'steuer' }),
+  zl(121, 861, '391', 'Beträge nach dem Wechsel von der Regelbesteuerung zur Kleinunternehmer-Regelung', { art: 'steuer' }),
+  zl(124, null, '816', 'Verbleibende Umsatzsteuer / verbleibender Überschuss (im Vordruck „bitte in jedem Fall ausfüllen“)', { art: 'steuer' }),
+  zl(125, 872, null, 'Vorauszahlungssoll (Summe der angemeldeten Vorauszahlungen und Überschüsse einschließlich Sondervorauszahlung)', { art: 'steuer' }),
+  zl(126, 877, '820', 'Abschlusszahlung / Erstattung', { art: 'steuer' }),
 ];
 
 // Zeilen, die Kontolux nie rechnet (Kontolux erfasst diese Sachverhalte nicht). Stehen immer in der Ansicht, mit Grund-Code.
@@ -87,6 +92,14 @@ const NICHT_ERFASST_2026 = [
   { z: '90 bis 92', grund: 'vst_sonder' }, { z: '96 bis 107', grund: 'berichtigung_15a' },
 ];
 
+// Kennzahlen der Punkte „von Hand“ (Schlüssel = Feld z des Punkts), aus derselben Quelle (BMF-Vordruckmuster USt 2 A 2026). Zeile 125 hat im Vordruck keine.
+// Zeilen 96 bis 108: Ja-Felder 371, 372, 369 (Zeilen 96 bis 98), Summen der Berichtigungsbeträge Kz 357 (nachträglich abziehbar) und 359 (zurückzuzahlen) in Zeile 108.
+export const UST_JAHR_KZ_VON_HAND = frieren({
+  '25, 26, 28, 29': ['178', '179', '195', '196'], '24, 27, 39': ['177', '275', '317'], '39, 40': ['317', '319'], '96 bis 108': ['371', '372', '369', '357', '359'],
+  '119, 120': ['318', '331'], '51 bis 54': ['286', '287', '236', '240'], '78, 81': ['214', '205'], '77': ['213'], '85': ['320'], '53': ['236'], '121': ['391'],
+  '124': ['816'], '125': [], '126': ['820'],
+});
+
 export const UST_JAHR_ZEILEN = frieren({
   '2026': {
     jahr: 2026,
@@ -94,7 +107,7 @@ export const UST_JAHR_ZEILEN = frieren({
     nicht_erfasst: NICHT_ERFASST_2026,
     quelle: `ELSTER-Hilfe „Anleitung zur Umsatzsteuererklärung 2026“, https://www.elster.de/eportal/helpGlobal?themaGlobal=help_ust_ufa_50_2026 (${F_HILFE})`,
     abruf: '2026-11-11',
-    kennzahlen: 'fehlen: BMF-Vordruck USt 2 A 2026 (29.12.2025) nicht im Repo',
+    kennzahlen: `BMF-Vordruckmuster USt 2 A 2026 vom 29.12.2025 (${F_VORDRUCK})`,
     format: { bemessungsgrundlage: 'volle Euro ohne Cent (Zeile 24, Datei-Zeile 107)', negative_betraege: 'mit Minuszeichen (Datei-Zeile 52)' },
     gueltig_von: '2026-01-01',
     gueltig_bis: '2026-12-31',
@@ -109,7 +122,7 @@ function tabelleFuer(jahr) {
 
 function zeileAus(tabelle, z, extra) {
   const e = tabelle ? tabelle.zeilen.find((r) => r.z === z) : null;
-  return { z, kz: e ? e.kz : null, bez: e ? e.bez : null, quelle: e ? e.quelle : null, art: e ? e.art : null, ...extra };
+  return { z, kz: e ? e.kz : null, kz_steuer: e ? e.kz_steuer : null, bez: e ? e.bez : null, quelle: e ? e.quelle : null, vordruck: e ? e.vordruck : null, art: e ? e.art : null, ...extra };
 }
 
 const add = (a, b) => { const c = a + b; return Number.isSafeInteger(c) ? c : null; };
@@ -271,8 +284,8 @@ export function ustJahrFuer(wirkungen, profil, jahr, optionen) {
   }
   if (z39 !== 0) zeilen.push(zeileAus(tabelle, 39, { betrag_cent: z39 }));
   if (k65Rest !== 0) vonHand.push({ z: '39, 40', grund: 'kz65_eingabe', betrag_cent: k65Rest });
-  if (S['64'] !== 0) vonHand.push({ z: '96 bis 107', grund: 'kz64_berichtigung_15a', betrag_cent: S['64'] });
-  if (S['69'] !== 0) vonHand.push({ z: null, grund: 'kz69_14c', betrag_cent: S['69'] });
+  if (S['64'] !== 0) vonHand.push({ z: '96 bis 108', grund: 'kz64_berichtigung_15a', betrag_cent: S['64'] });
+  if (S['69'] !== 0) vonHand.push({ z: '119, 120', grund: 'kz69_14c', betrag_cent: S['69'] });
 
   if (S['41'] !== 0 || ust.some((x) => x.u && x.u.kennzahlen && x.u.kennzahlen['41'] !== undefined)) zeilen.push(bemZeile(42, S['41'], null));
   if (S['43'] !== 0 || ust.some((x) => x.u && x.u.kennzahlen && x.u.kennzahlen['43'] !== undefined)) zeilen.push(bemZeile(45, S['43'], null));
@@ -282,7 +295,23 @@ export function ustJahrFuer(wirkungen, profil, jahr, optionen) {
   if (S['46'] !== 0 || S['47'] !== 0) { const z = bemZeile(71, S['46'], null, { steuer_cent: S['47'] }); zeilen.push(z); }
   if (S['84'] !== 0 || S['85'] !== 0) { const z = bemZeile(73, S['84'], null, { steuer_cent: S['85'] }); zeilen.push(z); }
   if (S['21'] !== 0 || ust.some((x) => x.u && x.u.kennzahlen && x.u.kennzahlen['21'] !== undefined)) zeilen.push(bemZeile(80, S['21'], null));
-  if (S['45'] !== 0 || ust.some((x) => x.u && x.u.kennzahlen && x.u.kennzahlen['45'] !== undefined)) zeilen.push(bemZeile(81, S['45'], null));
+  // Gegenlesung G-UJ-1: Verkäufe an Privatkunden im EU-Ausland (Anleitung Zeile 77, 78, 81, HZ 564 bis 625). Kz 45 gehört nur dann ganz in Zeile 81, wenn das
+  // Vorjahr über 10.000 EUR lag oder ohne Verzicht die Schwelle im Jahr überschritten wurde. Mit Verzicht (oder OSS-Registrierung, die Kontolux als Verzicht nimmt)
+  // und Vorjahr bis 10.000 EUR gehören die OSS-Umsätze bis 10.000 EUR in Zeile 78, darüber in Zeile 81: von Hand mit Anhaltspunkt (ändert die deutsche Steuer nicht).
+  let ossKz45 = 0;
+  for (const w of ws) if (w.welt === 'ust' && w.status === 'berechnet' && w.rolle === 'nst_umsatz' && w.kz === 45 && w.steuerfall === 'A_OSS_EU_B2C' && zrSet.has(w.periode)) ossKz45 += w.netto_cent;
+  let vjUeber = false;
+  try { vjUeber = ossSchwelle(Array.isArray(opt.belege) ? opt.belege : [], profil, jahr, nurRegeln(opt)).vorjahr.stufe === 'ueberschritten'; } catch (_) { vjUeber = false; }
+  let verzicht = null;
+  try { verzicht = ossVerzichtImJahr(profil, jahr); } catch (_) { verzicht = null; }
+  const z78 = ossKz45 !== 0 && !vjUeber && verzicht !== null;
+  const rest45 = z78 ? S['45'] - ossKz45 : S['45'];
+  if (z78) vonHand.push({ z: '78, 81', grund: 'eu_privat_verzicht', betrag_cent: ossKz45 });
+  if (rest45 !== 0 || (!z78 && ust.some((x) => x.u && x.u.kennzahlen && x.u.kennzahlen['45'] !== undefined))) zeilen.push(bemZeile(81, rest45, null));
+  // Ohne Verzicht unter der Schwelle (deutsche Steuer, Zeile 24/27): dieselben Umsätze zusätzlich in Zeile 77 (Kern-Hinweis HN_OSS_UNTER_SCHWELLE an der Wirkung)
+  let unterSchwelle = 0;
+  for (const w of ws) if (w.welt === 'ust' && w.status === 'berechnet' && w.rolle === 'umsatz' && (w.kz === 81 || w.kz === 86) && zrSet.has(w.periode) && Array.isArray(w.hinweise) && w.hinweise.includes('HN_OSS_UNTER_SCHWELLE')) unterSchwelle += w.netto_cent;
+  if (unterSchwelle !== 0) vonHand.push({ z: '77', grund: 'eu_privat_unter_schwelle', betrag_cent: unterSchwelle });
   if (S['50'] !== 0) zeilen.push(bemZeile(84, S['50'], null, { hinweis: 'zusaetzlich' })); // Vorzeichen wie Kz 50 der Voranmeldung (Quelle nennt keins, K4)
   if (regelJahr) zeilen.push(zeileAus(tabelle, 85, { betrag_cent: S['66'] }));
   else if (S['66'] !== 0) vonHand.push({ z: '85', grund: 'vorsteuer_ku', betrag_cent: S['66'] });
@@ -349,12 +378,19 @@ export function ustJahrFuer(wirkungen, profil, jahr, optionen) {
   const soll = sollStatus === 'ok' || sollStatus === 'keine_voranmeldungen' ? s83 + svz.cent : null;
   if (sollStatus === 'ok' || sollStatus === 'keine_voranmeldungen') zeilen.push(zeileAus(tabelle, 125, { betrag_cent: soll }));
   else vonHand.push({ z: '125', grund: sollStatus === 'svz_fehlt' ? 'svz_fehlt' : 'voranmeldung_fehlt', perioden: fehlend.slice() });
+  // Gegenlesung G-UJ-2: festgeschrieben ohne eingetragene Abgabe zählt mit, „fertig“ erst mit eingetragener Abgabe (Zeile 125: nur angemeldete Vorauszahlungen)
+  if (soll !== null && ohneAbgabe.length) vonHand.push({ z: '125', grund: 'abgabe_nicht_eingetragen', perioden: ohneAbgabe.slice() });
 
   const ausgeschlossene = [...ausg.values()];
   const widerspruch = (hinweise.includes('W_KERN_OPTIONEN_WIDERSPRUCH'));
   const luecken = ausgeschlossene.length > 0 || widerspruch;
   // Abschlusszahlung nur, wenn alle Werte vorliegen und nichts „von Hand“ in die Steuer eingeht
-  const steuerVonHand = vonHand.filter((v) => v.grund !== 'wechsel_ku_umsaetze' && v.grund !== 'ku_umsaetze' && v.grund !== 'kz48_steuerfrei');
+  const OHNE_STEUER = ['wechsel_ku_umsaetze', 'ku_umsaetze', 'kz48_steuerfrei', 'eu_privat_verzicht', 'eu_privat_unter_schwelle', 'abgabe_nicht_eingetragen'];
+  const steuerVonHand = vonHand.filter((v) => !OHNE_STEUER.includes(v.grund));
+  // Zeile 124 (Kz 816, „bitte in jedem Fall ausfüllen“): verbleibende Umsatzsteuer, nur ohne Lücken und ohne offene Steuerbeträge von Hand
+  const SOLL_GRUENDE = ['voranmeldung_fehlt', 'svz_fehlt', 'abgabe_nicht_eingetragen'];
+  if (!luecken && !steuerVonHand.some((v) => !SOLL_GRUENDE.includes(v.grund))) zeilen.push(zeileAus(tabelle, 124, { betrag_cent: verbleibend }));
+  else vonHand.push({ z: '124', grund: 'verbleibend_offen' });
   let abschluss = null;
   if (soll !== null && !luecken && !steuerVonHand.length) {
     abschluss = verbleibend - soll;
@@ -369,6 +405,7 @@ export function ustJahrFuer(wirkungen, profil, jahr, optionen) {
   const sortZ = (z) => (Number.isSafeInteger(z.z) ? z.z : 999);
   zeilen.sort((a, b) => sortZ(a) - sortZ(b));
   // „vollständig“ nur ohne Lücken und ohne jede Zeile „von Hand“ (kein „fertig“ bei Lücken)
+  for (const v of vonHand) v.kz = (UST_JAHR_KZ_VON_HAND[v.z] || []).slice();
   const status = !tabelle ? 'vordruck_fehlt' : (luecken || vonHand.length) ? 'unvollstaendig' : 'vollstaendig';
   return {
     jahr,
@@ -380,7 +417,7 @@ export function ustJahrFuer(wirkungen, profil, jahr, optionen) {
     besteuerung,
     zeilen: tabelle ? zeilen : [],
     von_hand: vonHand,
-    nicht_erfasst: tabelle ? tabelle.nicht_erfasst.map((x) => ({ ...x })) : [],
+    nicht_erfasst: tabelle ? tabelle.nicht_erfasst.filter((x) => !(x.grund === 'eu_privat_bis_10000' && (z78 || unterSchwelle !== 0))).map((x) => ({ ...x })) : [],
     summen: { umsatzsteuer_cent: ustSumme, vorsteuer_cent: vorsteuer, verbleibend_cent: verbleibend },
     abgleich: { summe_voranmeldungen_neu_cent: vergleich, rundung_cent: rundung, perioden, fehlend, ohne_abgabe: ohneAbgabe, geaendert },
     vorauszahlungssoll: { status: sollStatus, betrag_cent: soll, kz83_summe_cent: s83, svz },

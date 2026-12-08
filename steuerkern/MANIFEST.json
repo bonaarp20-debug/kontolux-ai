@@ -18,7 +18,7 @@
     "regeln-basis.js": "7d00a83387e05624861ec60c6f042fed429156c417bc9784f39dd9eb68f6b832",
     "steuerprofil.js": "334d628cdecc373129da256be392aa356ff31491769e7617cf4085b296740cee",
     "tabellen.js": "56b794034ccdc3d7e6df40230d584a35e5d29b4545378609784e7c27cc41fc81",
-    "ustjahr.js": "495df9cb019cdbacf0de6b88bc2280cef0ec5173c69432e66db8056efa9c4dc0",
+    "ustjahr.js": "28c964090dbcec4e6e1a5fa7a602f22c0e90abd92f6272c84c4a84be92217465",
     "ustva.js": "44a16729fdc34fa7a85b40f21325c8bafe49dd87ed1fc002efc84dcd32caf09e",
     "wirkung.js": "279c692695fcbb2215b2b2722c49dd595809bf069d7d09ccdb9bc9a4a7fbb61a",
     "zahlenliste.js": "23b826aacc3bd3e9917b7c028fdd03d7c3a5bc31d926e044bac85f87a209b2f6",
@@ -27,7 +27,7 @@
     "golden/pruefberichte.json": "a986e36c01d5361ba29945433a1a55c784ca69397d10d5ca0e37a6cd90020fa9",
     "golden/referenzfaelle.json": "5e3e28764ad2249a3ade2b6af21bc84178db8acec688313965a3c578fb1fd7a2"
   },
-  "erzeugt": "2026-12-08T19:28:32.725Z",
+  "erzeugt": "2026-12-08T19:55:39.039Z",
   "nur_app": [
     "schatten.js"
   ]
