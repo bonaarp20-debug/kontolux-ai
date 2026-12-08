@@ -42,7 +42,7 @@ import { KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureAbschnitt, kiFeatureStandLese
 // BP-13: Sammlungen der Regelbesteuerung im Löschlauf/Archiv/Export samt Unterkollektionen (verlauf, versionen)
 // NP-05/BP-13: Schreibweg v2 im Kern-Modus 'an' (steuer im selben PATCH wie die Legacy-Felder)
 import { kernEnvFuerKonto, istTestkontoUid } from './regel/kern-modus.js'; // Kern 'an' nur für Testkonten (WEBHOOK_TESTKONTEN)
-import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren, profilBereit } from './regel/schreibweg-v2.js';
+import { v2Vorbereiten, clientSteuerVorbereiten, v2RestFelder, nachFestschreibungAntwort, festPruefungMarkieren, profilBereit, wertabgabeFeld, WERTABGABE_CODE, wertabgabeAngefragt } from './regel/schreibweg-v2.js';
 import { meldungBauen, meldungSchreiben, meldungenLesen, meldungErledigen, meldungNachlieferung, MELDUNG_PLATTFORMEN } from './regel/plattform-meldung.js'; // A6a (06.12.): Plattform-Meldung ohne Buchung
 // BP-21a-W (Phase 3): Steuerdaten je Plattformbeleg, OSS-Datenbasis, hinter Feature 'plattform'
 import { regelUstKurs, ustKurseTagesLauf } from './regel/ust-kurse.js'; // Stufe 2b-II W1: BMF-Kurstabelle (Feature ust_kurse)
@@ -3533,6 +3533,27 @@ async function handleDocument(body, env, cors = {}, ctx) {
       if (v2 && v2.felder) Object.assign(metadata.fields, v2.felder);
       // Antwortfeld nur für das Beleg-Formular v2 (BP-09); der Modus 'an' ändert die Antwort nicht
       steuerGespeichert = !!(v2 && v2.clientSteuer && v2.felder && v2.felder.steuer);
+      // Eingabemaske Wertabgabe: zum gespeicherten Steuerfall A_WERTABGABE das Dokumentfeld wertabgabe im selben PATCH; fehlt es oder ist es ungültig, nichts speichern
+      // (der Kern schlösse den Beleg sonst ohne Ausweg in der App aus). Zu anderen Steuerfällen wird es nicht gespeichert.
+      let wertabgabeGespeichert = false;
+      // Gegenlesung 08.12.: ohne übernommenes Steuerteil wäre die Wertabgabe eine unbezahlte Ausgangsrechnung (falsche Forderung): ablehnen, nichts schreiben
+      if (!steuerGespeichert && wertabgabeAngefragt(body)) {
+        return new Response(JSON.stringify({ error: 'Beleg nicht gespeichert: die Wertabgabe ließ sich gerade nicht übernehmen. Bitte versuche es noch einmal.', codes: [WERTABGABE_CODE] }), {
+          status: 400,
+          headers: { ...cors, 'Content-Type': 'application/json' }
+        });
+      }
+      if (steuerGespeichert && v2.steuer && v2.steuer.steuerfall === 'A_WERTABGABE') {
+        const wa = wertabgabeFeld(body.wertabgabe);
+        if (!wa) {
+          return new Response(JSON.stringify({ error: 'Beleg nicht gespeichert: die Angaben zur Wertabgabe fehlen oder sind ungültig.', codes: [WERTABGABE_CODE] }), {
+            status: 400,
+            headers: { ...cors, 'Content-Type': 'application/json' }
+          });
+        }
+        metadata.fields.wertabgabe = kodiereFirestoreWert(wa);
+        wertabgabeGespeichert = true;
+      }
 
       const firestoreRes = await fetch(firestoreUrl, {
         method: 'PATCH',
@@ -3596,6 +3617,7 @@ async function handleDocument(body, env, cors = {}, ctx) {
         typ: typ || 'rechnung_eingehend',
         message: 'Beleg erfolgreich gespeichert',
         ...(steuerGespeichert ? { steuer_gespeichert: true } : {}),
+        ...(wertabgabeGespeichert ? { wertabgabe_gespeichert: true } : {}), // Eingabemaske Wertabgabe
         ...nachFestschreibungAntwort(v2), // ABSCHLUSS-FIX C1-01
         ...((tagesbewegungWarnung || duplikatWarnung) ? { warning: [tagesbewegungWarnung, duplikatWarnung].filter(Boolean).join(' ') } : {}),
         ...(duplikatWarnung ? { duplikat_warnung: true } : {})
@@ -3744,6 +3766,17 @@ async function handleDocument(body, env, cors = {}, ctx) {
       if (!v2) v2 = await schreibwegV2(env, 'beleg_speichern', userId, token, { typ, betrag, mwst_satz, datum: metadata.fields.datum.stringValue, bezahlt, bezahlt_am: metadata.fields.bezahlt_am?.stringValue }, metadata.fields, { nieAblehnen: true });
       if (v2 && v2.felder) Object.assign(metadata.fields, v2.felder);
       const steuerGespeichert = !!(v2 && v2.clientSteuer && v2.felder && v2.felder.steuer);
+      // Eingabemaske Wertabgabe: wie BELEG_MANUELL, aber der Upload-Weg lehnt nie ab (D7): ungültige Angaben werden nicht gespeichert (der Kern schließt den Beleg mit Weg aus)
+      const waDatei = steuerGespeichert && v2.steuer && v2.steuer.steuerfall === 'A_WERTABGABE' ? wertabgabeFeld(body.wertabgabe) : null;
+      if (waDatei) metadata.fields.wertabgabe = kodiereFirestoreWert(waDatei);
+      // Gegenlesung 08.12.: ohne übernommenes Steuerteil wäre die Wertabgabe eine unbezahlte Ausgangsrechnung (falsche Forderung). Nie ablehnen (D7, die Datei ist schon
+      // hochgeladen), sondern gleich als gelöscht speichern: die Datei bleibt im Filter „Gelöscht“, nichts zählt, keine Mahnung; die App sagt es (wertabgabe_geloescht).
+      const waGeloescht = !steuerGespeichert && wertabgabeAngefragt(body);
+      if (waGeloescht) {
+        metadata.fields.deleted = { booleanValue: true };
+        metadata.fields.deleted_at = { stringValue: new Date().toISOString() };
+        metadata.fields.deleted_by = { stringValue: 'wertabgabe_ohne_steuer' };
+      }
 
       const firestoreRes = await fetch(firestoreUrl, {
         method: 'PATCH',
@@ -3812,6 +3845,8 @@ async function handleDocument(body, env, cors = {}, ctx) {
         message: 'Beleg erfolgreich gespeichert',
         // Nur wenn der Browser steuer mitgeschickt hat (Beleg-Formular v2); ohne steuer im Body bleibt die Antwort wie bisher
         ...(steuerGespeichert ? { steuer_gespeichert: true } : {}),
+        ...(waDatei ? { wertabgabe_gespeichert: true } : {}), // Eingabemaske Wertabgabe
+        ...(waGeloescht ? { wertabgabe_geloescht: true } : {}), // Gegenlesung 08.12.
         ...(clientSteuerCodes ? { steuer_gespeichert: false, steuer_codes: clientSteuerCodes } : {}),
         ...nachFestschreibungAntwort(v2), // ABSCHLUSS-FIX C1-01
         ...((tagesbewegungWarnung || duplikatWarnung) ? { warning: [tagesbewegungWarnung, duplikatWarnung].filter(Boolean).join(' ') } : {}),
@@ -5632,6 +5667,7 @@ async function handleDatevExport(body, env, cors = {}) {
     const einloesungGebucht = []; const einloesungOffen = []; const k3Mehrzweck = []; const k3Null = []; // CU M-4: Einlösung (W7) und Geschwister (W6)
     const auslandWare = []; // Phase 2 W9: ig. Lieferung (Kz 41) und Ausfuhr (Kz 43), Konto nicht geraten (CK L2 4.4)
     const steuerfrei48 = []; // PHASE2-L2 K2.4: steuerfreie Umsätze § 4 Nr. 8 bis 29 (Kz 48), Konto nicht geraten
+    const wertabgabeAus = []; // Eingabemaske Wertabgabe (Gegenlesung 08.12.): unentgeltliche Wertabgaben (A_WERTABGABE) ohne Zahlung, nicht im Stapel, mit Weg in der Warnung
     const afaBelege = []; let gwgGebucht = 0; let faOhneNr = 0; const faEstPrivat = []; const faOffen = []; let pauschalenPrivat = 0;
     let ohneSatzAusgelassen = 0;
     let ohneSatzMarkiert = 0;
@@ -6092,6 +6128,11 @@ async function handleDatevExport(body, env, cors = {}) {
 
       if (String(belegDatum.getFullYear()) !== String(jahr) && !(kasseMarke && kasseMarke.stornoImJahr)) continue; // stornierte Kassenausgabe aus dem Vorjahr: Gegenbuchung dieses Jahres
 
+      if (!bezahlt && typ === 'rechnung_ausgehend' && fields.steuer && firestoreValue(fields.storniert) !== true) {
+        // Eingabemaske Wertabgabe (Gegenlesung 08.12.): nie bezahlt, aber kein offener Beleg; nicht still weglassen, sondern mit Weg in die Warnung
+        const stWa = datevDekodiereFelder({ steuer: fields.steuer }).steuer;
+        if (stWa && stWa.steuerfall === 'A_WERTABGABE') { wertabgabeAus.push(`„${String(firestoreValue(fields.absender) || 'Wertabgabe').slice(0, 60)}“ vom ${String(firestoreValue(fields.datum) || '').slice(0, 10).split('-').reverse().join('.')}`); continue; }
+      }
       if (!bezahlt) { skippedUnpaid++; continue; }
       const kleinunternehmer = kuFuerFelder(fields, belegDatum); // A2: Status dieses Belegs (Leistungs-/Rechnungs-/Zahltag), nicht der heutige Stand für das ganze Jahr
 
@@ -6724,6 +6765,7 @@ async function handleDatevExport(body, env, cors = {}) {
     // Hinweise zu den DATEV-Gesamtcheck-Fixes (nach dem Aufbau der Zeilen, vor der Antwort)
     {
       const nr = (l) => `${l.slice(0, 10).join(', ')}${l.length > 10 ? ', …' : ''}`;
+      if (wertabgabeAus.length) warnen(`${wertabgabeAus.length} unentgeltliche Wertabgabe(n) stehen NICHT im Stapel: ${nr(wertabgabeAus)}. Sie haben keine Zahlung, und Kontolux setzt dafür kein eigenes Konto, weil die Kontonummern noch nicht mit dem DATEV-Kontenrahmen abgeglichen sind. Buche sie in DATEV selbst am Tag der Entnahme als unentgeltliche Wertabgabe gegen Privatentnahme: mit Vorsteuerabzug den Wert ohne Umsatzsteuer (Voranmeldung Kz 81 oder 86) samt der Umsatzsteuer darauf, ohne Vorsteuerabzug nur den Wert für die EÜR (ohne Umsatzsteuer).`);
       if (afaBelege.length) warnen(`${afaBelege.length} Beleg(e) der Kategorie „Abschreibung (AfA)“ stehen NICHT im Stapel (${nr(afaBelege)}): Die Abschreibung ist kein Geldabfluss, die Anschaffung gehört auf ein Anlagekonto. Buche Anlagegüter und Jahres-Abschreibung in DATEV selbst oder gib die Liste an die Person weiter, die deine Buchhaltung in DATEV führt.`);
       if (gwgGebucht) warnen(`${gwgGebucht} Beleg(e) „GWG bis 800€“: Zugang auf ${GWG_KONTEN[skrK0].anlage} und Sofortabschreibung auf ${GWG_KONTEN[skrK0].sofort} (Nettobetrag) am selben Tag gebucht.`);
       const rc = RC_EINGANG_KONTEN[skrK0];
