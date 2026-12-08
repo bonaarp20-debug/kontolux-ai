@@ -1,7 +1,7 @@
 // Schritt 2 „Steuersatz je Buchung“ (06.12.2026): Einbau von regel/satzquelle.js in worker.js hinter dem Schalter satz_plattform.
 // Ende-zu-Ende durch die echten Webhook-Handler (In-Memory-Firestore, signierte plattform_daten, Kern an/aus). Rückfall ohne Schalter: satz-einbau-golden.test.mjs.
 // Schnittstelle zur App: docs/roadmap-endspurt/10-schnittstelle-satz-einbau.md (App-Repo).
-import { test, after } from 'node:test';
+import { test, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import * as WK from '../worker.js';
 import { satzQuelleGueltig, SATZQUELLE_VERSION } from '../regel/satzquelle.js';
@@ -12,11 +12,12 @@ import { MISCHSATZ_B_HINWEIS } from '../regel/mischsatz-b.js';
 import {
   einrichten, aufraeumen, laufen, SZENARIEN, docs, USER, env, api, S, config, post, settings, dekodiereFelder, kodiereFelder,
   shopify, shopifyBestellung, shopifyBuch, shopifyGemischt, shopifyErstattung, mollie, mollieZahlung, mollieMitErstattung, MOLLIE_19, MOLLIE_7, MOLLIE_GEMISCHT,
-  stripe, PP_H, digistore, SS, SH, PASS, FREIGABE_VERSION,
+  stripe, PP_H, digistore, SS, SH, PASS, FREIGABE_VERSION, uhrFestsetzen,
 } from './satz-einbau-helfer.mjs';
 import fs from 'node:fs';
 
 after(aufraeumen);
+uhrFestsetzen(mock, after); // feste Uhr 06.12.2026 wie die Golden-Datei (erfasst_am)
 const golden = JSON.parse(fs.readFileSync(new URL('./satz-einbau-golden.json', import.meta.url), 'utf8'));
 
 const alle = () => [...docs.entries()].filter(([p]) => p.startsWith(`users/${USER}/dokumente/`)).map(([p, f]) => ({ id: p.split('/').pop(), d: dekodiereFelder(f) }));

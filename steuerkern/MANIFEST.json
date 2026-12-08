@@ -21,12 +21,12 @@
     "ustva.js": "1b92022d7965ffd2a52e5aacaec0d4e464307ec0a83b0c35f1fb9db855c1195f",
     "wirkung.js": "dcddd11ba8afe69dc1dd28c0bd9614a66d145c54dd481a5ff5888b2f17d8acf4",
     "zahlenliste.js": "23b826aacc3bd3e9917b7c028fdd03d7c3a5bc31d926e044bac85f87a209b2f6",
-    "zm.js": "cbdbe3fc9034bb4e589e602c1f443a565bbd956a344f523049091821f03e5918",
+    "zm.js": "610f8fc0ee54cda510dec4c8f398dd02b4e02619888a97cc9b4354af495ae6df",
     "golden/beleg-adapter.json": "1637bb57bfafa268be4d6993008626b2af8c18a45cf4275ead0d8259346191da",
     "golden/pruefberichte.json": "439c065f2da9407411fb386aed598b7232dcc9b8e3bca08aef0e4cd9a1106225",
     "golden/referenzfaelle.json": "ef8936c07f96fe26e6f8347be52c1bb3627e5cd8eb223dfa39c58bd4aff18551"
   },
-  "erzeugt": "2026-12-08T14:40:29.333Z",
+  "erzeugt": "2026-12-08T15:20:20.601Z",
   "nur_app": [
     "schatten.js"
   ]

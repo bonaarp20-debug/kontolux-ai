@@ -3,10 +3,10 @@
 // alle Dokumente des Kontos nach Zahlung und Erstattung je Plattform (Stripe, PayPal, Shopify Einzelsatz/abweichend/gemischt/Kleinunternehmer, Mollie mit und ohne lines
 // und gemischt, Digistore24, CopeCart, Ablefy eigener Name und Wiederverkäufer, SumUp), je mit Kern 'an' und 'aus'. Zeiten neutralisiert.
 // Geprüft wird: Schalter fehlt UND Schalter 'aus' ergeben jeweils dieselben Dokumente wie vorher.
-import { test, after } from 'node:test';
+import { test, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { laufen, aufraeumen } from './satz-einbau-helfer.mjs';
+import { laufen, aufraeumen, uhrFestsetzen } from './satz-einbau-helfer.mjs';
 
 const DATEI = new URL('./satz-einbau-golden.json', import.meta.url);
 const FAELLE = [
@@ -16,6 +16,7 @@ const FAELLE = [
 ];
 const KERNE = ['an', 'aus'];
 after(aufraeumen);
+uhrFestsetzen(mock, after); // feste Uhr 06.12.2026: die Golden-Datei enthält das Tagesdatum (erfasst_am)
 
 if (process.env.SATZ_GOLDEN_SCHREIBEN === '1') {
   test('Golden schreiben (nur gegen den alten Stand)', async () => {

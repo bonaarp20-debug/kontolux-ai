@@ -16,8 +16,8 @@
 //     Rückzahlung im Meldezeitraum der Änderung, § 18a Abs. 7 S. 2 mit § 17 UStG: unbezahlter Teil am Wirkdatum, bezahlter Teil mit der Rückzahlung). Damit gilt ZM = Kz 41.
 //   eu_leistung: Art S aus den berechneten Wirkungen mit Kz 21: Meldezeitraum ist das Quartal der Ausführung (§ 18a Abs. 2 S. 1, Abs. 8 S. 2); bei monatlicher Meldung
 //     gehört sie in die Meldung für den letzten Monat des Quartals (§ 18a Abs. 2 S. 2; die Wahl nach Abs. 3 mit Anzeige an das BZSt bildet Kontolux nicht ab).
-//   Kunde (Land, USt-IdNr.) steht am Beleg; bei Korrekturen prüft wirkung.js, dass er dem Original entspricht. Summe je Land, USt-IdNr. und Art, auch negativ; eine
-//   Summe von genau 0 entfällt (nichts zu melden).
+//   Kunde (Land, USt-IdNr.) steht am Beleg; bei Korrekturen prüft wirkung.js, dass er dem Original entspricht. Summe je Land, USt-IdNr. und Art, auch negativ (UStAE 18a.4
+//   Abs. 1 S. 4); ergibt die Saldierung genau 0, bleibt die Zeile mit 0 stehen (UStAE 18a.4 Abs. 2: „0“ ist zu melden).
 import { quartalVon } from './daten.js';
 import { auslandWareFehlt, igLieferungTag, alleWirkungen, regelAn } from './wirkung.js';
 import { KORREKTUR_ARTEN } from './beleg.js';
@@ -50,7 +50,7 @@ function zmAusWirkungen(belege, zeitraum, profil, optionen, mitL, mitS) {
     e.summe_cent += w.netto_cent;
     summen.set(k, e);
   }
-  return [...summen.values()].filter((e) => e.summe_cent !== 0);
+  return [...summen.values()]; // Gegenlesung KERN-B: Saldo 0 bleibt als Zeile (UStAE 18a.4 Abs. 2: „In diesem Fall ist ‚0‘ zu melden“)
 }
 
 export function zmZahlenliste(belege, zeitraum, profil = null, optionen) {
