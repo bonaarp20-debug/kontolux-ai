@@ -353,3 +353,45 @@ test('Einstellung "plattform" jetzt auch für SumUp (mit Schalter); Stripe und P
   await settings({ action: 'save', plattform: 'sumup', mwstSetting: 'plattform' });
   assert.equal(docs.get(`users/${USER}/webhook_secrets/sumup`).mwst_setting.stringValue, '19', 'ohne Schalter nicht angenommen');
 });
+
+// ── Gegenlesung 08.12.2026 (Muss-Funde) ───────────────────────────────────────────────────────────────
+import { REGEL_SAMMLUNGEN } from '../regel/archiv.js';
+test('Gegenlesung M1: satz_regeln und stripe_sitzungen stehen in Archiv-, Lösch- und Exportlisten und gehen sofort mit der Kontolöschung', () => {
+  const quelle = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const sofort = /const ARCHIV_LOESCHEN_COLLECTIONS = \[([^\]]*)\]/.exec(quelle)[1];
+  for (const n of ['satz_regeln', 'stripe_sitzungen']) {
+    assert.ok(REGEL_SAMMLUNGEN.includes(n), `${n} in REGEL_SAMMLUNGEN (Archiv, Löschlauf, Export)`);
+    assert.ok(sofort.includes(`'${n}'`), `${n} in ARCHIV_LOESCHEN_COLLECTIONS (Kontolöschung)`);
+  }
+});
+
+test('Gegenlesung M2: Checkout Session nach dem schon gebuchten PaymentIntent wird nicht gemerkt (kein liegen gebliebener Eintrag)', async () => {
+  einrichten({ satz: 'an' });
+  config('stripe', { stripe_signing_secret: S(SS) }, '19');
+  await stripe(evt('evt_pi_9', 'payment_intent.succeeded', PI('pi_abcdef9')));
+  const r = await stripe(evt('evt_cs_9', 'checkout.session.completed', session('pi_abcdef9', 1900)));
+  assert.equal(r.status, 200);
+  assert.match(r.text, /"ignored":"zahlung_schon_gebucht"/);
+  assert.equal(docs.has(`users/${USER}/stripe_sitzungen/pi_abcdef9`), false);
+});
+
+test('Gegenlesung M3: SumUp-Einzelabruf dauerhaft 5xx: nach SUMUP_VERTAGT_MAX Läufen offen gebucht (Steuerangaben fehlen), der Abruf steht nicht für immer', async () => {
+  const items = [{ transaction_id: 'tx-1', transaction_code: 'C1', type: 'PAYMENT', status: 'SUCCESSFUL', amount: 10.7, timestamp: '2026-10-26T10:00:00.000Z', payment_type: 'POS' },
+    { transaction_id: 'tx-2', transaction_code: 'C2', type: 'PAYMENT', status: 'SUCCESSFUL', amount: 10.7, timestamp: '2026-10-26T11:00:00.000Z', payment_type: 'POS' }];
+  await sumupLauf({ setting: '19', items, details: { C1: 503, C2: SUMUP_7 } });
+  assert.equal(einnahmen('sumup_webhook').length, 0);
+  const lauf = () => mitFetch((url) => {
+    if (!url.startsWith('https://api.sumup.com/v2.1/merchants/MTEST123/transactions?')) return null;
+    const c = new URL(url).searchParams.get('transaction_code');
+    return c === 'C1' ? jsonAntwort(503, { message: 'x' }) : jsonAntwort(200, { ...SUMUP_7, transaction_code: c });
+  }, () => worker.scheduled({ cron: '15 */3 * * *' }, env, ctx));
+  for (let i = 1; i < WK.SUMUP_VERTAGT_MAX - 1; i++) await lauf(); // zusammen mit dem ersten Lauf: SUMUP_VERTAGT_MAX - 1 Fehlversuche
+  assert.equal(einnahmen('sumup_webhook').length, 0, 'bis zur Grenze vertagt');
+  await lauf();
+  const e = einnahmen('sumup_webhook');
+  assert.equal(e.length, 2, 'danach gebucht, die folgende Zahlung auch');
+  const c1 = e.find((x) => x.d.rechnungsnr === 'C1');
+  assert.equal(sq(c1).art, 'offen');
+  assert.equal(sq(c1).grund, 'plattformdaten_fehlen');
+  assert.equal(docs.get(`users/${USER}/webhook_secrets/sumup`).sync_satz_vertagt?.stringValue || '', '', 'Zähler nach dem Buchen zurückgesetzt');
+});

@@ -4,7 +4,7 @@
 // docs.stripe.com/api/checkout/sessions/object, abgerufen 08.12.2026), aber keinen Satz je Position (line_items ist "includable", kommt im Ereignis nicht mit).
 // Deshalb nur ein Prüfsignal: Der Worker merkt den Steuerbetrag je PaymentIntent (users/{uid}/stripe_sitzungen/{pi}) und liest ihn beim payment_intent.succeeded;
 // regel/satzquelle.js E10 vergleicht ihn mit der Einstellung (0 € = keine Angabe, weil amount_tax ohne Stripe Tax immer 0 ist). Kommt die Session NACH dem PaymentIntent
-// (Stripe garantiert keine Reihenfolge), gilt wie bisher die Einstellung; der gemerkte Eintrag bleibt dann liegen (nur Zahlen, keine Kundendaten).
+// (Stripe garantiert keine Reihenfolge), gilt wie bisher die Einstellung; der Worker merkt die Session dann nicht (Verknüpfung stripe_links/{pi} zeigt die gebuchte Zahlung).
 // Gespeichert: version, steuer_cent, betrag_cent, waehrung, erstellt_am. Keine Namen, E-Mails, Adressen, Kartendaten.
 import { erzeugeSchicht, schreibe } from './firestore.js';
 import { istObjekt } from './gemeinsam.js';
@@ -27,9 +27,16 @@ export function sitzungEintrag(session, jetzt = new Date().toISOString()) {
   return { pi, daten: { version: SITZUNG_VERSION, steuer_cent: st, betrag_cent: s.amount_total, waehrung: 'EUR', erstellt_am: jetzt } };
 }
 
-export async function stripeSitzungMerken({ uid, token, fetchFn, session, jetzt }) {
+// schonGebucht (optional): async (pi) => true, wenn die Zahlung schon gebucht ist; dann wird nichts gemerkt (Gegenlesung 08.12.2026: kein liegen gebliebener Eintrag).
+// Lesefehler dabei: wie bisher merken (der Eintrag enthält nur Zahlen).
+export async function stripeSitzungMerken({ uid, token, fetchFn, session, jetzt, schonGebucht = null }) {
   const e = sitzungEintrag(session, jetzt);
   if (!e.daten) return { ok: false, grund: e.grund };
+  if (typeof schonGebucht === 'function') {
+    let gebucht = false;
+    try { gebucht = (await schonGebucht(e.pi)) === true; } catch { gebucht = false; }
+    if (gebucht) return { ok: false, grund: 'zahlung_schon_gebucht' };
+  }
   try {
     const fs = erzeugeSchicht({ token, fetchFn, budget: 1 });
     await fs.commit([schreibe.setzen(`users/${uid}/${SITZUNG_SAMMLUNG}/${e.pi}`, e.daten)]);

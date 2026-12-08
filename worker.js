@@ -4374,7 +4374,7 @@ async function handleDeleteAccountData(body, env, cors = {}) {
 // bleibt das Konto aktiv und der Nutzer kann es erneut versuchen.
 // Das Aufbewahrungsdatum ist konservativ: Ende des Jahres der Sperre plus 10 Jahre. Ein späterer
 // Purge-Lauf muss je Beleg gegen das Belegdatum prüfen (Stichtag mit dem Steuerberater abstimmen).
-const ARCHIV_LOESCHEN_COLLECTIONS = ['eigenefristen', 'absender_kategorien', 'webhook_secrets', 'webhook_processed', 'plattformbericht_status', 'plattform_meldungen', 'awin_stand']; // awin_stand (AWIN, Zweig awin): erwartete Provisionen und Auszahlungen, keine Unterlage (die Gutschrift ist der Beleg), geht sofort mit der Kontolöschung; // plattform_meldungen (A6a, 06.12.): Hinweise ohne Buchung, keine Unterlage; plattformbericht_status (Stufe 3, B9): Einwilligung zur Erinnerungsmail, Merker, Einstellungen: keine Buchungsunterlage, geht mit der Kontolöschung (AY B-N10)
+const ARCHIV_LOESCHEN_COLLECTIONS = ['eigenefristen', 'absender_kategorien', 'webhook_secrets', 'webhook_processed', 'plattformbericht_status', 'plattform_meldungen', 'awin_stand', 'satz_regeln', 'stripe_sitzungen']; // satz_regeln, stripe_sitzungen (Saetze C): Einstellungen bzw. Zwischenablage, keine Unterlage, gehen sofort mit der Kontolöschung; awin_stand (AWIN, Zweig awin): erwartete Provisionen und Auszahlungen, keine Unterlage (die Gutschrift ist der Beleg), geht sofort mit der Kontolöschung; // plattform_meldungen (A6a, 06.12.): Hinweise ohne Buchung, keine Unterlage; plattformbericht_status (Stufe 3, B9): Einwilligung zur Erinnerungsmail, Merker, Einstellungen: keine Buchungsunterlage, geht mit der Kontolöschung (AY B-N10)
 
 // Löscht viele Dokumente mit EINER Anfrage (batchWrite, bis 500 je Aufruf). Einzelne DELETE-Aufrufe zählen je als Unteranfrage;
 // auf dem Free-Plan von Cloudflare sind nur 50 je Aufruf erlaubt, ein Konto mit vielen Dokumenten ließ sich so nicht löschen.
@@ -6924,7 +6924,7 @@ export async function fristErinnerungenSenden(env, optionen = {}) {
 // Aufbewahrungsende ist Ende des Jahres der Sperre plus 10 Jahre. Das ist konservativ: alle
 // Belege sind höchstens im Sperrjahr entstanden, also reicht ein Datum für das ganze Konto.
 const ARCHIV_VORWARN_TAGE = 30;
-const UMZUG_OHNE_URLS = ['tagesbuchungen', 'klaerliste_kurs', 'tageskurs_gestattung', 'plattformbericht_status', 'plattform_meldungen', 'plattformimporte', 'plattformpakete', 'plattformtage', 'plattformauszahlungen', 'plattformbank', 'elster_dateien']; // Sammlungen ohne Speicher-URLs: der Speicher-Umzug liest sie nicht
+const UMZUG_OHNE_URLS = ['tagesbuchungen', 'klaerliste_kurs', 'tageskurs_gestattung', 'plattformbericht_status', 'plattform_meldungen', 'plattformimporte', 'plattformpakete', 'plattformtage', 'plattformauszahlungen', 'plattformbank', 'elster_dateien', 'satz_regeln', 'stripe_sitzungen']; // Sammlungen ohne Speicher-URLs: der Speicher-Umzug liest sie nicht
 const ARCHIV_SAMMLUNGEN = [
   'chats', 'dokumente', 'monatsabschluesse', 'abschreibungen', 'privatvorgaenge', 'tagesdaten',
   'audit_log', 'angebote', 'kunden', 'zeiteintraege', 'reisekosten', 'sammelbelege',
@@ -10137,7 +10137,9 @@ async function handleStripeWebhook(request, url, env, cors) {
     // Saetze C (F3, nur mit Schalter satz_plattform): checkout.session.completed bucht nichts; der Steuerbetrag der Session wird je PaymentIntent gemerkt und beim
     // payment_intent.succeeded als Prüfsignal gelesen (regel/stripe-sitzung.js). Ohne Schalter läuft das Ereignis wie bisher in "nicht ausgewertet" (200, ignored).
     if (event.type === 'checkout.session.completed' && (await satzKontextFuer(env, userId, adminToken, await plattformFeatureAktiv(adminToken, userId))).an) {
-      const m = await stripeSitzungMerken({ uid: userId, token: adminToken, fetchFn: (...a) => fetch(...a), session: event.data?.object });
+      // Gegenlesung 08.12.2026: Ist die Zahlung schon gebucht (Verknüpfung stripe_links/{pi} mit beleg_id), käme der Eintrag nie mehr zum Zug: nicht merken (nichts bleibt liegen)
+      const schonGebucht = async (pi) => !!firestoreValue((await firestoreGetDoc(`users/${userId}/stripe_links/${encodeURIComponent(pi)}`, adminToken))?.fields?.beleg_id);
+      const m = await stripeSitzungMerken({ uid: userId, token: adminToken, fetchFn: (...a) => fetch(...a), session: event.data?.object, schonGebucht });
       return new Response(JSON.stringify({ received: true, ...(m.ok ? { gemerkt: true } : { ignored: m.grund || 'nicht_gemerkt' }) }), {
         status: m.ok || m.grund !== 'schreibfehler' ? 200 : 500, headers: { ...cors, 'Content-Type': 'application/json' }
       });
@@ -11731,6 +11733,10 @@ async function sumupGet(pfad, apiKey) {
 // Deshalb höchstens SUMUP_DETAIL_MAX Einzelabrufe je Konto und Lauf (auch gegen die Unteranfragen-Grenze des Workers); bei 429, 5xx oder Netzfehler endet der Lauf vor
 // dieser Zahlung, der Abruf-Cursor bleibt davor stehen, der nächste Lauf (Cron alle 3 Stunden oder „Jetzt abrufen“) setzt dort fort. Nichts wird ohne Steuerangaben gebucht.
 export const SUMUP_DETAIL_MAX = 100;
+// Gegenlesung 08.12.2026: Scheitert der Einzelabruf derselben Zahlung in so vielen Läufen nacheinander (429/5xx/Netz, Cron alle 3 Stunden: etwa ein Tag), wird sie ohne
+// Steuerangaben gebucht (offen plattformdaten_fehlen, der Nutzer wählt den Satz im Beleg), damit der Abruf des Kontos nicht für immer steht. Zähler im Feld
+// sync_satz_vertagt der Integration ("<dedupKey>|<Anzahl>"), nur mit Schalter satz_plattform geschrieben.
+export const SUMUP_VERTAGT_MAX = 8;
 export async function sumupTransaktionLaden(merchantCode, item, apiKey) {
   const code = typeof item?.transaction_code === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(item.transaction_code) ? item.transaction_code : null;
   const idRoh = item?.id ?? item?.transaction_id;
@@ -11831,6 +11837,7 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
   let pendingAbgelaufen = 0;
   // Saetze C (F4): Satz je Artikel nur mit Schalter satz_plattform (Kontext einmal je Lauf, erst bei der ersten Zahlung gelesen). Ohne Schalter Ablauf wie bisher.
   let satzK = null; let regelnSumup; let skrSumup; let detailRest = SUMUP_DETAIL_MAX; let satzVertagt = false;
+  const vertagtAlt = String(firestoreValue(f.sync_satz_vertagt) || ''); let vertagtNeu = ''; // Gegenlesung 08.12.2026 (SUMUP_VERTAGT_MAX)
 
   for (let seite = 0; seite < 10 && query; seite++) {
     const daten = await sumupGet(basis + query, apiKey);
@@ -11852,8 +11859,14 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
         if (satzK === null) satzK = await satzKontextFuer(env, userId, adminToken, await plattformFeatureAktiv(adminToken, userId));
         if (satzK.an) {
           // Saetze C (F4): Einzelabruf; Grenze oder vorübergehender Fehler: Lauf hier beenden, Cursor vor dieser Zahlung (nächster Lauf setzt fort)
-          const d = detailRest > 0 ? await sumupTransaktionLaden(merchantCode, item, apiKey) : { spaeter: true };
-          if (d.spaeter) { cursor = cursorVorher; satzVertagt = true; break; }
+          if (detailRest <= 0) { cursor = cursorVorher; satzVertagt = true; vertagtNeu = vertagtAlt; break; } // Grenze je Lauf: kein Fehlversuch, Zähler bleibt
+          let d = await sumupTransaktionLaden(merchantCode, item, apiKey);
+          if (d.spaeter) {
+            const [altKey, altN] = vertagtAlt.split('|');
+            const n = (altKey === dedupKey ? (parseInt(altN, 10) || 0) : 0) + 1;
+            if (n < SUMUP_VERTAGT_MAX) { cursor = cursorVorher; satzVertagt = true; vertagtNeu = `${dedupKey}|${n}`; break; }
+            d = { ok: false }; // dauerhaft gescheitert: ohne Steuerangaben offen buchen (E1), nie die Einstellung
+          }
           detailRest--;
           const regelnLaden = async () => { if (regelnSumup === undefined) { const rl = await regelnLesen({ uid: userId, token: adminToken, fetchFn: (...a) => fetch(...a) }); regelnSumup = rl.ok ? regelnFuer(rl.regeln, 'sumup') : REGELN_UNLESBAR; } return regelnSumup; };
           const pt = String(item.payment_type || '').toUpperCase();
@@ -11885,11 +11898,12 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
 
   // Zahl der wegen der Frist nicht gebuchten PENDING-Zahlungen bleibt in der Karte stehen (nicht nur im Lauf, in dem sie auffielen)
   const pendingGesamt = (parseInt(firestoreValue(f.sync_pending_ausgelassen), 10) || 0) + pendingAbgelaufen;
-  const mask = ['sync_cursor', 'sync_letzter_lauf', 'sync_pending_ausgelassen'].map(k => `updateMask.fieldPaths=${k}`).join('&');
+  const mitVertagt = !!(satzK && satzK.an); // Gegenlesung 08.12.2026: Zähler nur mit Schalter (ohne Schalter Anfrage byte-gleich)
+  const mask = ['sync_cursor', 'sync_letzter_lauf', 'sync_pending_ausgelassen', ...(mitVertagt ? ['sync_satz_vertagt'] : [])].map(k => `updateMask.fieldPaths=${k}`).join('&');
   await fetch(`https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${docPath}?${mask}&currentDocument.exists=true`, { // nur wenn die Integration noch da ist (kein Rest-Dokument nach dem Trennen)
     method: 'PATCH',
     headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fields: { sync_cursor: { stringValue: cursor }, sync_letzter_lauf: { timestampValue: new Date().toISOString() }, sync_pending_ausgelassen: { stringValue: String(pendingGesamt) } } })
+    body: JSON.stringify({ fields: { sync_cursor: { stringValue: cursor }, sync_letzter_lauf: { timestampValue: new Date().toISOString() }, sync_pending_ausgelassen: { stringValue: String(pendingGesamt) }, ...(mitVertagt ? { sync_satz_vertagt: { stringValue: vertagtNeu } } : {}) } })
   });
   await merkeEmpfang(env, userId, 'sumup', 'abruf', `${gebucht} neue Umsätze${pendingGesamt ? ` · ${pendingGesamt} Zahlung(en) länger als 48 Stunden ausstehend, nicht gebucht` : ''}${satzVertagt ? ' · weitere Zahlungen folgen beim nächsten Abruf (Steuersätze je Artikel)' : ''}`);
   return { gebucht, ...(satzVertagt ? { vertagt: true } : {}) };
