@@ -250,7 +250,9 @@ export function plattformPausiert(config, plattform) {
 export const FEATURES_ELSTER = Object.freeze(['elster_dateien', 'dauerfrist_hilfe', 'elster_zm_datei', 'elster_oss_datei', 'eu_leistung', 'drittland_leistung', 'vorsteuer_ausland', 'wertabgabe']); // KERN-F2 (Kern -32): drittland_leistung, vorsteuer_ausland, wertabgabe = gleichnamige Kern-Optionen, hier nur für die Kontenliste; fehlt = aus // KERN-B (Kern -31): eu_leistung = Kern-Option eu_leistung (Kz 21, ZM Art S), hier nur für die Kontenliste; fehlt = aus // dauerfrist_hilfe: Meldehilfe Dauerfrist/Sondervorauszahlung (nur App; hier nur für die Kontenliste). ELSTER E3: elster_zm_datei, elster_oss_datei (Datei-Karten; regel/elster-dateien.js prüft sie zusätzlich beim Protokoll)
 // AWIN (Zweig awin, 06.12.2026, regel/awin.js FEATURE_AWIN): Anbindung für Affiliates (Publisher), Standard aus, Pilotkonten über die Kontenliste; gleicher Name im Lader der App
 // (regel/loader.js FEATURES, STANDARD_AUS, FEATURES_KONTEN).
-export const FEATURES_MARKT = Object.freeze(['awin']);
+// AF2 Affiliate-Gutschrift (Zweig affiliate-upload, 08.12.2026): affiliate_gutschrift schaltet nur die Wahl im Beleg-Formular der App; der Worker speichert einen gewöhnlichen
+// Einnahme-Beleg (BELEG_MANUELL/BELEG_SPEICHERN) und kennt den Namen hier nur für die Kontenliste (fehlt = aus).
+export const FEATURES_MARKT = Object.freeze(['awin', 'affiliate_gutschrift']);
 export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG, ...FEATURES_KONTEN_SCHALTER, ...FEATURES_PHASE2, ...FEATURES_KONTEN_OPTIONEN, ...FEATURES_PLATTFORM_PAUSE, ...FEATURES_ELSTER, ...FEATURES_MARKT]);
 // Mindestfassung der Nutzungsbedingungen für den Berichtsimport (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS und Kassenbuch). Datenvertrag 7.1 Schritt 4: FAIL-CLOSED:
 // null (leer) schaltet nichts frei, der Endpunkt antwortet 403 AGB_FASSUNG. Die Paid-Start-Fassung bestimmen Jona und B2 (Frage O5); sie wird hier an EINER Stelle gesetzt.
