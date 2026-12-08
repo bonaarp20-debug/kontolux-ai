@@ -27,7 +27,10 @@ export const REGEL_SAMMLUNGEN = Object.freeze(['steuerprofil', 'festschreibung',
   'plattform_meldungen',
   // AWIN (Zweig awin, 06.12.2026, regel/awin.js): Stand der erwarteten Provisionen und Auszahlungen (nur Beträge, Tage, AWIN-Kennungen, keine Kundendaten); keine Buchungsunterlage
   // (die Unterlage ist die Gutschrift), geht mit der Kontolöschung, gehört in Archiv und Export
-  'awin_stand']);
+  'awin_stand',
+  // Saetze C (Gegenlesung 08.12.2026): satz_regeln (gemerkte Sätze je Produkt, regel/satzregeln.js) und stripe_sitzungen (Steuerbetrag einer Checkout Session bis zum Buchen,
+  // regel/stripe-sitzung.js): keine Buchungsunterlage, gehen mit der Kontolöschung, gehören in Archiv und Export
+  'satz_regeln', 'stripe_sitzungen']);
 // FIX-L (G-RECHT-B F-D3): Profil-Dokumente ohne Aufbewahrungspflicht, die schon die Kontolöschung (/konto-archivieren) entfernt.
 // selbsttest: Ergebnis des Abgleichs im Hintergrund (Zählwerte, Zeitpunkt, Version, Fingerabdruck), keine Unterlage nach § 147 AO.
 // Für vorher archivierte Konten räumt der Nachlauf nach der Kontolöschung es ab (NACHLAUF_PROFIL in regel/loeschlaeufe-konto.js).

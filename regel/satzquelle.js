@@ -59,13 +59,15 @@ export const GRUENDE_OFFEN = Object.freeze({
   erstattung_zu_hoch: 'Erstattung höher als das Original',
   widerspruch_original: 'Sätze der Erstattung passen nicht zum Original',
   statuswechsel: 'Kleinunternehmer-Status heute anders als beim Original',
+  regel_teilweise: 'Produktregeln gelten nur für einen Teil der Produkte und weichen von der Einstellung ab (Saetze C, F7)',
+  regeln_unlesbar: 'Zahlung mit Produktkennungen, aber die Produktregeln des Nutzers waren nicht lesbar (Saetze C, F7)',
 });
 // Codes der Adapter-Sperre, die gespeichert werden dürfen (grund 'sperre_<code>'); alles andere wird 'adapter_sperre'
 export const ADAPTER_SPERREN = Object.freeze(['zahlart', 'abo', 'befreit', 'paket', 'sku', 'versand_satz', 'inklusive_unklar']);
 // Gründe, die keinen offenen Beleg bedeuten (Qualifier zur Art)
 export const GRUENDE_ZU_ART = Object.freeze({
   plattform: ['einzelsatz', 'mischsatz', 'erstattung_positionen'],
-  einstellung: ['plattform_ohne_angabe', 'pruefsignal_bestaetigt', 'wiederverkaeufer'],
+  einstellung: ['plattform_ohne_angabe', 'pruefsignal_bestaetigt', 'wiederverkaeufer', 'produktregel'], // produktregel: Saetze C (F7), vom Nutzer bestätigte Regel je Produkt
   kleinunternehmer: ['ku', 'ku_steuer_ausgewiesen', 'ku_firma_14c'],
   original: ['wie_original', 'anteilig_einzelsatz', 'voll_mischsatz'],
 });
@@ -78,11 +80,12 @@ const SATZ_REGEL = 1900;
 const SATZ_ERMAESSIGT = 700;
 const TAG = /^\d{4}-\d{2}-\d{2}$/;
 const PLATTFORM_NAMEN = Object.freeze({ shopify: 'Shopify', mollie: 'Mollie', stripe: 'Stripe', paypal: 'PayPal', ablefy: 'Ablefy', sumup: 'SumUp', digistore24: 'Digistore24', copecart: 'CopeCart' });
-// Quellen, die nur einen Steuerbetrag ohne Satz liefern und bei denen 0 € nicht von "nicht übermittelt" zu unterscheiden ist (regel/plattform.js: PayPal summiert
-// tax_total mit 0 als Ersatz, Stripe amount_tax ist 0 ohne Stripe Tax). Dort gilt 0 € als "keine Angabe", nicht als 0 %.
-const NULL_HEISST_NICHTS = Object.freeze(['paypal', 'stripe']);
+// Quellen, die nur einen Steuerbetrag ohne Satz liefern und bei denen 0 € nicht von "nicht übermittelt" zu unterscheiden ist: Stripe amount_tax ist 0 ohne Stripe Tax.
+// Dort gilt 0 € als "keine Angabe", nicht als 0 %. PayPal seit Saetze C (08.12.2026, F5) nicht mehr: regel/plattform.js liefert mit Schalter satz_plattform kein
+// plattform_steuer, wenn tax_total fehlt, und steuer_cent 0 nur, wenn PayPal ausdrücklich 0,00 schickt (dann offen steuer_null bei Einstellung 19/7).
+const NULL_HEISST_NICHTS = Object.freeze(['stripe']);
 // Plattformen, in denen der Händler die Steuer selbst einstellt (Shop-System). Bei den übrigen kommt die Steuer vom Shop, der die Zahlung anlegt (Text ku_steuer_ausgewiesen).
-const STEUER_IM_SHOP = Object.freeze(['shopify', 'ablefy']);
+const STEUER_IM_SHOP = Object.freeze(['shopify', 'ablefy', 'sumup']); // sumup: Saetze C, der Händler legt den Satz in der SumUp-Artikelliste fest
 
 const arr = (x) => (Array.isArray(x) ? x : []);
 const ganz = Number.isSafeInteger;
@@ -224,6 +227,7 @@ function waehrungFremd(waehrung, daten) {
 //   adapterSperre      Code einer plattformeigenen Sperre für Mischbestellungen (Shopify: mischsatz-b.js shopifyAdapterSperre) oder null
 //   zeilenJeSatz       { [satz_bp]: Anzahl Zeilen } für die Rundungstoleranz (Shopify: shopifyZeilenJeSatz, Mollie: mollieZeilenJeSatz)
 //   kuFirmaBuchen      Schalter ku_firmenkunde (Firmenkunde eines Kleinunternehmers mit roter § 14c-Warnung buchen statt offen)
+//   produktRegeln      { [schluessel]: satz_bp } bestätigte Regeln des Nutzers für diese Plattform (regel/satzregeln.js regelnFuer); Produkte: daten.produkte (F7)
 //
 // Entscheidungstabelle (erste zutreffende Zeile gilt):
 //   E1  daten fehlt (und kein Wiederverkäufer)                         -> offen plattformdaten_fehlen
@@ -240,6 +244,9 @@ function waehrungFremd(waehrung, daten) {
 //   E6  plattform_steuer.channel_liable true                           -> offen channel_liable
 //   E7  Leistungstag fehlt/ungültig                                    -> offen datum_fehlt; 19/7 galten nicht -> offen satzliste_datum
 //   E8  plattform_steuer fehlt ("Plattform sagt nichts"):
+//        zuerst Produktregeln (F7, regelEntscheiden): keine Regel trifft -> weiter unten; alle Produkte mit Regel, Summe auf den Cent, ein Satz -> einstellung produktregel;
+//          alle mit Regel, mehrere Sätze -> offen gemischt_ohne_kern; Summe passt nicht -> offen summe (außer die Regeln bestätigen nur die Einstellung);
+//          nur ein Teil mit Regel und eine Regel weicht von der Einstellung 19/7 ab (oder Einstellung ohne Satz) -> offen regel_teilweise
 //        Einstellung 19/7 -> einstellung plattform_ohne_angabe; 'plattform' -> offen plattform_ohne_satz;
 //        'keine' (regelbesteuert) -> offen keine_bei_regel; fehlt/'offen'/unbekannt -> offen keine_einstellung
 //   E9  Positionen vorhanden (ohne Nullzeilen):
@@ -270,7 +277,7 @@ function einstellungOhneAngabe(mwstSetting, kuStatus, plattform, extra = {}) {
 
 function entscheiden(e) {
   const { daten, bruttoCent, mwstSetting, kuStatus = null, tag, waehrung = null, reseller = false, resellerSatzBp = null,
-    mischsatzMoeglich = false, adapterSperre = null, zeilenJeSatz = null, kuFirmaBuchen = false } = e;
+    mischsatzMoeglich = false, adapterSperre = null, zeilenJeSatz = null, kuFirmaBuchen = false, produktRegeln = null } = e;
   // E1
   if (!istObjekt(daten) && reseller !== true) return offen('plattformdaten_fehlen');
   const d = istObjekt(daten) ? daten : {};
@@ -302,8 +309,12 @@ function entscheiden(e) {
   // E7
   const tg = tagPruefen(tag);
   if (tg) return offen(tg);
-  // E8
-  if (!ps) return einstellungOhneAngabe(mwstSetting, kuStatus, plattform, { hinweise });
+  // E8 (mit Produktregeln F7 vor der Einstellung)
+  if (!ps) {
+    const rg = regelEntscheiden({ produkte: d.produkte, produktRegeln, bruttoCent, mwstSetting, hinweise });
+    if (rg) return rg;
+    return einstellungOhneAngabe(mwstSetting, kuStatus, plattform, { hinweise });
+  }
   // E9
   const posRoh = arr(ps.positionen).filter(istObjekt);
   const posEcht = posRoh.filter((p) => !nullzeile(p));
@@ -357,6 +368,39 @@ function entscheiden(e) {
   // E11, E12
   if (saetzeAngabe.length) return offen(ps.quelle === 'shopify' && ps.summe_passt === false ? 'summe' : 'positionen_fehlen', { mwst_satz: saetzeAngabe.length > 1 ? 'gemischt' : 'keine' });
   return offen('angabe_unlesbar');
+}
+
+// Wert für produktRegeln, wenn die Regeln nicht gelesen werden konnten (worker.js)
+export const REGELN_UNLESBAR = 'unlesbar';
+// SumUp: Artikel je Satz (für rundungPruefen), aus products[].vat_rate (Dezimalbruch)
+export function sumupZeilenJeSatz(transaktion) {
+  const z = {};
+  for (const x of arr(transaktion && transaktion.products)) {
+    if (!istObjekt(x)) continue;
+    const n = Number(x.vat_rate);
+    if (x.vat_rate === null || x.vat_rate === undefined || x.vat_rate === '' || !Number.isFinite(n) || n < 0 || n > 1) continue;
+    const bp = Math.round(n * 10000);
+    z[bp] = (z[bp] || 0) + 1;
+  }
+  return z;
+}
+// F7 Produktregeln (nur E8: die Plattform schickt keine Steuerangabe). null = keine Regel trifft zu (weiter mit der Einstellung). Rechnet keine Steuer, der Kern rechnet
+// aus dem Brutto mit dem Satz der Regel (wie bei der Einstellung). Nie über den Kleinunternehmer-Status hinweg: E3 hat vorher entschieden.
+function regelEntscheiden({ produkte, produktRegeln, bruttoCent, mwstSetting, hinweise }) {
+  const liste = arr(produkte).filter((p) => istObjekt(p) && typeof p.schluessel === 'string');
+  if (liste.length && produktRegeln === REGELN_UNLESBAR) return offen('regeln_unlesbar'); // Lesefehler: nie still die Einstellung, eine Regel könnte etwas anderes sagen
+  if (!liste.length || !istObjekt(produktRegeln)) return null;
+  const regelVon = (k) => (Object.hasOwn(produktRegeln, k) && (produktRegeln[k] === SATZ_REGEL || produktRegeln[k] === SATZ_ERMAESSIGT) ? produktRegeln[k] : null);
+  const treffer = liste.map((p) => regelVon(p.schluessel));
+  if (treffer.every((t) => t === null)) return null;
+  const saetze = [...new Set(treffer.filter((t) => t !== null))].sort((a, b) => b - a);
+  const eingestellt = settingBp(mwstSetting);
+  const bestaetigtNur = eingestellt !== null && saetze.length === 1 && saetze[0] === eingestellt;
+  if (treffer.some((t) => t === null)) return bestaetigtNur ? null : offen('regel_teilweise', { saetze });
+  const summeOk = ganz(bruttoCent) && bruttoCent > 0 && liste.every((p) => ganz(p.brutto_cent) && p.brutto_cent >= 0) && liste.reduce((a, p) => a + p.brutto_cent, 0) === bruttoCent;
+  if (!summeOk) return bestaetigtNur ? null : offen('summe', { saetze, mwst_satz: saetze.length > 1 ? 'gemischt' : 'keine' });
+  if (saetze.length > 1) return offen('gemischt_ohne_kern', { mwst_satz: 'gemischt', saetze });
+  return ergebnis('einstellung', 'produktregel', { mwst_satz: altfeld(saetze[0]), saetze, hinweise });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -490,6 +534,8 @@ const OFFEN_KURZ = Object.freeze({
   erstattung_zu_hoch: () => 'Die Erstattung ist höher als die ursprüngliche Zahlung',
   widerspruch_original: () => 'Der Satz der Erstattung passt nicht zur ursprünglichen Zahlung',
   statuswechsel: () => 'Dein Kleinunternehmer-Status hat sich seit der ursprünglichen Zahlung geändert',
+  regel_teilweise: () => 'Für einen Teil der Produkte hast du einen anderen Satz gemerkt als in der Integration gewählt',
+  regeln_unlesbar: () => 'Deine gemerkten Sätze für Produkte konnten gerade nicht gelesen werden',
 });
 const sperreText = (n) => OFFEN_KURZ.adapter_sperre(n);
 // Kurzer Text für den Buchungstext bzw. die Belegansicht. Offene Belege beginnen mit "Steuersatz offen:" (SATZ_OFFEN_PRAEFIX in worker.js: DATEV und Kern behandeln sie wie "Satz offen").
@@ -503,6 +549,7 @@ export function satzQuelleText(r, plattform) {
     case 'plattform:mischsatz': return `Sätze laut ${n}: ${r.saetze.map(s).join(' und ')}, aufgeteilt nach den Beträgen von ${n} (Stand ${SATZQUELLE_TEXT_STAND}).`;
     case 'plattform:erstattung_positionen': return `Erstattung je Satz laut ${n}.`;
     case 'einstellung:pruefsignal_bestaetigt': return `Satz aus deiner Einstellung, Steuerbetrag von ${n} passt dazu.`;
+    case 'einstellung:produktregel': return `Satz aus deiner Regel für dieses Produkt: ${s(r.saetze[0])}.`;
     case 'einstellung:wiederverkaeufer': return r.hinweise.includes('gutschrift_pruefen') ? `Satz aus deiner Einstellung. ${n} hat deinem Kunden einen anderen Satz berechnet: bitte die Gutschrift von ${n} prüfen (Stand ${SATZQUELLE_TEXT_STAND}).` : null;
     // Gegenlesung 06.12.: Bei Mollie, PayPal und Stripe legt der Shop des Händlers die Steuer der Zahlung fest, nicht die Zahlungsplattform
     case 'kleinunternehmer:ku_steuer_ausgewiesen': return `${n} hat deinem Kunden ${euro(r.ausgewiesene_steuer_cent)} Umsatzsteuer berechnet, obwohl du Kleinunternehmer bist. ${STEUER_IM_SHOP.includes(plattform) ? `Bitte die Steuer in ${n} ausschalten` : `Bitte die Steuer in deinem Shop ausschalten, der die Zahlungen an ${n} schickt`} (Stand ${SATZQUELLE_TEXT_STAND}).`;

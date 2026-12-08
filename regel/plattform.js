@@ -29,7 +29,10 @@ export const FAELLE = Object.freeze(['auslandskunde', 'inland', 'land_fehlt', 'r
 // Abschließende Feldlisten (Test vergleicht jedes gespeicherte Dokument rekursiv gegen diese Listen)
 export const PLATTFORM_DATEN_SCHLUESSEL = Object.freeze(['version', 'plattform', 'ref', 'fall', 'gegenpartei', 'versand_von', 'plattform_steuer',
   'waehrung', 'waehrung_kunde', 'leistung', 'bezug', 'hinweise',
-  'satz_quelle']); // Schritt 2 (06.12.2026): Herkunft des Steuersatzes, nur bei Schalter satz_plattform (regel/satzquelle.js satzQuelleFeld, Feldliste SATZ_QUELLE_SCHLUESSEL)
+  'satz_quelle', // Schritt 2 (06.12.2026): Herkunft des Steuersatzes, nur bei Schalter satz_plattform (regel/satzquelle.js satzQuelleFeld, Feldliste SATZ_QUELLE_SCHLUESSEL)
+  'produkte']); // Saetze C (08.12.2026, F7): Produktkennungen aus dem Katalog des Händlers (SumUp-Produktname, PayPal-sku) mit Betrag, nur bei Schalter satz_plattform und nur, wenn die Plattform keinen Satz schickt
+// F7: eine Produktzeile (keine Kundendaten: Kennung aus dem Katalog des Händlers, Bruttobetrag in Cent)
+export const PRODUKT_SCHLUESSEL = Object.freeze(['schluessel', 'brutto_cent']);
 export const GEGENPARTEI_SCHLUESSEL = Object.freeze(['land', 'land_rechnung', 'land_karte', 'land_quelle', 'ust_id', 'unternehmer']);
 export const PLATTFORM_STEUER_SCHLUESSEL = Object.freeze(['quelle', 'taxes_included', 'steuer_cent', 'saetze', 'zeilen', 'positionen', 'versand', 'channel_liable', 'summe_passt', 'gutschein_hinweis']); // gutschein_hinweis: PHASE2-L2 Punkt 5 (K3-H)
 export const ZEILE_SCHLUESSEL = Object.freeze(['satz_bp', 'steuer_cent', 'titel', 'channel_liable']);
@@ -180,6 +183,46 @@ function gruppiere(eintraege) {
   return [...m.values()].sort((a, b) => b.satz_bp - a.satz_bp);
 }
 
+// SumUp vat_rates: Steuer je Satz zusammenfassen (gleiche Form wie die Shopify-Steuerzeilen: satz_bp, steuer_cent)
+function gruppiereZeilen(zeilen) {
+  const m = new Map();
+  for (const z of zeilen) m.set(z.satz_bp, { satz_bp: z.satz_bp, steuer_cent: (m.get(z.satz_bp)?.steuer_cent || 0) + z.steuer_cent });
+  return [...m.values()].sort((a, b) => b.satz_bp - a.satz_bp);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Saetze C (F7): Produktkennungen für Produktregeln (regel/satzregeln.js). Nur Kennungen aus dem Katalog des Händlers, keine Kundendaten:
+//   SumUp: products[].name (Artikelname aus der SumUp-Produktliste) mit total_with_vat, sonst total_price
+//   PayPal: purchase_units[].items[].sku (Artikelnummer des Shops) mit (unit_amount + tax) * quantity; Artikel ohne sku: keine Kennung (Freitextnamen können Kundendaten
+//           enthalten, z. B. "Coaching für ..."), dann gibt es für diese Zahlung keine Produktregel.
+// Ergebnis: [{ schluessel, brutto_cent }] (höchstens 20) oder [] (keine bzw. unvollständige Kennungen: dann keine Regel, nie raten).
+// ---------------------------------------------------------------------------------------------
+export function produktKennung(v) {
+  if (typeof v !== 'string') return null;
+  const s = v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60).trim();
+  return s.length ? s : null;
+}
+export function produkteAusEvent(plattform, payload, extra = {}) {
+  try {
+    let liste = [];
+    if (plattform === 'sumup') {
+      const t = istObjekt(extra.transaktion) ? extra.transaktion : null;
+      liste = (t && Array.isArray(t.products) ? t.products : []).filter(istObjekt).map((x) => ({ schluessel: produktKennung(x.name), brutto_cent: zuCent(x.total_with_vat ?? x.total_price) }));
+    } else if (plattform === 'paypal') {
+      const o = istObjekt(extra.order) ? extra.order : null;
+      for (const u of (o && Array.isArray(o.purchase_units) ? o.purchase_units : []).filter(istObjekt)) {
+        for (const it of (Array.isArray(u.items) ? u.items : []).filter(istObjekt)) {
+          const q = Number(it.quantity);
+          const preis = zuCent(it.unit_amount?.value); const steuer = it.tax === undefined || it.tax === null ? 0 : zuCent(it.tax?.value);
+          liste.push({ schluessel: produktKennung(it.sku), brutto_cent: Number.isSafeInteger(q) && q > 0 && preis !== null && steuer !== null ? (preis + steuer) * q : null });
+        }
+      }
+    }
+    if (!liste.length || liste.length > 20 || liste.some((x) => !x.schluessel || !Number.isSafeInteger(x.brutto_cent) || x.brutto_cent < 0)) return [];
+    return liste;
+  } catch { return []; }
+}
+
 function shopifyZeile(li, inkl) {
   const menge = Number.isFinite(Number(li.quantity)) && Number(li.quantity) > 0 ? Number(li.quantity) : 1;
   const preis = zuCent(li.price);
@@ -243,6 +286,12 @@ export function plattformSteuerAusEvent(plattform, payload, extra = {}, opts = {
       };
     }
     if (plattform === 'stripe') {
+      // Saetze C (F3, nur mit Schalter satz_plattform): Steuerbetrag der Checkout Session aus dem Ereignis checkout.session.completed, vom Worker je PaymentIntent gemerkt
+      // (extra.stripeSitzung { steuer_cent }). Nur Prüfsignal, kein Satz (Stripe schickt den Satz nur über die API mit Schlüssel des Nutzers, line_items.data.taxes.rate).
+      if (opts && opts.satzPlattform === true && istObjekt(extra.stripeSitzung)) {
+        const st = extra.stripeSitzung.steuer_cent;
+        return Number.isSafeInteger(st) && st >= 0 ? { quelle: 'stripe', steuer_cent: st, saetze: [] } : { quelle: 'stripe', saetze: [] };
+      }
       if (p.object === 'checkout.session' && istObjekt(p.total_details)) {
         const st = Number.isSafeInteger(p.total_details.amount_tax) ? p.total_details.amount_tax : null;
         return st === null ? null : { quelle: 'stripe', steuer_cent: st, saetze: [] };
@@ -267,8 +316,38 @@ export function plattformSteuerAusEvent(plattform, payload, extra = {}, opts = {
       const o = istObjekt(extra.order) ? extra.order : null;
       if (!o) return null;
       const units = Array.isArray(o.purchase_units) ? o.purchase_units.filter(istObjekt) : [];
+      if (opts && opts.satzPlattform === true) {
+        // Saetze C (F5, nur mit Schalter satz_plattform): 0 € ist nicht dasselbe wie "fehlt". tax_total ist im Orders-v2-Schema optional (amount.breakdown.tax_total).
+        // Keine Einheit mit tax_total: PayPal sagt nichts (null, wie ohne Steuerangabe). Alle Einheiten mit lesbarem tax_total: Summe, auch 0 (ausdrücklich 0 €).
+        // Nur ein Teil der Einheiten oder unlesbar: Angabe vorhanden, aber nicht lesbar (ohne steuer_cent; regel/satzquelle.js E12, offen).
+        const mit = units.filter((u) => istObjekt(u.amount?.breakdown) && u.amount.breakdown.tax_total !== undefined && u.amount.breakdown.tax_total !== null);
+        if (!mit.length) return null;
+        const cents = mit.map((u) => zuCent(u.amount.breakdown.tax_total?.value));
+        if (mit.length !== units.length || cents.some((c) => c === null || c < 0)) return { quelle: 'paypal', saetze: [] };
+        return { quelle: 'paypal', steuer_cent: cents.reduce((a, c) => a + c, 0), saetze: [] };
+      }
       const steuer = units.reduce((a, u) => a + (zuCent(u.amount?.breakdown?.tax_total?.value) || 0), 0);
       return { quelle: 'paypal', steuer_cent: steuer, saetze: [] };
+    }
+    if (plattform === 'sumup' && opts && opts.satzPlattform === true) {
+      // Saetze C (F4, nur mit Schalter satz_plattform): Einzelabruf GET /v2.1/merchants/{merchant_code}/transactions (developer.sumup.com/api/transactions/get, abgerufen
+      // 08.12.2026): products[] mit vat_rate ("VAT rate as a decimal fraction, for example 0.19 for 19%"), vat_amount ("Total VAT amount for the product quantity"),
+      // total_with_vat ("Total product price including VAT"); vat_rates[] mit rate, net, vat, gross je Satz. Übernommen, nie gerechnet.
+      const t = istObjekt(extra.transaktion) ? extra.transaktion : null;
+      if (!t) return null;
+      const prod = (Array.isArray(t.products) ? t.products : []).filter(istObjekt);
+      const hatSatz = (x) => x.vat_rate !== undefined && x.vat_rate !== null && x.vat_rate !== '';
+      const saetzeRoh = (Array.isArray(t.vat_rates) ? t.vat_rates : []).filter(istObjekt);
+      if (!prod.some(hatSatz) && !saetzeRoh.length) return null; // SumUp sagt nichts zur Steuer (z. B. Betrag ohne Artikel und ohne Satz)
+      const zeilen = saetzeRoh.map((z) => ({ satz_bp: bpAusDezimal(z.rate), steuer_cent: zuCent(z.vat) }));
+      const zeilenOk = zeilen.every((z) => z.satz_bp !== null && z.steuer_cent !== null);
+      const roh = prod.map((x) => ({ satz_bp: hatSatz(x) ? bpAusDezimal(x.vat_rate) : null, brutto_cent: zuCent(x.total_with_vat), ust_cent: zuCent(x.vat_amount) }));
+      const saetze = [...new Set([...roh.map((x) => x.satz_bp), ...zeilen.map((z) => z.satz_bp)].filter((x) => Number.isSafeInteger(x) && x > 0))];
+      // Ein Artikel ohne lesbaren Satz oder Betrag: keine Positionen (regel/satzquelle.js E11 positionen_fehlen bzw. E12, offen)
+      if (!prod.length || roh.some((x) => x.satz_bp === null || x.brutto_cent === null || x.ust_cent === null) || !zeilenOk) return { quelle: 'sumup', saetze };
+      const positionen = gruppiere(roh.map((x) => ({ satz_bp: x.satz_bp, brutto_cent: x.brutto_cent, netto_cent: x.brutto_cent - x.ust_cent, ust_cent: x.ust_cent })));
+      const ust = positionen.reduce((a, x) => a + x.ust_cent, 0);
+      return { quelle: 'sumup', steuer_cent: zeilen.length ? zeilen.reduce((a, z) => a + z.steuer_cent, 0) : ust, saetze, ...(zeilen.length ? { zeilen: gruppiereZeilen(zeilen) } : {}), positionen };
     }
     if (plattform === 'ablefy') {
       const satz = bpAusProzent(p.vat_rate); const brutto = zuCent(p.revenue); const ust = zuCent(p.vat_amount);
@@ -299,7 +378,7 @@ export function plattformFall({ kunde, reseller = false }) {
 
 // Baut das Dokumentfeld plattform_daten nur aus den erlaubten Feldern (null/leer entfällt).
 export function plattformDatenBauen({ plattform, ref = null, kunde = null, steuer = null, fall = null, hinweise = [], waehrung = null, waehrungKunde = null,
-  leistungDatum = null, leistungHerkunft = null, bezug = null }) {
+  leistungDatum = null, leistungHerkunft = null, bezug = null, produkte = null }) {
   const ohneLeer = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== undefined && !(Array.isArray(v) && v.length === 0)));
   const k = istObjekt(kunde) ? kunde : {};
   const gp = ohneLeer({ land: k.land, land_rechnung: k.land_rechnung, land_karte: k.land_karte, land_quelle: k.land_quelle, ust_id: k.ust_id,
@@ -334,6 +413,7 @@ export function plattformDatenBauen({ plattform, ref = null, kunde = null, steue
     leistung: typeof leistungDatum === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(leistungDatum) ? { datum: leistungDatum, herkunft: leistungHerkunft || 'zahlungsdatum' } : null,
     bezug: istObjekt(bezug) ? (Object.keys(ohneLeer({ ref: bezug.ref, beleg_id: bezug.beleg_id })).length ? ohneLeer({ ref: bezug.ref, beleg_id: bezug.beleg_id }) : null) : null,
     hinweise: hw,
+    produkte: Array.isArray(produkte) && produkte.length ? produkte.slice(0, 20).map((x) => ({ schluessel: x.schluessel, brutto_cent: x.brutto_cent })) : null, // F7, nur mit Schalter satz_plattform
   });
 }
 
@@ -348,13 +428,15 @@ export function plattformAuswerten(plattform, payload, opts = {}) {
     kunde = { ...kunde, land: landCode(o.land), land_rechnung: landCode(o.land_rechnung), land_karte: landCode(o.land_karte), land_quelle: o.land ? 'original' : null,
       ust_id: ustIdBereinigen(o.ust_id), unternehmer: UNTERNEHMER_WERTE.includes(o.unternehmer) ? o.unternehmer : kunde.unternehmer };
   }
-  const steuer = opts.ohneSteuer ? null : plattformSteuerAusEvent(plattform, payload, opts.extra || {}, { mitVersand: opts.mitVersand === true, ...(opts.k3Hinweis === true ? { k3Hinweis: true } : {}) });
+  const steuer = opts.ohneSteuer ? null : plattformSteuerAusEvent(plattform, payload, opts.extra || {}, { mitVersand: opts.mitVersand === true, ...(opts.k3Hinweis === true ? { k3Hinweis: true } : {}), ...(opts.satzPlattform === true ? { satzPlattform: true } : {}) });
+  // Saetze C (F7): Produktkennungen nur mit Schalter satz_plattform und nur, wenn die Plattform keine Steuerangabe schickt (dann zählt eine Produktregel); ohne Schalter byte-gleich
+  const produkte = opts.satzPlattform === true && !opts.ohneSteuer && !steuer ? produkteAusEvent(plattform, payload, opts.extra || {}) : null;
   const f = plattformFall({ kunde });
   if (steuer && steuer.summe_passt === false && Array.isArray(steuer.zeilen) && steuer.zeilen.length > 1) hinweise.push('positionen_summe_abweichend');
   const wc = waehrungCode(opts.waehrung);
   if (wc && wc !== 'EUR') hinweise.push('nicht_eur');
   const daten = plattformDatenBauen({ plattform, ref: opts.ref || null, kunde, steuer, fall: f.fall, hinweise: [...f.hinweise, ...hinweise],
-    waehrung: opts.waehrung, waehrungKunde: opts.waehrungKunde, leistungDatum: opts.leistungDatum, leistungHerkunft: opts.leistungHerkunft, bezug: opts.bezug });
+    waehrung: opts.waehrung, waehrungKunde: opts.waehrungKunde, leistungDatum: opts.leistungDatum, leistungHerkunft: opts.leistungHerkunft, bezug: opts.bezug, produkte });
   return { fall: f.fall, land: f.land, kunde, steuer, daten };
 }
 
