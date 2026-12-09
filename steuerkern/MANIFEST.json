@@ -1,16 +1,17 @@
 {
-  "kern_version": "2026.12.11-33",
+  "kern_version": "2026.12.11-35",
   "dateien": {
-    "VERSION.js": "e9dc9e83d5c5aa0e503416a9dc2f8d915066c1543465675fa0526c2b75d09ab7",
+    "VERSION.js": "51dfa20715637ed0c452bd95229a9043c7808d5135afe39bc74e758a8004097b",
     "auswertung.js": "58422304feb9e6fcd4ede1426a89dd0c5f8a2beeff19230d3329bb3e99750385",
     "beleg.js": "be0697b31cafad861568327cb70b37fc7ea26b6955c1eb9afab3c72cb56c8255",
     "daten.js": "ca7e034d0da8d36c0f67c835038c545f8ae9f7590047ecde75a43791ddf56543",
     "drift.js": "2487b33a34d526a5b7e3490afa74a0ba278fed0f7eabe26fbc73b46bbf649886",
     "euer.js": "d64b935c1a066c4bb7546c2c9e71589b7696a7f4823f6396adecefadf1e0c43b",
     "geld.js": "5088847eac9557f12b327656bf7625c450027045fd057eb9f00f5f95c9970f8c",
+    "gewst.js": "f8cbbe4181ab0351e02b9f6a0a086c18ee1fe0e401b488c7d0f49d2cd697b77b",
     "gruppe.js": "290769c057187a0a97e141c29cd0963d16cd3466c940d6560a2a80bd24cb4f8f",
     "hinweise.js": "2a1caa9744e88dfcdac06fec5d924769434465af7f93373e76623f72f034e695",
-    "index.js": "2da56552b5a58aec7218fc31215fd7c7b33f8fe1c6de3a2e68f20f67b3deddb5",
+    "index.js": "2dca9ecacf19ac9f71bc9e672415f0afe712cf2f1a9192efbae005a8190b7ff5",
     "kasse.js": "d4c07375ed9406b4a8eec201243c67eceb879274b0b3053c0c336138c9551e0b",
     "korrektur-anteilig.js": "ce17f3f3e20266f22e798eeac86803f97d20d70c3f1397f00e0ff9b2aa0ca751",
     "migration.js": "5e2bc5bf1e159ef583c8d5f0ec64057fb5e8130cbdbab335761bca3894ab89b4",
@@ -23,11 +24,11 @@
     "wirkung.js": "279c692695fcbb2215b2b2722c49dd595809bf069d7d09ccdb9bc9a4a7fbb61a",
     "zahlenliste.js": "23b826aacc3bd3e9917b7c028fdd03d7c3a5bc31d926e044bac85f87a209b2f6",
     "zm.js": "610f8fc0ee54cda510dec4c8f398dd02b4e02619888a97cc9b4354af495ae6df",
-    "golden/beleg-adapter.json": "2b525a90d71937cd8feadff2980fb0afb8c1fa421a01f7688d473496e1a3d2d1",
-    "golden/pruefberichte.json": "a986e36c01d5361ba29945433a1a55c784ca69397d10d5ca0e37a6cd90020fa9",
-    "golden/referenzfaelle.json": "5e3e28764ad2249a3ade2b6af21bc84178db8acec688313965a3c578fb1fd7a2"
+    "golden/beleg-adapter.json": "5dbf455737b1b711b16ad0306aa07607e306da4e9633ecbafefd00a43b791446",
+    "golden/pruefberichte.json": "4b3bfd64db8a92aac910b773b8f5bff5aacf855fc0ca704e999855f5a5709ecd",
+    "golden/referenzfaelle.json": "1d348436ee4dc6f6191d3c1a0030656834f8517da0cafd472259898164d3463c"
   },
-  "erzeugt": "2026-12-08T19:55:39.039Z",
+  "erzeugt": "2026-12-09T13:05:33.032Z",
   "nur_app": [
     "schatten.js"
   ]

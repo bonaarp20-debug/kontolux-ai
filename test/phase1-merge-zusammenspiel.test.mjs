@@ -61,7 +61,7 @@ function belegB(payload = bestellungB(), nr = '#4001') {
 const wirkung = (steuer, kz) => K.belegWirkungen({ schema_version: 2, steuer }, PROFIL_REGEL).filter((w) => w.welt === 'ust' && w.kz === kz && w.status === 'berechnet');
 
 test('Kern-Version -29, Mischsatz-B-Beleg: Kz 81 und Kz 86 getrennt (Netto/Steuer)', async () => {
-  assert.equal(KERN_VERSION, '2026.12.11-33'); // Freeze -30 (K1.6), KERN-B -31, KERN-F2 -32, UST-JAHR -33
+  assert.equal(KERN_VERSION, '2026.12.11-35'); // Freeze -30 (K1.6), KERN-B -31, KERN-F2 -32, UST-JAHR -33, GEWST -35 (-34 euer-av)
   const b = belegB();
   const [k81] = wirkung(b.steuer, 81); const [k86] = wirkung(b.steuer, 86);
   assert.deepEqual([k81.netto_cent, k81.ust_cent, k86.netto_cent, k86.ust_cent], [2000, 380, 1000, 70]);

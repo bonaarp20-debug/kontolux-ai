@@ -24,3 +24,5 @@ export * from './zm.js';
 export * from './gruppe.js';
 // Kern -33 (Zweig ust-jahr): Meldehilfe Umsatzsteuer-Jahreserklärung (USt 2 A)
 export * from './ustjahr.js';
+// Kern -35 (Zweig gewst): Meldehilfe Gewerbesteuererklärung (GewSt 1 A, Einzelunternehmer)
+export * from './gewst.js';
