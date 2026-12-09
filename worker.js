@@ -9,6 +9,9 @@ import { ladePdfBegrenzt, stromEntpackenBegrenzt, pdfBudget } from './regel/pdf-
 import { WEGWERF_DOMAINS } from './wegwerf-domains.js';
 import { VPN_NETZE } from './vpn-netze.js';
 import * as Steuerkern from './steuerkern/index.js';
+import { kiFetch, kiInEu } from './regel/ki-anbieter.js'; // EU-Umzug: Claude über Google Cloud (eu)
+import { EuSpeicher, mitEuSpeicher } from './regel/eu-speicher.js'; // EU-Umzug: KV-Daten in einem Durable Object mit jurisdiction eu
+export { EuSpeicher };
 // Regelbesteuerung Phase 2 (W0): Endpunkte als reine Module mit injizierter Firestore-Schicht (regel/*.js)
 import { regelSteuerprofil } from './regel/steuerprofil.js';
 import { regelFestschreibung } from './regel/festschreibung.js';
@@ -508,7 +511,7 @@ for (const p of ZAEHLER_PFADE) UID_LIMITS[p] = { limit: 60, windowMs: 10 * 60 * 
 export default {
   async fetch(request, env, ctx) {
     try {
-      return await this.hauptRouter(request, env, ctx);
+      return await this.hauptRouter(request, mitEuSpeicher(env), ctx);
     } catch (e) {
       // Letzte Sicherung: nie eine rohe Plattform-Fehlerseite ohne CORS an den Browser geben, nie Interna.
       console.error('Router-Fehler:', e && e.message);
@@ -912,7 +915,8 @@ export default {
     }
   },
 
-  async scheduled(event, env) {
+  async scheduled(event, rohEnv) {
+    const env = mitEuSpeicher(rohEnv);
     // Mehrere Zeitpläne (wrangler.toml [triggers]) — nur der Monats-Cron verschickt Erinnerungen,
     // sonst gingen sie bei jedem SumUp-Abruf erneut raus.
     if (event.cron === SUMUP_SYNC_CRON) {
@@ -1020,7 +1024,7 @@ export async function gibZaehlerZurueck(sammlung, key, env) {
 // optionen.fetchFn für Tests. kontoUid und env sind ohne Kontingent ohne Wirkung.
 export async function anthropicFetchMitKontingent(kontoUid, env, url, init, optionen = {}) { // eslint-disable-line no-unused-vars
   const fetchFn = optionen.fetchFn || fetch;
-  return fetchFn(url, init);
+  return kiFetch(env, url, init, { fetchFn, holeToken: getGoogleAccessToken }); // KI_ANBIETER=vertex_eu: Google EU, kein Rückfall
 }
 
 // ── Datei-Upload serverseitig validieren (Größe + Typ) ────

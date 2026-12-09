@@ -29,6 +29,12 @@ KI_OPTIMIERUNG_AKTIV = "true"
 # Steuerkern-Schreibweg: "aus" | "warnung" | "an" (steuerkernModus in worker.js). Jede Änderung ist ein eigener Commit plus Deploy
 # (wrangler deploy überschreibt Dashboard-Werte). Release A startet mit "aus" (rollout-drehbuch.md Stolperstein 5, Schritt 2 und 10).
 STEUERKERN_MODUS = "warnung"
+# EU-Umzug (09.12.2026): KI_ANBIETER "vertex_eu" = Claude über Google Cloud, Region eu (regel/ki-anbieter.js, kein Rückfall); "anthropic" = wie bisher.
+# Erst auf "vertex_eu" stellen, wenn das Google-Kontingent für anthropic-claude-haiku (EU multi-region) über 0 liegt.
+KI_ANBIETER = "anthropic"
+# SPEICHER_EU "an": PROFIL_KV, ABO_KV, PDF_RESULTS laufen über das Durable Object EuSpeicher (jurisdiction eu, regel/eu-speicher.js).
+# Zurück auf KV geht nur, bevor sich Daten geändert haben: Neues steht dann nur im EU-Speicher.
+SPEICHER_EU = "an"
 # Admin-Konsole: nur verifizierte Konten aus dem SECRET ADMIN_EMAILS (kommagetrennt) dürfen /admin/* aufrufen. NICHT hier als [vars] setzen (Secret gleichen Namens ist sonst nicht anlegbar, und die Adresse stünde im Repo): npx wrangler secret put ADMIN_EMAILS
 # Admin-MFA (F-M1): Pflicht für den zweiten Faktor wird als SECRET gesetzt (npx wrangler secret put ADMIN_MFA_PFLICHT, Wert 1), NICHT hier als [vars]: ein Secret übersteht jeden wrangler deploy, eine Variable hier würde beim nächsten Deploy überschrieben/gelöscht. Nicht gesetzt = aus. Ablauf: docs/admin-mfa-bericht.md
 # KX-N7: Speicherdauer-Löschläufe (docs/regelbesteuerung/18-nacht-2026-11-15/n7-bericht.md). Werte: "aus" | "trocken" | "an".
@@ -46,3 +52,11 @@ LOESCHLAUF_PROTOKOLL = "an"
 LOESCHLAUF_PROTOKOLL_KV_ALT = "trocken"
 LOESCHLAUF_UNBESTAETIGT = "trocken"
 LOESCHLAUF_TRENNEN = "aus"
+
+[[durable_objects.bindings]]
+name = "EU_SPEICHER"
+class_name = "EuSpeicher"
+
+[[migrations]]
+tag = "eu-speicher-1"
+new_sqlite_classes = ["EuSpeicher"]
