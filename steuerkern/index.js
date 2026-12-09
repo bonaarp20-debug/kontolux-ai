@@ -22,3 +22,7 @@ export * from './kasse.js';
 export * from './korrektur-anteilig.js';
 export * from './zm.js';
 export * from './gruppe.js';
+// Kern -33 (Zweig ust-jahr): Meldehilfe Umsatzsteuer-Jahreserklärung (USt 2 A)
+export * from './ustjahr.js';
+// Kern -34 (Zweig euer-av, Paket E7): Meldehilfe Anlage AVEÜR und Ergänzung der Anlage EÜR um Abschreibungen
+export * from './aveuer.js';

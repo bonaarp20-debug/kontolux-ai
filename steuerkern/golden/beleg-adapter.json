@@ -1,7 +1,7 @@
 {
  "format": 1,
  "art": "beleg_adapter",
- "kern_version": "2026.12.11-32",
+ "kern_version": "2026.12.11-34",
  "quelle": "Worker steuerkernEingabeAusBeleg (worker.js), Eingabe von Hand, Ausgabe Kern",
  "vektoren": [
   {
