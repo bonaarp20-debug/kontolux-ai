@@ -8,7 +8,7 @@
     "drift.js": "2487b33a34d526a5b7e3490afa74a0ba278fed0f7eabe26fbc73b46bbf649886",
     "euer.js": "d64b935c1a066c4bb7546c2c9e71589b7696a7f4823f6396adecefadf1e0c43b",
     "geld.js": "5088847eac9557f12b327656bf7625c450027045fd057eb9f00f5f95c9970f8c",
-    "gewst.js": "f8cbbe4181ab0351e02b9f6a0a086c18ee1fe0e401b488c7d0f49d2cd697b77b",
+    "gewst.js": "53a67586d6b3e2ddd9e30dbbca8bb57914733edbd7949122354b091389d8e720",
     "gruppe.js": "290769c057187a0a97e141c29cd0963d16cd3466c940d6560a2a80bd24cb4f8f",
     "hinweise.js": "2a1caa9744e88dfcdac06fec5d924769434465af7f93373e76623f72f034e695",
     "index.js": "2dca9ecacf19ac9f71bc9e672415f0afe712cf2f1a9192efbae005a8190b7ff5",
@@ -28,7 +28,7 @@
     "golden/pruefberichte.json": "4b3bfd64db8a92aac910b773b8f5bff5aacf855fc0ca704e999855f5a5709ecd",
     "golden/referenzfaelle.json": "1d348436ee4dc6f6191d3c1a0030656834f8517da0cafd472259898164d3463c"
   },
-  "erzeugt": "2026-12-09T13:05:33.032Z",
+  "erzeugt": "2026-12-09T13:20:17.012Z",
   "nur_app": [
     "schatten.js"
   ]

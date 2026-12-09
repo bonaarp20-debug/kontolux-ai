@@ -46,8 +46,16 @@ export const GEWST_WERTE = frieren({
   verlust_sockel_cent: { wert: 100000000, quelle: `§ 10a S. 1 GewStG (Fehlbeträge bis 1 Million Euro), ${GEWSTG}__10a.html` },
   verlust_prozent_darueber: { wert: 60, quelle: `§ 10a S. 2 GewStG (darüber bis zu 60 Prozent), ${GEWSTG}__10a.html` },
   pflicht_grenze_cent: { wert: 2450000, quelle: `§ 25 Abs. 1 Nr. 1 GewStDV (Gewerbeertrag über 24.500 Euro), ${GEWSTDV}` },
-  hebesatz_min_prozent: { wert: 200, quelle: `§ 16 Abs. 4 S. 2 GewStG (Hebesatz mindestens 200 Prozent), ${GEWSTG}__16.html` },
+  // § 16 Abs. 4 S. 2: „Er beträgt 200 Prozent, wenn die Gemeinde nicht einen höheren Hebesatz bestimmt hat“; G v. 29.6.2026 (BGBl. 2026 I Nr. 197) ersetzt „200“ durch „280“,
+  // erstmals für den Erhebungszeitraum 2027 (§ 36 Abs. 5b GewStG). Wortlaut: docs/quellen/gewstg-16.md, gewstg-36.md.
+  hebesatz_min_prozent: { wert: 200, quelle: `§ 16 Abs. 4 S. 2 GewStG in der bis Erhebungszeitraum 2026 anzuwendenden Fassung (200 Prozent, wenn die Gemeinde keinen höheren bestimmt), ${GEWSTG}__16.html` },
+  hebesatz_min_prozent_ab_2027: { wert: 280, quelle: `§ 16 Abs. 4 S. 2 GewStG (280 Prozent), erstmals für den Erhebungszeitraum 2027 nach § 36 Abs. 5b GewStG, ${GEWSTG}__36.html` },
 });
+
+// Untergrenze des Hebesatzes für den Erhebungszeitraum (§ 16 Abs. 4 S. 2, § 36 Abs. 5b GewStG)
+export function gewstHebesatzMin(jahr) {
+  return Number.isSafeInteger(jahr) && jahr >= 2027 ? GEWST_WERTE.hebesatz_min_prozent_ab_2027.wert : GEWST_WERTE.hebesatz_min_prozent.wert;
+}
 
 // Hinzurechnungen § 8 Nr. 1 GewStG: Schlüssel, Buchstabe, Anteil (zaehler/nenner des Betrags, der in die Summe eingeht), EÜR-Kennzahlen als Anhaltspunkt.
 // Anhaltspunkt heißt: die Kennzahl kann den Betrag enthalten, muss aber nicht (z. B. Nebenkosten in Kz 150, Zinsen zur Umsatzsteuer in Kz 234).
@@ -79,10 +87,10 @@ export const GEWST_ZEILEN = frieren({
 //   verlustvortrag_cent: Cent >= 0        vortragsfähiger Gewerbeverlust laut letztem Feststellungsbescheid (0 = keiner)
 //   hinzurechnungen: { <schluessel>: Cent >= 0 }  Beträge je Buchstabe (0 = keine)
 //   grundbesitz: 'nein' | 'ja'            Grundbesitz im Betriebsvermögen (dann kuerzung_grundbesitz_cent)
-//   kuerzung_grundbesitz_cent: Cent >= 0  Kürzung § 9 Nr. 1 GewStG, vom Nutzer berechnet
+//   kuerzung_grundbesitz_cent: Cent >= 0  Kürzung § 9 Nr. 1 S. 1 GewStG (ab 2025: die im Jahr als Betriebsausgabe erfasste Grundsteuer), vom Nutzer
 //   weitere: 'nein' | 'ja'                weitere Hinzurechnungen/Kürzungen (Beteiligungen, Spenden § 9 Nr. 5, ausländische Betriebsstätte …)
 //   aufforderung: true                    Finanzamt hat zur Abgabe aufgefordert (§ 25 Abs. 1 Nr. 7 GewStDV)
-//   hebesatz_prozent: ganze Zahl >= 200   Hebesatz der Gemeinde (nur für die Schätzung der Gewerbesteuer)
+//   hebesatz_prozent: ganze Zahl >= gewstHebesatzMin(jahr) (2026: 200, ab 2027: 280)   Hebesatz der Gemeinde (nur für die Schätzung)
 export const GEWST_ANGABEN = frieren(['einzelunternehmen', 'gemeinden', 'verlustvortrag_cent', 'hinzurechnungen', 'grundbesitz', 'kuerzung_grundbesitz_cent', 'weitere', 'aufforderung', 'hebesatz_prozent']);
 
 const add = (a, b) => { const c = a + b; return Number.isSafeInteger(c) ? c : null; };
@@ -223,7 +231,8 @@ export function gewstFuer(wirkungen, profil, jahr, optionen) {
 
   // Gewerbesteuer nur mit eigenem Hebesatz (§ 16 GewStG; Gemeinde setzt fest). Schätzung, abgerundet auf Cent.
   const hs = a.hebesatz_prozent;
-  const hebesatzOk = Number.isSafeInteger(hs) && hs >= GEWST_WERTE.hebesatz_min_prozent.wert && hs <= 2000;
+  const hebesatzMin = gewstHebesatzMin(jahr);
+  const hebesatzOk = Number.isSafeInteger(hs) && hs >= hebesatzMin && hs <= 2000;
   const gewerbesteuer = mb && hebesatzOk ? { hebesatz_prozent: hs, betrag_cent: Math.floor((mb.messbetrag_cent * hs) / 100), art: 'schaetzung', quelle: `§ 16 Abs. 1 GewStG, ${GEWSTG}__16.html` } : null;
   const hebesatz_fehler = hs !== undefined && hs !== null && !hebesatzOk;
 
@@ -260,6 +269,7 @@ export function gewstFuer(wirkungen, profil, jahr, optionen) {
     posten,
     gewerbesteuer,
     hebesatz_fehler,
+    hebesatz_min_prozent: hebesatzMin,
     euer_ausgeschlossene: euer ? euer.ausgeschlossene.length : 0,
     luecken: [...new Set(luecken)],
     von_hand,
