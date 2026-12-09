@@ -205,6 +205,8 @@ export function anlagenverzeichnisFuer(dokumente, jahr, opt) {
   const von_hand = [];
   const gueter = [];
   const gwg = [];
+  const zugaenge = []; // Käufe des Jahres (Abschreibung und Sammelposten): für die Prüfung „Beleg schon in der EÜR-Liste?“ (euerErgaenzung)
+  const abgaenge = []; // Abgänge des Jahres (alle Methoden): Erlös oder Entnahme gehört in Zeile 19 (Kz 102) der Anlage EÜR
   const gruppen = {};
   const neueGruppe = () => ({ ahk: 0, beginn: 0, zugang: 0, afa: 0, abgang: 0, ende: 0, gueter: [] });
   for (const k of ['immateriell', 'kfz', 'buero', 'andere', 'ohne_gruppe']) gruppen[k] = neueGruppe();
@@ -222,6 +224,8 @@ export function anlagenverzeichnisFuer(dokumente, jahr, opt) {
       continue;
     }
     const jAnsch = Number(g.datum.slice(0, 4));
+    if (g.abgang_am && Number(g.abgang_am.slice(0, 4)) === J) abgaenge.push({ gut_id: g.id, bezeichnung: g.bezeichnung, abgang_am: g.abgang_am, methode: g.methode });
+    if (jAnsch === J && g.methode !== 'sofort') zugaenge.push({ gut_id: g.id, bezeichnung: g.bezeichnung, ahk_cent: g.ahk_cent, methode: g.methode, from_chat: g.from_chat });
     if (g.ahk_cent > SP_UNTEN_CENT && g.ahk_cent <= SP_OBEN_CENT) {
       if (!spJahreMethoden.has(jAnsch)) spJahreMethoden.set(jAnsch, new Set());
       spJahreMethoden.get(jAnsch).add(g.methode);
@@ -311,6 +315,8 @@ export function anlagenverzeichnisFuer(dokumente, jahr, opt) {
     gueter,
     sammelposten,
     gwg,
+    zugaenge,
+    abgaenge,
     uebertraege,
     von_hand,
     nicht_erfasst: NICHT_ERFASST.slice(),
@@ -357,6 +363,15 @@ export function euerErgaenzung(euer, verzeichnis, opt) {
   // Käufe über 800 EUR, die der Kern als laufende Ausgabe rechnet (W_ANLAGEGUT_PRUEFEN): stehen sie auch im Anlagenverzeichnis, zählen sie doppelt
   const eh = Array.isArray(euer.hinweise) ? euer.hinweise : [];
   if (eh.includes('W_ANLAGEGUT_PRUEFEN') && (verzeichnis.gueter || []).length) von_hand.push({ grund: 'anlagegut_als_ausgabe' });
+  // Käufe des Jahres im Verzeichnis (Abschreibung, Sammelposten): Kontolux verknüpft Beleg und Wirtschaftsgut nicht. Steht derselbe Kauf in der
+  // EÜR-Liste als laufende Ausgabe, GWG (Kz 132) oder Sammelposten aus Belegen (Kz 137), zählt er doppelt. Nie still: Prüfpunkt je Jahr.
+  // Chat-Altbestand hat seinen eigenen Punkt (chat_altbestand) und wird hier nicht noch einmal genannt.
+  const chatIds = new Set((verzeichnis.von_hand || []).filter((x) => x.grund === 'chat_altbestand').map((x) => x.gut_id));
+  const zug = (verzeichnis.zugaenge || []).filter((g) => !(g.from_chat && chatIds.has(g.gut_id)));
+  if (zug.length) von_hand.push({ grund: 'zugang_pruefen', anzahl: zug.length, betrag_cent: zug.reduce((s, g) => s + (Number.isSafeInteger(g.ahk_cent) ? g.ahk_cent : 0), 0), namen: zug.map((g) => g.bezeichnung).filter(Boolean).join(', ').slice(0, 300) });
+  // Abgänge des Jahres: Verkaufserlös bzw. bei Entnahme der Teilwert ist Betriebseinnahme in Zeile 19 (Kz 102); Kontolux bucht ihn nicht
+  const abg = verzeichnis.abgaenge || [];
+  if (abg.length) von_hand.push({ grund: 'abgang_erloes', kz: 102, zeile: zeileVon(102), anzahl: abg.length, namen: abg.map((g) => g.bezeichnung).filter(Boolean).join(', ').slice(0, 300) });
   // Anlagegut-Belege, deren Abschreibung der Kern nicht rechnet: die EÜR ist dadurch unvollständig (Sperre der EÜR bleibt)
   if (eh.includes('W_ANLAGEGUT_AFA_NICHT_BERECHNET')) hinweise.push('beleg_afa_nicht_berechnet');
   if (eh.includes('W_ANLAGEGUT_WAHL_FEHLT')) hinweise.push('beleg_wahl_fehlt');
