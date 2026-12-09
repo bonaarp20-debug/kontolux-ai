@@ -26,3 +26,5 @@ export * from './gruppe.js';
 export * from './ustjahr.js';
 // Kern -34 (Zweig euer-av, Paket E7): Meldehilfe Anlage AVEÜR und Ergänzung der Anlage EÜR um Abschreibungen
 export * from './aveuer.js';
+// Kern -35 (Zweig gewst): Meldehilfe Gewerbesteuererklärung (GewSt 1 A, Einzelunternehmer)
+export * from './gewst.js';
