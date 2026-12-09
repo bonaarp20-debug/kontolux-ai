@@ -20,9 +20,19 @@
 //     Kontolux erfasst sie nicht (Liste nicht_erfasst).
 
 import { EUER_ZEILEN } from './tabellen.js';
+import { mulDivRund } from './geld.js';
+import { istDatum } from './daten.js';
 
 const istObjekt = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
-const istDatumText = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+const istDatumText = (d) => typeof d === 'string' && istDatum(d);
+// Euro-Betrag des Dokuments (Zahl mit höchstens zwei Nachkommastellen) -> Cent über den Dezimaltext, ohne Gleitkomma-Rundung; sonst null
+function euroZuCent(w) {
+  if (typeof w !== 'number' || !Number.isFinite(w) || w <= 0) return null;
+  const m = /^(\d+)(?:\.(\d{1,2}))?$/.exec(String(w));
+  if (!m) return null;
+  const c = Number(m[1]) * 100 + Number((m[2] || '').padEnd(2, '0'));
+  return Number.isSafeInteger(c) ? c : null;
+}
 
 function frieren(x) {
   if (x && typeof x === 'object' && !Object.isFrozen(x)) {
@@ -114,10 +124,10 @@ export function anlagegutAusAbschreibung(dok) {
   const fehler = [];
   const datum = typeof dok.anschaffungsdatum === 'string' ? dok.anschaffungsdatum.slice(0, 10) : null;
   if (!istDatumText(datum)) fehler.push('datum');
-  const w = Number(dok.anschaffungswert);
-  let ahk = null;
-  if (Number.isFinite(w) && w > 0 && Math.abs(w * 100 - Math.round(w * 100)) < 1e-6 && Number.isSafeInteger(Math.round(w * 100))) ahk = Math.round(w * 100);
-  else fehler.push('betrag');
+  // Dokumente speichern anschaffungswert als Zahl (App: parseFloat, Chat: parseFloat); Text wie "1200.50" wird wie die App als Zahl gelesen
+  const w = typeof dok.anschaffungswert === 'string' && /^\d+(\.\d{1,2})?$/.test(dok.anschaffungswert.trim()) ? Number(dok.anschaffungswert.trim()) : dok.anschaffungswert;
+  const ahk = euroZuCent(w);
+  if (ahk === null) fehler.push('betrag');
   let methode = 'afa';
   if (ahk !== null) {
     const erl = erlaubteMethoden(ahk);
@@ -150,7 +160,7 @@ const monat = (d) => Number(d.slice(0, 4)) * 12 + Number(d.slice(5, 7)) - 1;
 function kum(a, k, m) {
   if (k <= 0) return 0;
   if (k >= m) return a;
-  return Math.round((a * k) / m);
+  return mulDivRund(a, k, m); // kaufmännisch (geld.js)
 }
 
 // Werte eines AfA-Guts im Jahr J. Ergebnis null, wenn es im Jahr nicht (mehr) zum Betrieb gehört.

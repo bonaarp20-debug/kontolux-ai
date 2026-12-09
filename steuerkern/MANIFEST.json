@@ -3,7 +3,7 @@
   "dateien": {
     "VERSION.js": "ce97f62480565c49ddae910cefd9241f3ca2f38e2a6d61931e1ed0bb7b86a807",
     "auswertung.js": "58422304feb9e6fcd4ede1426a89dd0c5f8a2beeff19230d3329bb3e99750385",
-    "aveuer.js": "6c98d7e697c9ee9c6ce20eb9e946271fd74e85ccd2a2f7115d29068166bb9c26",
+    "aveuer.js": "e1ddd424b1e42b0e5269fd97a918d64d247b2b88aae9e7933ea9d881b35a057f",
     "beleg.js": "be0697b31cafad861568327cb70b37fc7ea26b6955c1eb9afab3c72cb56c8255",
     "daten.js": "ca7e034d0da8d36c0f67c835038c545f8ae9f7590047ecde75a43791ddf56543",
     "drift.js": "2487b33a34d526a5b7e3490afa74a0ba278fed0f7eabe26fbc73b46bbf649886",
@@ -28,7 +28,7 @@
     "golden/pruefberichte.json": "0542ccd25ea534bf8fa7b1e34387c6b29bc649d0afb0575ddc7c37299663bdd7",
     "golden/referenzfaelle.json": "5a71eeb8f40660b74d5c1b44a148ced10ea411df4ddaead3c131d3555c8f8454"
   },
-  "erzeugt": "2026-12-08T20:17:30.237Z",
+  "erzeugt": "2026-12-09T13:06:53.879Z",
   "nur_app": [
     "schatten.js"
   ]
