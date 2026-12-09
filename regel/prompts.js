@@ -37,39 +37,42 @@ export function kiFeatureStand(config) {
   const konten = { ...(kasse && c.features_konten && c.features_konten.kasse ? { kasse_konten: c.features_konten.kasse } : {}),
     ...(c.kern_max === 'an' && c.features.ausland_ware === 'an' && c.features_konten && c.features_konten.ausland_ware ? { ausland_ware_konten: c.features_konten.ausland_ware } : {}) }; // W9: Kontenliste wie kasse
   if (c.kern_max !== 'an') return kasse ? Object.freeze({ ...KI_FEATURES_AUS, kasse: true, ...konten }) : KI_FEATURES_AUS;
-  return Object.freeze({ ...Object.fromEntries(KI_STAND_NAMEN.map((n) => [n, n === 'kasse' ? kasse : c.features[n] === 'an'])), ...konten });
+  // KI-Umbau 09.12.2026: Kontenliste (features_konten) auch für die acht Prompt-Features aus KI_FEATURES; kiFeatureStandKonto wendet sie je Konto an.
+  // Heute lässt configBereinigen eine Liste nur für 'ausland' zu (FEATURES_KONTEN_OPTIONEN); ohne Liste kein weiterer Schlüssel (Stand wie bisher).
+  const ki = Object.fromEntries(KI_FEATURES.filter((n) => c.features[n] === 'an' && c.features_konten && Array.isArray(c.features_konten[n])).map((n) => [n, c.features_konten[n]]));
+  return Object.freeze({ ...Object.fromEntries(KI_STAND_NAMEN.map((n) => [n, n === 'kasse' ? kasse : c.features[n] === 'an'])), ...konten, ...(Object.keys(ki).length ? { ki_konten: ki } : {}) });
 }
 
 // Texte je Feature: modul = Prompt-Modul, an = Abschnitt bei an, aus = kurzer Satz bei aus (oder null, wenn der Grundtext den Altpfad schon beschreibt).
 export const KI_FEATURE_TEXTE = Object.freeze({
   ausland: Object.freeze({
     modul: 'steuer',
-    an: '- Reverse Charge Eingang (§ 13b UStG) rechnet Kontolux, wenn der Beleg als Reverse Charge erfasst ist und das Land des Anbieters im Beleg steht (sonst im Beleg nachtragen): EU-Anbieter Kz 46/47 im Zeitraum der Leistung (§ 13b Abs. 1), Drittland Kz 84/85 mit der Rechnung, spätestens im Folgemonat (§ 13b Abs. 2 Nr. 1). Vorsteuer Kz 67 nur bei Regelbesteuerung. Kleinunternehmer: Kz 46/47 bzw. 84/85 ohne Kz 67, für diese Zeiträume Voranmeldung (§ 18 Abs. 4a UStG). Beträge nur aus KERN_ZAHLEN. Zwischenwert bleibt: Land fehlt, Fremdwährung ohne Kurs, Skonto oder Teilleistung auf § 13b-Belegen, Dauerleistung über ein Jahr, ausländische Umsatzsteuer auf der Rechnung.',
+    an: '- Reverse Charge Eingang (§ 13b UStG) rechnet Kontolux, wenn der Beleg als Reverse Charge erfasst ist und das Land des Anbieters im Beleg steht (sonst im Beleg nachtragen): EU-Anbieter Kz 46/47 im Zeitraum der Leistung (§ 13b Abs. 1), Drittland Kz 84/85 mit der Rechnung, spätestens im Folgemonat (§ 13b Abs. 2 Nr. 1). Vorsteuer Kz 67 nur bei Regelbesteuerung. Kleinunternehmer: Kz 46/47 bzw. 84/85 ohne Kz 67, für diese Zeiträume Voranmeldung und für das Jahr Umsatzsteuererklärung (§ 18 Abs. 4a UStG). Beträge nur aus KERN_ZAHLEN. Zwischenwert bleibt: Land fehlt, Fremdwährung ohne Kurs, Skonto oder Teilleistung auf § 13b-Belegen, Dauerleistung über ein Jahr, ausländische Umsatzsteuer auf der Rechnung.',
     aus: '- Reverse Charge rechnet Kontolux nicht (Zwischenwert): der Beleg bleibt aus den Summen, Kz 46/47 bzw. 84/85 und 67 trägt der Nutzer selbst ein.',
   }),
   zahlung: Object.freeze({
     modul: 'euer',
-    an: '## ZAHLUNGEN (Teilzahlung, Skonto, Anzahlung)\nZahlungen erfasst der Nutzer im Zahlungs-Dialog der App (Bezahlt-Schalter am Beleg oder Umsatz im Kontoauszug). Er erkennt ganz bezahlt, Teilzahlung (Rest bleibt offen), Skonto und Anzahlung und zeigt vorher, was sich ändert. Für Zahlungen gibt es keinen Befehl im Chat; du rechnest keine anteilige Steuer, Werte nur aus KERN_ZAHLEN. Regeln: Skonto mindert im Zeitraum der Zahlung (§ 17 Abs. 1 S. 8 UStG); Anzahlung: Umsatzsteuer mit der Zahlung (§ 13 Abs. 1 Nr. 1 Buchst. a S. 4 UStG), Vorsteuer daraus erst mit Rechnung; bei Soll ändert eine Teilzahlung nach der Leistung die Voranmeldung nicht, bei Ist zählt die Zahlung. Mehrere Steuersätze teilt Kontolux nach Bruttoanteilen.',
+    an: '## ZAHLUNGEN (Teilzahlung, Skonto, Anzahlung)\nZahlungen erfasst der Nutzer im Zahlungs-Dialog der App („Zahlung erfassen“ am Beleg oder im Kontoauszug): ganz bezahlt, Teilzahlung (Rest bleibt offen), Skonto; eine Anzahlung erkennt der Dialog selbst und zeigt vorher, was sich ändert. Für Zahlungen gibt es keinen Befehl im Chat; du rechnest keine anteilige Steuer, Werte nur aus KERN_ZAHLEN. Regeln: Skonto mindert im Zeitraum der Zahlung (§ 17 Abs. 1 S. 8 UStG); Anzahlung: Umsatzsteuer mit der Zahlung (§ 13 Abs. 1 Nr. 1 Buchst. a S. 4 UStG), Vorsteuer daraus erst mit Rechnung; bei Soll ändert eine Teilzahlung nach der Leistung die Voranmeldung nicht, bei Ist zählt die Zahlung. Mehrere Steuersätze teilt Kontolux nach Bruttoanteilen.',
     aus: 'Teilzahlung, Skonto und Anzahlung erfasst Kontolux derzeit nur als Vermerk am Beleg, nicht als eigene Zahlung (Zwischenwert).',
   }),
   anlagegut: Object.freeze({
     modul: 'euer',
-    an: '## ANLAGEGÜTER\nVorsteuer aus Anlagegütern rechnet Kontolux im Zeitraum von Leistung und Rechnung (Kz 66, § 15 Abs. 1 S. 1 Nr. 1 UStG). Die EÜR-Wirkung erst nach der Wahl je Jahr im Steuerprofil: GWG bis 800 € netto sofort, Sammelposten (250 bis 1.000 €, je 1/5 über fünf Jahre) oder AfA (§ 6 Abs. 2, 2a EStG, einheitlich je Jahr). Die Wahl trifft der Nutzer, nicht du. AfA über die Nutzungsdauer berechnet die EÜR-Ansicht nicht (Zwischenwert).',
+    an: '## ANLAGEGÜTER\nVorsteuer aus Anlagegütern rechnet Kontolux im Zeitraum von Leistung und Rechnung (Kz 66, § 15 Abs. 1 S. 1 Nr. 1 UStG). Die EÜR-Wirkung erst nach der Wahl im Dashboard-Band „EÜR {Jahr}: Wie soll dein Kauf zählen?“ › „Wählen“ (gespeichert im Steuerprofil): GWG bis 800 € netto sofort, Sammelposten (250 bis 1.000 €, je 1/5 über fünf Jahre, dann für alle Güter des Jahres in diesem Bereich) oder AfA (§ 6 Abs. 2, 2a EStG; Kontolux fragt eine Wahl je Jahr). Die Wahl trifft der Nutzer, nicht du. AfA über die Nutzungsdauer berechnet die EÜR-Ansicht nicht (Zwischenwert).',
     aus: 'Anlagegüter über 800 € netto rechnet die Voranmeldung nicht mit (Zwischenwert).',
   }),
   korrektur: Object.freeze({
     modul: 'rechnungen',
-    an: '## KORREKTUREN (Preisnachlass, Rückzahlung, Uneinbringlichkeit)\nPer Chat nur RECHNUNG_STORNIEREN (ganze Rechnung). Preisnachlass, Rückzahlung, Teilstorno und "Kunde zahlt nicht" erfasst der Nutzer im Korrektur-Dialog am Beleg. Kontolux legt einen Korrekturbeleg im Zeitraum der Änderung an, frühere Zeiträume bleiben (§ 17 Abs. 1 S. 8 UStG). Uneinbringlichkeit nur mit Datum und Grund vom Nutzer (§ 17 Abs. 2 Nr. 1 UStG): Kz 50 bei eigener Rechnung, Kz 37 bei Eingangsrechnung; ob und ab wann eine Forderung uneinbringlich ist, entscheidest du nicht. Zahlt der Kunde später doch, gilt die Steuer im Zahlungszeitraum wieder (§ 17 Abs. 2 Nr. 1 S. 2 UStG). Werte nur aus KERN_ZAHLEN.',
+    an: '## KORREKTUREN (Preisnachlass, Rückzahlung, Uneinbringlichkeit)\nPer Chat nur RECHNUNG_STORNIEREN (ganze Rechnung). Preisnachlass, Rückzahlung, Teilstorno und "Kunde zahlt nicht" erfasst der Nutzer im Korrektur-Dialog am Beleg („Korrigieren“). Kontolux legt einen Korrekturbeleg im Zeitraum der Änderung an, frühere Zeiträume bleiben (§ 17 Abs. 1 S. 8 UStG). Uneinbringlichkeit nur mit Datum und Grund vom Nutzer (§ 17 Abs. 2 Nr. 1 UStG): Kz 50 bei eigener Rechnung, Kz 37 bei Eingangsrechnung; ob und ab wann eine Forderung uneinbringlich ist, entscheidest du nicht. Zahlt der Kunde später doch, gilt die Steuer im Zahlungszeitraum wieder (§ 17 Abs. 2 Nr. 1 S. 2 UStG). Werte nur aus KERN_ZAHLEN.',
     aus: 'Preisnachlass, Rückzahlung und Uneinbringlichkeit rechnet Kontolux noch nicht (Zwischenwert); per Chat geht nur die Storno-Rechnung.',
   }),
   rechnung: Object.freeze({
     modul: 'rechnungen',
-    an: '## RECHNUNGSFORMULAR\nIm Rechnungsformular: mehrere Positionen mit eigenem Steuersatz, Leistungsdatum oder -zeitraum Pflicht, Skonto optional, Korrekturrechnung (Storno, Berichtigung, Gutschrift); Nummern vergibt Kontolux lückenlos. Der Chat-Befehl erzeugt eine Position mit einem Satz; für Mischsätze, Skonto oder Berichtigung auf das Formular verweisen.',
+    an: '## RECHNUNGSFORMULAR\nBelegarchiv › „Rechnung erstellen“: mehrere Positionen mit eigenem Steuersatz, Leistungsdatum oder -zeitraum Pflicht, PDF/XRechnung/beides › „Rechnung erstellen →“; Nummern vergibt Kontolux lückenlos. Skonto, Berichtigung und Gutschrift gibt es im Formular nicht; Storno und Nachlass laufen über die Storno-Rechnung im Chat bzw. „Korrigieren“ am Beleg. Der Chat-Befehl erzeugt eine Position mit einem Satz; für mehrere Positionen oder Mischsätze auf das Formular verweisen.',
     aus: null,
   }),
   erechnung: Object.freeze({
     modul: 'rechnungen',
-    an: '## E-RECHNUNG EINLESEN\nIm Belegarchiv "E-Rechnung einlesen": liest XRechnung (UBL, CII) und ZUGFeRD-PDF mit allen Steuerzeilen und zeigt ein Prüfergebnis (fehlende Pflichtangaben, technische Abweichungen; ZUGFeRD MINIMUM und BASIC-WL sind keine E-Rechnung). Bei hochgeladener XML- oder ZUGFeRD-Datei darauf hinweisen; Steuerzeilen nicht selbst zusammenrechnen. ZUGFeRD liest Kontolux nur ein.',
+    an: '## E-RECHNUNG EINLESEN\nIm Belegarchiv "E-Rechnung einlesen" › „Als Beleg übernehmen“ (zu einer eigenen Rechnung: Zeilenknopf „E-Rechnung“): liest XRechnung (UBL, CII) und ZUGFeRD-PDF mit allen Steuerzeilen und zeigt ein Prüfergebnis (fehlende Pflichtangaben, technische Abweichungen; ZUGFeRD MINIMUM und BASIC-WL sind keine E-Rechnung). Bei hochgeladener XML- oder ZUGFeRD-Datei darauf hinweisen; Steuerzeilen nicht selbst zusammenrechnen. ZUGFeRD liest Kontolux nur ein.',
     aus: null,
   }),
   plattform: Object.freeze({
@@ -81,7 +84,7 @@ export const KI_FEATURE_TEXTE = Object.freeze({
   // BP-22C (KB "OSS"): Normen aus oss-recherche.md 2.4.1 (Konfidenz A), Fristen/Registrierung laut BZSt, keine Handlungsanweisung im Einzelfall.
   oss: Object.freeze({
     modul: 'integrationen',
-    an: '## OSS (VERKÄUFE AN PRIVATKUNDEN IN ANDEREN EU-LÄNDERN)\nNach § 3c Abs. 4 S. 1 und § 3a Abs. 5 S. 3 UStG liegt der Ort im Land des Kunden, wenn Warenfernverkäufe und elektronische Leistungen an Privatkunden in anderen EU-Ländern zusammen im Vorjahr oder im laufenden Jahr 10.000 € netto übersteigen (genau 10.000 € = nicht überschritten), ab dem Umsatz, mit dem die Grenze überschritten wird; Verzicht auf die Grenze nach § 3c Abs. 4 S. 2. Kontolux zählt aus den erfassten Belegen (OSS-Karte im Dashboard) und zeigt in der Ansicht OSS die Quartalsliste je Land und Satz mit Berichtigungen und CSV; die Umsätze stehen netto in Kz 45 (Voranmeldung Zeile 36). Registrierung beim BZSt vor Beginn des Quartals, nach dem Überschreiten bis zum 10. Tag des Folgemonats (§ 18j Abs. 1 S. 3 UStG). Meldung und Zahlung bis zum letzten Tag des Monats nach dem Quartal, ohne Verschiebung bei Wochenende oder Feiertag, ohne Umsätze Nullmeldung; Umrechnung zum EZB-Kurs des letzten Quartalstags (§ 16 Abs. 6 S. 4 UStG). Elektronische Leistungen an Privatkunden im Drittland: Kz 45 ohne Grenze (§ 3a Abs. 5 S. 1 UStG). Kontolux übermittelt nichts, der Nutzer meldet selbst im BZSt-Portal (BZStOnline). Grenzstand und Beträge nur aus KERN_ZAHLEN oder der Ansicht OSS, nie selbst rechnen. Ob und wie der Nutzer OSS nutzt, entscheidet er (Infos: BZSt).',
+    an: '## OSS (VERKÄUFE AN PRIVATKUNDEN IN ANDEREN EU-LÄNDERN)\nNach § 3c Abs. 4 S. 1 und § 3a Abs. 5 S. 3 UStG liegt der Ort im Land des Kunden, wenn Warenfernverkäufe und elektronische Leistungen an Privatkunden in anderen EU-Ländern zusammen im Vorjahr oder im laufenden Jahr 10.000 € netto übersteigen (genau 10.000 € = nicht überschritten), ab dem Umsatz, mit dem die Grenze überschritten wird; Verzicht auf die Grenze nach § 3c Abs. 4 S. 2. Kontolux zählt aus den erfassten Belegen (Dashboard-Karte „EU-Verkäufe an Privatkunden“) und zeigt in der Ansicht OSS (Menü › Abschluss und Steuern) die Quartalsliste je Land und Satz mit Berichtigungen und CSV; die Umsätze stehen netto in Kz 45 (Voranmeldung Zeile 36). Registrierung beim BZSt vor Beginn des Quartals, nach dem Überschreiten bis zum 10. Tag des Folgemonats (§ 18j Abs. 1 S. 3 UStG). Meldung und Zahlung bis zum letzten Tag des Monats nach dem Quartal, ohne Verschiebung bei Wochenende oder Feiertag, ohne Umsätze Nullmeldung; Umrechnung zum EZB-Kurs des letzten Quartalstags (§ 16 Abs. 6 S. 4 UStG). Elektronische Leistungen an Privatkunden im Drittland: Kz 45 ohne Grenze (§ 3a Abs. 5 S. 1 UStG). Kontolux übermittelt nichts, der Nutzer meldet selbst im BZSt-Portal (BZStOnline). Grenzstand und Beträge nur aus KERN_ZAHLEN oder der Ansicht OSS, nie selbst rechnen. Ob und wie der Nutzer OSS nutzt, entscheidet er (Infos: BZSt).',
     aus: null,
   }),
 });
@@ -102,6 +105,18 @@ export function kiKassenberichtText() { return KI_KASSENBERICHT_TEXT; }
 // KI_KASSENBERICHT_TEXT an derselben Stelle (Anfang DOKUMENT-UPLOAD ERKENNUNG, Modul tools), bei kasse aus bleibt der P0-Text byte-gleich. Der Chat
 // verweist nur auf das Kassenbuch: kein Kassenbefehl, nie Kassendaten schreiben, keine Kassenstände aus dem Gedächtnis. Höchstens etwa 600 Token.
 export const KI_KASSE_TEXT = 'KASSEN-TAGESBERICHT: Der Tagesabschluss der EIGENEN Kasse des Nutzers (Z-Bon, Z-Bericht, X-Bericht, Tagesabschluss, Tagesbericht, Kassenbericht, Kassenabschluss, Finanzbericht, "Bericht Nr."; Tagessummen je MwSt-Satz, Z-Nummer, keine Artikelzeilen, das Geschäft ist der Nutzer selbst) ist keine Rechnung an einen Kunden. Dann KEIN DOKUMENT_SPEICHERN und kein AUSGABE_UPDATE, auch nicht als "ausgehend" und auch nicht nach Rückfrage. Verweise stattdessen kurz: "Öffne das Kassenbuch → Tagesabschluss erfassen"; den Abschluss trägt der Nutzer dort selbst ein. Der Chat führt keine Kassenbefehle aus und schreibt nie Kassendaten (Tagesabschluss, Kassenbewegung, Kassenstand, Kassendifferenz), auch nicht nach Rückfrage. Nenne keine Kassenstände, Tageswerte oder Differenzen aus dem Gedächtnis oder aus dem Gesprächsverlauf; verweise auf die Ansicht Kassenbuch. Die spätere Auszahlung des Kartenanbieters im Kontoauszug als "Auszahlung einer Zahlungsplattform" zuordnen, nicht als neue Einnahme. Wer SumUp verbunden hat, trägt den SumUp-Bon nicht zusätzlich ein, denn Kontolux übernimmt die SumUp-Zahlungen einzeln. Fragen zu Pflichten der Kassenführung (Aufzeichnung, Meldung, Aufbewahrung): allgemein erklären, keine Rechtsberatung, die Entscheidung und eine Meldung beim Finanzamt bleiben beim Nutzer (Meldehilfe in Kontolux ist nur eine Hilfe); Kontolux nicht als zertifiziert oder als Nachweis der Ordnungsmäßigkeit bezeichnen. NICHT betroffen: Ein Kassenbon über einen Einkauf des Nutzers (fremdes Geschäft wie Supermarkt, Tankstelle oder Baumarkt, mit Artikelzeilen und MwSt-Aufstellung) bleibt eine normale Ausgabe und wird wie bisher als Eingangsbeleg erfasst; ebenso eine Eingangsrechnung über einen Finanzbericht (z. B. eine Leistung der Beratung des Nutzers).';
+// KI-Umbau 09.12.2026 (Bericht ki-bot/01, Teil 3A): Knöpfe der Release-B-Funktionen und des Kassenbuchs nur, wenn der Stand sie für dieses Konto freigibt
+// (sonst verspricht der Chat Knöpfe, die das Konto nicht hat). Steht im Kern-Block; es gibt nur wenige Fassungen (global an, alles aus, mit/ohne Kasse).
+export function kiFunktionenStandText(stand) {
+  const an = (n) => !!(stand && stand[n] === true);
+  const z = [];
+  if (an('zahlung')) z.push('Am Beleg „Zahlung erfassen“ („Ganz bezahlt“, „Teilzahlung“, „Skonto“); im Kontoauszug „Zahlung erfassen (z. B. Skonto)“.');
+  if (an('korrektur')) z.push('Am Beleg „Korrigieren“ › „Ganz storniert“, „Preis nachträglich gesenkt“, „Geld zurückgezahlt“, „Kunde zahlt nicht (uneinbringlich)“.');
+  if (an('erechnung')) z.push('Belegarchiv › „E-Rechnung einlesen“ › „Als Beleg übernehmen“.');
+  if (an('anlagegut')) z.push('Dashboard-Band „EÜR {Jahr}: Wie soll dein Kauf zählen?“ › „Wählen“.');
+  if (an('kasse')) z.push('Kassenbuch (Menü › Alltag): „Kasse anlegen“, „Tagesabschluss erfassen“, „Ausgabe aus der Kasse“, „Privatentnahme“, „Einlage“, „Auf die Bank gebracht“, „Von der Bank geholt“, „Export und Unterlagen“.');
+  return z.length ? `## WEITERE FUNKTIONEN DIESES KONTOS\n- ${z.join('\n- ')}` : '';
+}
 export function kiKasseText(features) { return features && features.kasse === true ? KI_KASSE_TEXT : KI_KASSENBERICHT_TEXT; }
 
 // Abschnitt für ein Modul (leer, wenn dort kein Feature steht). stand: { name: true|false }, fehlend = aus.
@@ -193,7 +208,45 @@ export async function kiFeatureStandKonto({ uid, stand, tokenFn, fetchFn, jetzt 
     if (ok !== true) return kasse ? Object.freeze({ ...KI_FEATURES_AUS, kasse: true }) : KI_FEATURES_AUS;
     const ohneOss = okC === true || stand.oss !== true;
     const aw = stand.ausland_ware === true && (!Array.isArray(stand.ausland_ware_konten) || kontoAufListe(stand.ausland_ware_konten, uid)); // W9: Kontenliste
-    if (ohneOss && kasse === (stand.kasse === true) && aw === (stand.ausland_ware === true)) return stand;
-    return Object.freeze({ ...stand, ...(ohneOss ? {} : { oss: false }), kasse, ...(Object.hasOwn(stand, 'ausland_ware') ? { ausland_ware: aw } : {}) });
+    // KI-Umbau 09.12.2026: Prompt-Features mit Kontenliste nur für Konten auf der Liste (wie configFuerKonto)
+    const nichtAufListe = Object.entries(stand.ki_konten || {}).filter(([n, liste]) => stand[n] === true && !kontoAufListe(liste, uid)).map(([n]) => n);
+    if (ohneOss && kasse === (stand.kasse === true) && aw === (stand.ausland_ware === true) && !nichtAufListe.length) return stand;
+    return Object.freeze({ ...stand, ...(ohneOss ? {} : { oss: false }), kasse, ...(Object.hasOwn(stand, 'ausland_ware') ? { ausland_ware: aw } : {}),
+      ...Object.fromEntries(nichtAufListe.map((n) => [n, false])) });
   } catch { return KI_FEATURES_AUS; }
+}
+
+// KI-Umbau 09.12.2026 (Bericht ki-bot/01, Teil 3B): Funktionen, die heute nur für Testkonten an sind. Sie stehen NICHT im gecachten statischen Block, sondern
+// als kurzer Abschnitt im dynamischen Teil (hinter dem Cache), und nur, wenn der Schalter für DIESES Konto an ist (cfgKonto = configFuerKonto(config, uid),
+// featureAktiv wie die Routen: fehlender Name = aus, Bericht-Schalter nur mit eigener Kontenliste). stand = Prompt-Stand des Kontos (kasse, oss, ausland_ware).
+// Leer, wenn nichts an ist oder die Konfiguration nicht lesbar war (fail-closed). Geht eine Funktion an alle, gehört ihre Zeile in den statischen Kern (worker.js).
+export function kiTestFunktionenText(cfgKonto, stand = KI_FEATURES_AUS) {
+  if (!cfgKonto) return '';
+  const an = (n) => featureAktiv(cfgKonto, n) === true;
+  const st = (n) => !!(stand && stand[n] === true);
+  const z = [];
+  if (st('ausland_ware')) z.push('Beleg-Formular Einnahme: „Ware an eine Firma in einem anderen EU-Land (steuerfrei)“ bzw. Ausfuhr; am Beleg „Ware ins Ausland?“ › „Nachweis zur Auslandslieferung“ (nur Regelbesteuerte).');
+  if (an('klaerungsdialog')) z.push('Am Beleg „Beleg klären“ › „So buchen?“; zurück mit „Klärung zurücknehmen“.' + (an('klaerung_fremd') ? ' „Fremdwährung klären“ › „Beträge in Euro umrechnen“.' : ''));
+  if (an('ku_firmenkunde')) z.push('Am Beleg „Steuerausweis klären“.');
+  if (an('erstattung_korrektur')) z.push('Belegarchiv-Band „Erstattungen zuordnen“ › „Erstattung zuordnen“.');
+  if (an('erstattung_anteilig')) z.push('Am Beleg „Aufteilung ändern“.');
+  if (an('affiliate_gutschrift')) z.push('Beleg-Formular: „Gutschrift eines Affiliate-Netzwerks (deine Provision, zählt als Einnahme)“.');
+  if (an('wertabgabe')) z.push('Beleg-Formular Einnahme: „Unentgeltliche Wertabgabe: …“.');
+  const opt = [['eu_leistung', '„Dienstleistung an ein Unternehmen im EU-Ausland“'], ['drittland_leistung', '„Dienstleistung an ein Unternehmen außerhalb der EU“'], ['vorsteuer_ausland', '„Umsatzsteuer eines anderen Landes“']].filter(([n]) => an(n));
+  if (opt.length) z.push(`Beleg-Formular: ${opt.map(([, t]) => t).join(', ')} rechnet Kontolux mit (sonst Zwischenwert).`);
+  if (st('kasse') && an('kasse_retoure')) z.push('Kassenbuch: „Rückgabe aus früherem Tag“, am Tag „Rückgabe zu diesem Tag erfassen“.');
+  if (an('satz_plattform')) z.push('Einstellungen › Integrationen (Shopify, Mollie, Ablefy): „Satz, wenn {Plattform} keinen Satz mitschickt:“.');
+  if (an('bericht_lesen') && an('bericht_import')) z.push('Einstellungen › Integrationen › „Auszahlungsbericht importieren“ › „Datei wählen (CSV oder ZIP)“' + (an('bericht_buchen') ? '; „Buchen …“ › „Jetzt buchen“, „Frühere Importe anzeigen“' : '') + (an('bericht_zeilen_entscheiden') ? '; „Zeilen jetzt entscheiden“' : '') + '.');
+  const mh = [];
+  if (an('dauerfrist_hilfe')) mh.push('„Dauerfristverlängerung und Sondervorauszahlung“');
+  if (an('ust_jahreserklaerung')) mh.push('„Umsatzsteuer-Jahreserklärung {Jahr}“');
+  if (an('gewst_meldehilfe')) mh.push('„Gewerbesteuererklärung {Jahr}“');
+  if (an('euer_aveuer')) mh.push('„Anlageverzeichnis {Jahr} (Anlage AVEÜR)“');
+  if (an('eu_ku_meldung')) mh.push('„EU-Kleinunternehmerregelung (§ 19a UStG)“ (nur Kleinunternehmer)');
+  const dateien = an('elster_dateien');
+  if (dateien && an('elster_zm_datei')) mh.push('„Datei für die Zusammenfassende Meldung“ › „Datei erzeugen und speichern“');
+  if (dateien && an('elster_oss_datei') && st('oss')) mh.push('„Datei für die OSS-Steuererklärung (BZSt-Portal)“');
+  if (mh.length) z.push(`Menü › Elster › Meldehilfen: ${mh.join('; ')}.`);
+  if (dateien) z.push('Einstellungen › Buchhaltung › „Angaben für ELSTER-Dateien“. Kontolux übermittelt nichts; die Datei lädt der Nutzer selbst hoch.');
+  return z.length ? `## FUNKTIONEN NUR FÜR DIESES KONTO (Testphase, wie Liste KONTOLUX-FUNKTIONEN behandeln)\n- ${z.join('\n- ')}` : '';
 }

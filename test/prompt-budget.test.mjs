@@ -20,11 +20,16 @@ test('Gesamtprompt (Wissensbasis aus dem Repo plus statischer Block) je Zusammen
   }
 });
 
-test('auch mit der alten Wissensbasis (Firestore vor dem neuen Seed) höchstens +10 Prozent', () => {
+// KI-Umbau 09.12.2026: Reihenfolge ist jetzt Seed (steuerrecht/de) VOR dem Worker-Deploy (docs/reports/ki-bot/03-umbau.md). Übergang 1 = alter Worker
+// (statischer Block der Baseline) mit neuer Wissensbasis: höchstens +10 Prozent. Übergang 2 = neuer Worker mit alter Wissensbasis tritt nur auf, wenn der
+// Seed fehlschlägt (Notfall, Kern mit Funktionsliste und GRENZEN 10-12 ist größer geworden): dann höchstens +15 Prozent, jede Zusammenstellung.
+test('Übergang: alter Worker mit neuer Wissensbasis höchstens +10 Prozent; neuer Worker mit alter Wissensbasis (nur wenn der Seed fehlschlägt) höchstens +15 Prozent', () => {
   for (const [name, z] of Object.entries(jetzt.zusammenstellungen)) {
     const b = basis.zusammenstellungen[name];
+    const alterWorker = b.token_statisch + z.token_wissensbasis;
+    assert.ok(alterWorker <= Math.floor(b.token_gesamt * BUDGET_FAKTOR), `${name}: ${b.token_gesamt} -> ${alterWorker} Token`);
     const mitAlterWissensbasis = b.token_wissensbasis + z.token_statisch;
-    assert.ok(mitAlterWissensbasis <= Math.floor(b.token_gesamt * BUDGET_FAKTOR), `${name}: ${b.token_gesamt} -> ${mitAlterWissensbasis} Token`);
+    assert.ok(mitAlterWissensbasis <= Math.floor(b.token_gesamt * 1.15), `${name}: ${b.token_gesamt} -> ${mitAlterWissensbasis} Token`);
   }
 });
 

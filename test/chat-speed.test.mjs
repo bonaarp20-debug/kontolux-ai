@@ -153,11 +153,15 @@ test('/chat: Anfrageform: Prompt Caching der stabilen Blöcke, Modell, max_token
     assert.equal(b.max_tokens, 4096, 'Denken zählt bei Haiku 5.5 in max_tokens');
     assert.equal(b.output_config, undefined, 'ohne CHAT_EFFORT keine Änderung am Modellverhalten');
     assert.equal(b.thinking, undefined);
-    assert.equal(b.system.length, 3);
-    assert.deepEqual(b.system[0].cache_control, { type: 'ephemeral', ttl: '1h' });
-    assert.deepEqual(b.system[1].cache_control, { type: 'ephemeral', ttl: '1h' });
-    assert.equal(b.system[2].cache_control, undefined, 'dynamischer Block ohne Breakpoint, zuletzt');
-    assert.match(b.system[2].text, /AKTUELLE NUTZERDATEN/);
+    // KI-Umbau 09.12.2026: Steuerrecht, Kern, ggf. euer und übrige Module sind eigene Cache-Blöcke (höchstens 4 Breakpoints), der dynamische Block zuletzt ohne Breakpoint
+    assert.ok(b.system.length >= 3 && b.system.length <= 5, String(b.system.length));
+    const dyn = b.system.at(-1);
+    for (const blk of b.system.slice(0, -1)) assert.deepEqual(blk.cache_control, { type: 'ephemeral', ttl: '1h' });
+    assert.ok(b.system.filter((x) => x.cache_control).length <= 4);
+    assert.match(b.system[0].text, /^## DEUTSCHES STEUERRECHT/);
+    assert.match(b.system[1].text, /^Du bist der KI-Assistent von Kontolux/);
+    assert.equal(dyn.cache_control, undefined, 'dynamischer Block ohne Breakpoint, zuletzt');
+    assert.match(dyn.text, /AKTUELLE NUTZERDATEN/);
   } finally { u.restore(); }
   for (const [wert, erwartet] of [['low', { effort: 'low' }], ['quatsch', undefined]]) {
     const v = await chatUmgebung();

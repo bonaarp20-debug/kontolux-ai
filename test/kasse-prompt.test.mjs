@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { kiPromptTeile } from '../worker.js';
-import { KI_KASSENBERICHT_TEXT, kiKassenberichtText, KI_KASSE_TEXT, kiKasseText, KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureStand, kiFeatureStandKonto, kiZustimmungCacheLeeren } from '../regel/prompts.js';
+import { KI_KASSENBERICHT_TEXT, kiKassenberichtText, KI_KASSE_TEXT, kiKasseText, kiFunktionenStandText, KI_FEATURES_AUS, KI_FEATURES_AN, kiFeatureStand, kiFeatureStandKonto, kiZustimmungCacheLeeren } from '../regel/prompts.js';
 import { tokenSchaetzung, ZUSAMMENSTELLUNGEN } from './prompt-messung.mjs';
 import { VERBOTEN, uebermittlungOhneVerneinung } from './prompt-wortliste.mjs';
 
@@ -41,8 +41,11 @@ test('Feature kasse an: Kassen-Fassung ersetzt den P0-Text an derselben Stelle, 
     const p = T.bauen(mods, nurKasse);
     assert.equal(zaehle(p, KI_KASSE_TEXT), mods.includes('tools') ? 1 : 0, name);
     assert.equal(zaehle(p, KI_KASSENBERICHT_TEXT), 0, name);
-    // Unterschied zum Zustand aus nur dieser eine Text: ersetzt man ihn zurück, ist der Prompt byte-gleich
-    assert.equal(p.replace(KI_KASSE_TEXT, KI_KASSENBERICHT_TEXT), T.bauen(mods, T.stand.aus), name);
+    // Unterschied zum Zustand aus nur dieser eine Text und (KI-Umbau 09.12.2026) die Kassenbuch-Zeile im Kern (WEITERE FUNKTIONEN DIESES KONTOS):
+    // ersetzt man beides zurück, ist der Prompt byte-gleich
+    const kernZeile = kiFunktionenStandText(nurKasse);
+    assert.ok(kernZeile.includes('Kassenbuch (Menü › Alltag)') && zaehle(p, kernZeile) === 1, name);
+    assert.equal(p.replace(KI_KASSE_TEXT, KI_KASSENBERICHT_TEXT).replace('\n\n' + kernZeile, ''), T.bauen(mods, T.stand.aus), name);
   }
   const bild = T.bildDokumentFuer(nurKasse);
   assert.ok(bild.includes('## DOKUMENT-UPLOAD ERKENNUNG\n' + KI_KASSE_TEXT));
