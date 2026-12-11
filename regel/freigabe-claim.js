@@ -1,9 +1,10 @@
 // GC-P01-02 (Gesamtcheck, Freigabe-Claim): Die Firestore- und Storage-Regeln verlangen beim Schreiben den Custom Claim freigegeben: true.
 // Diesen Claim setzt nur der Worker, und nur für Konten, die seine Prüfungen bestanden haben (kein Status „wartet“/„abgelehnt“, keine
 // Wegwerf-Adresse, nicht gesperrt, Adresse bestätigt; neue Konten vorher durch IP-Zähler und VPN-Prüfung in kontenZaehlen).
-// Drei Wege setzen ihn:
+// Drei Wege setzen ihn (Entzug: Ablehnen und jede Sperre über kontoSperren):
 //   1. /freigabe-status (die App ruft es bei jedem Start, wenn ihr Token den Claim nicht trägt) über freigabeClaimSichern im Worker;
-//   2. /admin/freigabe-claim (Notweg für einen einzelnen Kunden, mit Grund im Admin-Protokoll);
+//   2. /admin/freigabe-claim (Notweg für einen einzelnen Kunden, mit Grund im Admin-Protokoll). Die normale Admin-Freigabe (Knopf bzw.
+//      Mail-Link) setzt nur den Status „frei“; den Claim holt danach die App über /freigabe-status;
 //   3. /admin/freigabe-nachtrag (einmaliger Nachtrag für alle Bestandskonten, seitenweise, Standard Trockenlauf).
 // Dieses Modul ist rein bis auf den übergebenen fetch: keine globalen Zustände, damit es ohne Worker testbar ist.
 // Custom Claims liegen im Feld customAttributes (JSON-String, höchstens 1000 Bytes). accounts:update ersetzt das GANZE Feld; deshalb wird

@@ -306,6 +306,8 @@ async function kontoSperren(uid, env) {
     body: JSON.stringify({ localId: uid, disableUser: true })
   });
   if (!res.ok) { console.error('kontoSperren fehlgeschlagen, Status', res.status, 'uid=', kurz(uid)); return; }
+  // GC-P01-02 (Gegenlesung B7): Freigabe-Claim entziehen; Entsperren setzt den Status wieder, /freigabe-status gibt ihn dann neu. Fehler brechen nicht ab.
+  try { await freigabeClaimSchreiben(uid, false, { fetchFn: fetch, authToken: accessToken }); } catch (e) { console.error('kontoSperren Claim:', String(e.message).slice(0, 80)); }
   // Zeitpunkt merken, damit der Tageslauf das Konto nach 30 Tagen löscht
   if (env.PROFIL_KV) await env.PROFIL_KV.put(`gesperrt:${uid}`, String(Date.now()));
 }

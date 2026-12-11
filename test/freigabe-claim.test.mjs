@@ -351,3 +351,16 @@ test('B6 Router: /admin/freigabe-nachtrag reicht FREIGABE_ZAEHLEN_AB an den Nach
     assert.deepEqual({ g: b.gesetzt, u: b.uebersprungen }, { g: 1, u: { nach_stichtag: 1 } });
   } finally { globalThis.fetch = fetchVorher; m.zurueck(); }
 });
+
+// ── Gegenlesung B7: Sperre entzieht den Claim ───────────────────────────────────────────────
+test('B7: Sperre einer Wegwerf-Adresse entzieht auch den Claim (best effort)', async () => {
+  const konten = { tokB7: { uid: 'wegwerfB70001', email: 'x@mailinator.com', emailVerified: true, customAttributes: '{"freigegeben":true}' } };
+  const m = installiere(konten);
+  try {
+    const env = await erzeugeTestEnv();
+    const r = await anfrage(env, { path: '/freigabe-status', body: {}, headers: { Authorization: 'Bearer tokB7' } });
+    assert.equal(r.status, 403);
+    assert.equal(konten.tokB7.customAttributes, '{}');
+    assert.ok(m.log.updates.some((u) => u.disableUser === true), 'Konto gesperrt');
+  } finally { m.zurueck(); }
+});
