@@ -928,6 +928,8 @@ export default {
     // KX-N7 (A6): eigener stündlicher Lauf für alle Speicherdauer-Löschläufe; Fehler brechen den Cron nie ab
     if (event.cron === LOESCH_CRON) {
       await loeschlaeufeStuendlich(env, loeschDeps(env)).catch(e => console.error('Löschläufe:', e.message));
+      // Gesamtcheck M1: begonnenen Monatslauf fortsetzen (nur 1. bis 3., 9 bis 20 Uhr; ohne offenen Lauf eine KV-Lesung)
+      await sendMonthlyReminders(env, { fortsetzung: true }).catch(e => console.error('Monats-Erinnerung (Fortsetzung):', String(e && e.message).slice(0, 80)));
       return;
     }
     if (event.cron === GESPERRT_LOESCH_CRON) {
@@ -8037,25 +8039,62 @@ export function archivAufbewahrungBis(jetzt = new Date()) {
   return `${Number(berlinDatumAlsString(jetzt).slice(0, 4)) + 10}-12-31`;
 }
 
-async function sendMonthlyReminders(env) {
-  const monat = vormonatNameBerlin();
-  // Alle Adressen seitenweise holen (list liefert höchstens 1000 je Aufruf)
+// Gesamtcheck P01/P10 M1: Stand des Monatslaufs (PROFIL_KV). nach = zuletzt bearbeitete Adresse (Liste sortiert), fertig = alle durch.
+// Der Stand rückt VOR dem Versand weiter: lieber eine Mail zu wenig als eine doppelt. Läuft nach 40 Tagen ab (enthält eine Adresse).
+const MONATSMAIL_STAND = 'monatsmail:stand';
+const MONATSMAIL_FORTSETZUNG_TAGE = 3; // der stündliche Cron setzt einen begonnenen Lauf nur am 1. bis 3. fort ...
+const MONATSMAIL_FORTSETZUNG_STUNDEN = [9, 20]; // ... und nur zwischen 9 und 20 Uhr Berliner Zeit
+const BERLIN_STUNDE_FORMATTER = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', hourCycle: 'h23' });
+export function vormonatSchluesselBerlin(jetzt = new Date()) {
+  const [j, m] = berlinDatumAlsString(jetzt).split('-').map(Number);
+  return m === 1 ? `${j - 1}-12` : `${j}-${String(m - 1).padStart(2, '0')}`;
+}
+
+// fortsetzung: Aufruf aus dem stündlichen Cron; setzt nur einen begonnenen, nicht fertigen Lauf des laufenden Monats fort.
+// Je Lauf höchstens MAX_MAILS_PRO_LAUF Adressen (wrangler.toml [vars]; je Adresse etwa drei Unteranfragen: Kontoprüfung, Stand, Versand).
+// Resend 429 oder Google nicht erreichbar: der Lauf endet sauber, die Fortsetzung macht beim nächsten Mal an derselben Stelle weiter.
+async function sendMonthlyReminders(env, { fortsetzung = false } = {}) {
+  if (!env.ABO_KV || !env.PROFIL_KV) return;
+  const jetzt = new Date();
+  const monat = vormonatNameBerlin(jetzt);
+  const monatSchluessel = vormonatSchluesselBerlin(jetzt);
+  let stand = null;
+  try { stand = JSON.parse((await env.PROFIL_KV.get(MONATSMAIL_STAND)) || 'null'); } catch (e) { stand = null; }
+  if (!stand || typeof stand !== 'object' || stand.monat !== monatSchluessel) stand = null;
+  if (stand && stand.fertig) return;
+  if (fortsetzung) {
+    if (!stand) return;
+    const tag = Number(berlinDatumAlsString(jetzt).slice(8, 10));
+    const stunde = Number(BERLIN_STUNDE_FORMATTER.format(jetzt));
+    if (tag > MONATSMAIL_FORTSETZUNG_TAGE || stunde < MONATSMAIL_FORTSETZUNG_STUNDEN[0] || stunde >= MONATSMAIL_FORTSETZUNG_STUNDEN[1]) return;
+  }
+  if (!stand) stand = { monat: monatSchluessel, nach: '', fertig: false };
+  const standSpeichern = () => env.PROFIL_KV.put(MONATSMAIL_STAND, JSON.stringify(stand), { expirationTtl: 40 * 24 * 60 * 60 });
+  // Alle Adressen seitenweise holen (list liefert höchstens 1000 je Aufruf), sortiert; offen ist alles hinter dem Stand
   const adressen = [];
   let cursor;
   do {
     const liste = await env.ABO_KV.list({ cursor });
     for (const k of liste.keys) adressen.push(k.name);
     cursor = liste.list_complete ? undefined : liste.cursor;
-  } while (cursor && adressen.length < 5000);
-  // Pro Adresse zwei Aufrufe (Kontoprüfung, Versand); Workers erlauben je Lauf nur eine begrenzte Zahl Unteranfragen.
-  // Free-Plan: 50 Unteranfragen je Lauf, also höchstens etwa 20 Adressen; mit Paid-Plan über MAX_MAILS_PRO_LAUF (Worker-Variable) erhöhen
+  } while (cursor && adressen.length < 20000);
+  const offen = [...new Set(adressen)].sort().filter((a) => a > stand.nach);
   const MAX_PRO_LAUF = Math.min(400, Number(env.MAX_MAILS_PRO_LAUF) || 20);
-  let gesendet = 0, entfernt = 0, fehler = 0;
-  for (const email of adressen.slice(0, MAX_PRO_LAUF)) {
+  const PAUSE_MS = Math.max(0, Number(env.MONATSMAIL_PAUSE_MS ?? 550) || 0); // Resend erlaubt nur wenige Anfragen je Sekunde
+  let gesendet = 0, entfernt = 0, unbestaetigt = 0, fehler = 0, abgebrochen = '';
+  for (const email of offen.slice(0, MAX_PRO_LAUF)) {
+    const vorher = stand.nach;
+    let standGespeichert = false;
     try {
-      // Nur an bestehende, aktive Konten schreiben; Adressen archivierter oder gelöschter Konten werden entfernt
-      const aktiv = await kontoAktivPerEmail(email, env);
-      if (aktiv === false) { await env.ABO_KV.delete(email); entfernt++; continue; }
+      // Nur an bestehende, aktive Konten mit bestätigter Adresse (M2: sonst keine nachweisbare Einwilligung)
+      const status = await kontoStatusPerEmail(email, env);
+      if (status === null) { abgebrochen = 'konto_unklar'; break; } // nicht feststellbar: nichts überspringen, später weiter
+      stand.nach = email;
+      await standSpeichern(); // scheitert das, endet der Lauf ohne Versand (kein Doppelversand)
+      standGespeichert = true;
+      if (status === 'weg') { await env.ABO_KV.delete(email); entfernt++; continue; }
+      if (status === 'unbestaetigt') { unbestaetigt++; continue; }
+      if (gesendet && PAUSE_MS) await new Promise((r) => setTimeout(r, PAUSE_MS));
       const link = await aboAbmeldeLink(email, env);
       const html = emailShell(`Dein monatlicher Kontolux-Reminder für ${monat}`, `
       <h1 style="font-size:19px;color:#0f1f2e;margin:0 0 16px">Dein monatlicher Kontolux-Reminder 📊</h1>
@@ -8065,21 +8104,32 @@ async function sendMonthlyReminders(env) {
       <a href="https://app.kontolux-ai.de" style="display:inline-block;background:#1d5d96;color:#ffffff;padding:13px 28px;border-radius:10px;text-decoration:none;font-weight:600;font-size:14px">Zu Kontolux AI →</a>
       <p style="font-size:12.5px;color:#5d6e7f;line-height:1.6;margin:24px 0 0">Du erhältst diese Mail, weil du die monatliche Erinnerung in Kontolux aktiviert hast. <a href="${link}" style="color:#1d5d96">Erinnerung abbestellen</a></p>
     `);
-      const ok = await sendEmail(email, `Dein Monatsabschluss für ${monat} wartet`, html, env, 'Kontolux AI <jona@kontolux-ai.de>', {
+      const r = await sendEmailStatus(email, `Dein Monatsabschluss für ${monat} wartet`, html, env, 'Kontolux AI <jona@kontolux-ai.de>', {
         'List-Unsubscribe': `<${link}>`,
         'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click'
       });
-      if (ok) gesendet++; else fehler++;
+      if (r.ok) gesendet++;
+      else if (r.status === 429) { // sicher nicht gesendet: Stand zurück, beim nächsten Lauf erneut
+        stand.nach = vorher;
+        await standSpeichern().catch(() => {});
+        abgebrochen = 'rate';
+        break;
+      } else fehler++;
     } catch (e) {
+      // Ausnahme beim Versand ist mehrdeutig (vielleicht doch gesendet): der Stand ist schon weiter, kein zweiter Versuch
       fehler++;
-      console.error('Monats-Erinnerung fehlgeschlagen:', e.message);
+      console.error('Monats-Erinnerung fehlgeschlagen:', String(e && e.message).slice(0, 80));
+      if (!standGespeichert) { stand.nach = vorher; abgebrochen = 'stand'; break; } // Stand nicht gespeichert: Lauf beenden, nichts gesendet
     }
   }
-  console.log(`Monats-Erinnerung: ${gesendet} gesendet, ${entfernt} entfernt, ${fehler} Fehler, ${Math.max(0, adressen.length - MAX_PRO_LAUF)} nicht verarbeitet`);
+  const rest = abgebrochen ? null : Math.max(0, offen.length - MAX_PRO_LAUF);
+  if (rest === 0) { stand.fertig = true; await standSpeichern().catch((e) => console.error('Monats-Erinnerung Stand:', String(e && e.message).slice(0, 80))); }
+  console.log(`Monats-Erinnerung${fortsetzung ? ' (Fortsetzung)' : ''}: ${gesendet} gesendet, ${entfernt} entfernt, ${unbestaetigt} unbestätigt übersprungen, ${fehler} Fehler, ${rest === 0 ? 'fertig' : `offen${abgebrochen ? ` (${abgebrochen})` : ''}`}`);
 }
 
-// true = aktives Konto, false = kein Konto oder gesperrt, null = nicht feststellbar (dann nicht entfernen)
-async function kontoAktivPerEmail(email, env) {
+// 'aktiv' = Konto aktiv und Adresse bestätigt, 'unbestaetigt' = aktiv, Adresse nie bestätigt, 'weg' = kein Konto oder gesperrt,
+// null = nicht feststellbar (dann nicht entfernen und nicht senden)
+async function kontoStatusPerEmail(email, env) {
   try {
     const accessToken = await getGoogleAccessToken(env);
     const res = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup', {
@@ -8089,7 +8139,8 @@ async function kontoAktivPerEmail(email, env) {
     });
     if (!res.ok) return null;
     const user = (await res.json().catch(() => ({}))).users?.[0];
-    return !!user && !user.disabled;
+    if (!user || user.disabled) return 'weg';
+    return user.emailVerified === true ? 'aktiv' : 'unbestaetigt';
   } catch (e) { return null; }
 }
 

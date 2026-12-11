@@ -12,7 +12,7 @@ async function lauf(jetztIso) {
   globalThis.fetch = async (input, init = {}) => {
     const url = typeof input === 'string' ? input : input.url;
     if (url.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'test-access', expires_in: 3600 });
-    if (url.startsWith('https://identitytoolkit.googleapis.com/v1/accounts:lookup')) return Response.json({ users: [{ localId: 'u1', email: 'erfunden@example.com', disabled: false }] });
+    if (url.startsWith('https://identitytoolkit.googleapis.com/v1/accounts:lookup')) return Response.json({ users: [{ localId: 'u1', email: 'erfunden@example.com', emailVerified: true, disabled: false }] });
     if (url.startsWith('https://api.resend.com/emails')) { mails.push(JSON.parse(init.body)); return Response.json({ id: 'TEST' }); }
     return new Response('{}', { status: 404 });
   };
