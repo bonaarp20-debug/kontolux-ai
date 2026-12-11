@@ -41,7 +41,7 @@ export const APP_URL = 'https://app.kontolux-ai.de';
 // Angaben wie im Impressum (KontoluxLanding/impressum.html), Zustimmung Jona 04./05.12.2026; Fußzeile nach CP-anwaltsfragen-empfehlungen.md, Frage (e)
 export const ANBIETER = Object.freeze({
   name: 'Jona Drews',
-  anschrift: 'Herrman-Bote-Str. 5, 23879 Mölln',
+  anschrift: 'Hermann-Bote-Str. 5, 23879 Mölln',
   email: 'info@kontolux-ai.de',
   impressum: 'https://kontolux-ai.de/impressum',
   datenschutz: 'https://kontolux-ai.de/datenschutz',
