@@ -8079,8 +8079,14 @@ async function sendMonthlyReminders(env, { fortsetzung = false } = {}) {
     const stunde = Number(BERLIN_STUNDE_FORMATTER.format(jetzt));
     if (tag > MONATSMAIL_FORTSETZUNG_TAGE || stunde < MONATSMAIL_FORTSETZUNG_STUNDEN[0] || stunde >= MONATSMAIL_FORTSETZUNG_STUNDEN[1]) return;
   }
+  const neuerStand = !stand;
   if (!stand) stand = { monat: monatSchluessel, nach: '', fertig: false };
   const standSpeichern = () => env.PROFIL_KV.put(MONATSMAIL_STAND, JSON.stringify(stand), { expirationTtl: 40 * 24 * 60 * 60 });
+  // Gegenlesung B1: den neuen Stand VOR der Schleife speichern. Sonst gäbe es nach einem Abbruch vor der ersten Adresse (Kontoprüfung null) keinen Stand,
+  // die stündliche Fortsetzung bräche ab und in diesem Monat bekäme niemand die Mail.
+  if (neuerStand) {
+    try { await standSpeichern(); } catch (e) { console.error('Monats-Erinnerung Stand:', String(e && e.message).slice(0, 80)); return; }
+  }
   // Alle Adressen seitenweise holen (list liefert höchstens 1000 je Aufruf), sortiert; offen ist alles hinter dem Stand
   const adressen = [];
   let cursor;

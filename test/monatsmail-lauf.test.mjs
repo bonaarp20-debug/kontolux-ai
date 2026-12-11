@@ -11,7 +11,7 @@ import { erzeugeTestEnv } from './harness.mjs';
 const MONATS_CRON = '0 8 1 * *';
 const STUENDLICH = '30 * * * *';
 
-function dienste({ unbestaetigt = [], gesperrt = [], rateNach = Infinity, lookupKaputt = false } = {}) {
+function dienste({ unbestaetigt = [], gesperrt = [], rateNach = Infinity, lookupKaputt = false, resendKaputt = null } = {}) {
   const mails = [];
   let versuche = 0;
   const echt = globalThis.fetch;
@@ -25,6 +25,8 @@ function dienste({ unbestaetigt = [], gesperrt = [], rateNach = Infinity, lookup
     }
     if (url.startsWith('https://api.resend.com/emails')) {
       versuche++;
+      if (resendKaputt === 'netz') throw new Error('Netzfehler (Attrappe)');
+      if (resendKaputt === '500') return new Response('{"name":"internal_server_error"}', { status: 500 });
       if (versuche > rateNach) return new Response('{"name":"rate_limit_exceeded"}', { status: 429 });
       mails.push(JSON.parse(init.body).to[0]);
       return Response.json({ id: 'TEST' });
@@ -32,7 +34,7 @@ function dienste({ unbestaetigt = [], gesperrt = [], rateNach = Infinity, lookup
     if (url.startsWith('https://firestore.googleapis.com/')) return Response.json([{ readTime: 't' }]);
     return new Response('{}', { status: 404 });
   };
-  return { mails, setzeRate(n) { rateNach = versuche + n; }, restore() { globalThis.fetch = echt; } };
+  return { mails, get versuche() { return versuche; }, setzeRate(n) { rateNach = versuche + n; }, setzeLookup(kaputt) { lookupKaputt = kaputt; }, setzeResend(k) { resendKaputt = k; }, restore() { globalThis.fetch = echt; } };
 }
 
 async function lauf(env, cron, jetztIso) {
@@ -118,8 +120,14 @@ test('M1: Google nicht erreichbar: nichts gesendet, nichts entfernt, Lauf bleibt
     await lauf(env, MONATS_CRON, '2026-12-01T08:00:00Z');
     assert.equal(d.mails.length, 0);
     assert.equal(env.ABO_KV._m.size, 2);
-    const s = JSON.parse(env.PROFIL_KV._m.get('monatsmail:stand') || '{"fertig":false}');
-    assert.equal(s.fertig, false);
+    // Gegenlesung B1: der Stand muss gespeichert sein (kein Ersatzwert), sonst bricht die Fortsetzung ab und niemand bekommt die Mail
+    const roh = env.PROFIL_KV._m.get('monatsmail:stand');
+    assert.ok(roh, 'Stand nach dem ersten Lauf gespeichert');
+    assert.equal(JSON.parse(roh).fertig, false);
+    d.setzeLookup(false);
+    await lauf(env, STUENDLICH, '2026-12-01T09:30:00Z');
+    assert.deepEqual([...d.mails].sort(), [adresse(0), adresse(1)], 'die Fortsetzung erreicht alle Adressen');
+    assert.ok(JSON.parse(env.PROFIL_KV._m.get('monatsmail:stand')).fertig);
   } finally { d.restore(); }
 });
 
