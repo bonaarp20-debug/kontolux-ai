@@ -76,7 +76,10 @@ export async function freigabeClaimSchreiben(uid, wert, { fetchFn, authToken, vo
 }
 
 // Eine Seite des Nachtrags für Bestandskonten (accounts:batchGet wie listUsers des Admin SDK, mit nextPageToken).
-// deps: { fetchFn, authToken, statusLesen(uid) -> Promise<string|null>, istWegwerf(email) -> bool }
+// deps: { fetchFn, authToken, statusLesen(uid) -> Promise<string|null>, istWegwerf(email) -> bool, stichtagMs (FREIGABE_ZAEHLEN_AB als ms, sonst NaN) }
+// Gegenlesung B6: Konten, die ab dem Stichtag angelegt wurden, überspringt der Nachtrag (Grund 'nach_stichtag'). Sie bekommen den Claim nur über
+// /freigabe-status, nachdem IP-Zähler und VPN-Prüfung gelaufen sind; sonst ließe sich die Zählung über den Nachtrag umgehen. Altkonten davor
+// sind der Zweck des Nachtrags. Ohne gültigen Stichtag gilt die Sonderregel nicht.
 // trocken: nichts schreiben, nur zählen. Rückgabe: Zähler, übersprungene Konten mit Grund (zur Prüfung von Hand), nächste Seite.
 export async function nachtragSeite({ seite = '', trocken = true, groesse = 100 } = {}, deps) {
   const q = new URLSearchParams({ maxResults: String(Math.min(Math.max(groesse | 0, 1), 500)) });
@@ -89,6 +92,11 @@ export async function nachtragSeite({ seite = '', trocken = true, groesse = 100 
     if (!u || !u.localId) continue;
     bericht.geprueft++;
     if (hatFreigabeClaim(u.customAttributes)) { bericht.schon++; continue; }
+    if (Number.isFinite(deps.stichtagMs) && Number(u.createdAt) >= deps.stichtagMs) {
+      bericht.uebersprungen.nach_stichtag = (bericht.uebersprungen.nach_stichtag || 0) + 1;
+      bericht.liste.push({ uid: u.localId, email: u.email || null, grund: 'nach_stichtag' });
+      continue;
+    }
     const e = freigabeEntscheiden({
       status: await deps.statusLesen(u.localId),
       gesperrt: u.disabled === true,

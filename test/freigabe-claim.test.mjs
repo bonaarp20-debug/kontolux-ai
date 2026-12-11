@@ -314,3 +314,40 @@ test('B5: geht das Konto während des Setzens auf „wartet“ (paralleler Aufru
     assert.equal(konten.tokR.customAttributes, '{}', 'Claim wieder entfernt');
   } finally { globalThis.fetch = fetchVorher; m.zurueck(); }
 });
+
+// ── Gegenlesung B6: Nachtrag und Stichtag ───────────────────────────────────────────────────
+test('B6: Nachtrag überspringt Konten ab FREIGABE_ZAEHLEN_AB (Grund nach_stichtag): die bekommen den Claim nur über /freigabe-status mit Zählung; ohne Stichtag wie bisher', async () => {
+  const ab = Date.parse('2026-12-14T00:00:00Z');
+  const nutzer = [
+    { localId: 'alt0000000001', email: 'a@kunde.de', emailVerified: true, createdAt: String(ab - 86400000) },
+    { localId: 'neu0000000002', email: 'b@kunde.de', emailVerified: true, createdAt: String(ab + 1000) },
+  ];
+  const f = idtFake(nutzer.concat([]));
+  const d = { ...deps(f), stichtagMs: ab };
+  const s1 = await nachtragSeite({ trocken: false }, d);
+  assert.deepEqual(s1.uebersprungen, { nach_stichtag: 1 });
+  assert.deepEqual(f.log.updates.map((u) => u.localId), ['alt0000000001']);
+  assert.equal(s1.liste[0].grund, 'nach_stichtag');
+  const g = idtFake(nutzer.concat([]));
+  const s2 = await nachtragSeite({ trocken: true }, { ...deps(g), stichtagMs: NaN });
+  assert.equal(s2.gesetzt, 2, 'ohne gültigen Stichtag keine Sonderregel');
+});
+
+test('B6 Router: /admin/freigabe-nachtrag reicht FREIGABE_ZAEHLEN_AB an den Nachtrag weiter', async () => {
+  const ab = Date.now() - 86400000;
+  const konten = { ...ADMIN, tokB6a: { uid: 'altKunde000001', email: 'a@kunde.de', emailVerified: true }, tokB6b: { uid: 'neuKunde000001', email: 'n@kunde.de', emailVerified: true } };
+  const m = installiere(konten);
+  const fetchVorher = globalThis.fetch;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = typeof input === 'string' ? input : input.url;
+    if (url.includes('accounts:batchGet')) return new Response(JSON.stringify({ users: [
+      { localId: 'altKunde000001', email: 'a@kunde.de', emailVerified: true, createdAt: String(ab - 1000) },
+      { localId: 'neuKunde000001', email: 'n@kunde.de', emailVerified: true, createdAt: String(ab + 1000) }] }), { status: 200 });
+    return fetchVorher(input, init);
+  };
+  try {
+    const env = await erzeugeTestEnv({ ADMIN_EMAILS: 'chef@beispiel.de', FREIGABE_ZAEHLEN_AB: new Date(ab).toISOString() });
+    const b = await (await anfrage(env, { path: '/admin/freigabe-nachtrag', body: {}, headers: { Authorization: 'Bearer tokAdmin' } })).json();
+    assert.deepEqual({ g: b.gesetzt, u: b.uebersprungen }, { g: 1, u: { nach_stichtag: 1 } });
+  } finally { globalThis.fetch = fetchVorher; m.zurueck(); }
+});

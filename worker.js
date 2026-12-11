@@ -7700,6 +7700,7 @@ async function adminFreigabeNachtrag(request, authHeader, env, cors) {
       authToken: await getGoogleAccessToken(env),
       statusLesen: (uid) => freigabeStatus(uid, env),
       istWegwerf: istWegwerfMail,
+      stichtagMs: Date.parse(String(env.FREIGABE_ZAEHLEN_AB || '')), // Gegenlesung B6: Konten ab dem Stichtag nur über /freigabe-status mit Zählung
     });
     await adminLogEintragen(env, verified.email, trocken ? 'freigabe_nachtrag_trocken' : 'freigabe_nachtrag', '-', { geprueft: bericht.geprueft, schon: bericht.schon, gesetzt: bericht.gesetzt, fehler: bericht.fehler, uebersprungen: JSON.stringify(bericht.uebersprungen) });
     return adminAntwort({ ok: true, trocken, ...bericht }, 200, cors);
