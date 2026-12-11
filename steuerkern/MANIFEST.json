@@ -11,7 +11,7 @@
     "geld.js": "5088847eac9557f12b327656bf7625c450027045fd057eb9f00f5f95c9970f8c",
     "gewst.js": "98562776dea00ebcfd7801b44d4ae0f91ab40f997f5efb4a113eff47995b34a1",
     "gruppe.js": "290769c057187a0a97e141c29cd0963d16cd3466c940d6560a2a80bd24cb4f8f",
-    "hinweise.js": "2a1caa9744e88dfcdac06fec5d924769434465af7f93373e76623f72f034e695",
+    "hinweise.js": "6df1c8924b7f997d74e30767a9c6fc0d8e1c7a4621a44c2db639a6438bcc3630",
     "index.js": "79964397fd1c16c0525854541d12c962853211cfb30c42238ebdee9a053f56cd",
     "kasse.js": "d4c07375ed9406b4a8eec201243c67eceb879274b0b3053c0c336138c9551e0b",
     "korrektur-anteilig.js": "ce17f3f3e20266f22e798eeac86803f97d20d70c3f1397f00e0ff9b2aa0ca751",
@@ -29,7 +29,7 @@
     "golden/pruefberichte.json": "198d30efbc07c5fb7a7b2a6467b9dcfb7b3501b9fa2ea79cbd781504630117f1",
     "golden/referenzfaelle.json": "92ef721d59ee9bea46a1d673c9b19afc11b56a684449dfaaa0a7ac42d159457d"
   },
-  "erzeugt": "2026-12-11T20:28:35.196Z",
+  "erzeugt": "2026-12-11T20:28:55.714Z",
   "nur_app": [
     "schatten.js"
   ]
