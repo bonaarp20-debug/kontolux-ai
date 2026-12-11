@@ -11877,6 +11877,14 @@ const SUMUP_SYNC_KV_KEY = 'sumup_sync_uids';
 // überschrieben (lesen, ändern, schreiben ohne Sperre). Ein eigener Schlüssel je Nutzer kann nicht durch das Schreiben eines anderen verloren gehen;
 // der Cron ruft die Vereinigung beider Quellen ab. Die Sammelliste bleibt für Bestandsnutzer und das Trennen (regel/loeschlaeufe-konto.js) erhalten.
 const SUMUP_SYNC_KV_PRAEFIX = 'sumup_sync_u:';
+// Gesamtcheck P06 M3: Der Cron teilt die Unteranfragen-Grenze eines Aufrufs auf alle Konten (dazu der AWIN-Lauf). Darum wie bei AWIN reihum höchstens
+// SUMUP_CRON_KONTEN_MAX Konten je Lauf (Cursor im KV), je Konto höchstens SUMUP_CRON_BUCHUNGEN_JE_KONTO neue Buchungen, und keine weiteren Konten, sobald der Lauf
+// SUMUP_CRON_BUCHUNGEN_GESAMT erreicht hat. Der Abruf-Cursor wird nach jeder Seite gespeichert; der Rest folgt im nächsten Lauf (alle 3 Stunden) oder über „Jetzt abrufen“.
+const SUMUP_CRON_KONTEN_MAX = 30;
+const SUMUP_CRON_BUCHUNGEN_JE_KONTO = 100; // wie SUMUP_DETAIL_MAX
+const SUMUP_CRON_PRUEFUNGEN_JE_KONTO = 300; // Duplikatprüfungen je Konto und Lauf (erneut gelesene, schon gebuchte Einträge)
+const SUMUP_CRON_BUCHUNGEN_GESAMT = 300;
+const SUMUP_CRON_CURSOR_KV = 'sumup_cron_cursor';
 const SUMUP_ABRUF_SPERRE_PRAEFIX = 'sumup_abruf_sperre:'; // „Jetzt abrufen“: Zeitpunkt des letzten Abrufs je Konto
 const SUMUP_ABRUF_WARTEN_MS = 60 * 1000;
 // Eine PENDING-Zahlung hält den Abruf-Cursor an, damit sie mit ihrem Endstatus gebucht wird. Hängt sie länger als diese Frist (Stufe 1, Fehler 12),
@@ -11974,7 +11982,7 @@ function sumupTransaktionZuBeleg(item) {
  * Cursor davor stehen, damit sie beim nächsten Lauf mit ihrem Endstatus gebucht wird.
  * @returns {Promise<{gebucht: number, uebersprungen?: string}>}
  */
-async function syncSumupFuerNutzer(userId, env, adminToken) {
+async function syncSumupFuerNutzer(userId, env, adminToken, { maxBuchungen = Infinity, maxPruefungen = Infinity } = {}) {
   const docPath = `users/${userId}/webhook_secrets/sumup`;
   const cfgDoc = await firestoreGetDoc(docPath, adminToken);
   const f = cfgDoc?.fields || {};
@@ -12000,8 +12008,19 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
   // Saetze C (F4): Satz je Artikel nur mit Schalter satz_plattform (Kontext einmal je Lauf, erst bei der ersten Zahlung gelesen). Ohne Schalter Ablauf wie bisher.
   let satzK = null; let regelnSumup; let skrSumup; let detailRest = SUMUP_DETAIL_MAX; let satzVertagt = false;
   const vertagtAlt = String(firestoreValue(f.sync_satz_vertagt) || ''); let vertagtNeu = ''; // Gegenlesung 08.12.2026 (SUMUP_VERTAGT_MAX)
+  let budgetErreicht = false; // P06 M3: Grenze je Konto im Cron erreicht (Rest im nächsten Lauf)
+  let pruefungen = 0; // P06 M3: Duplikatprüfungen kosten auch je eine Unteranfrage
+  let cursorGespeichert = seit;
+  const cursorSpeichern = async () => { // P06 M3: Zwischenstand nach jeder Seite, damit ein Abbruch (Unteranfragen-Grenze) nicht wieder von vorn beginnt
+    if (cursor === cursorGespeichert) return;
+    await fetch(`https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/${docPath}?updateMask.fieldPaths=sync_cursor&currentDocument.exists=true`, {
+      method: 'PATCH', headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: { sync_cursor: { stringValue: cursor } } })
+    });
+    cursorGespeichert = cursor;
+  };
 
   for (let seite = 0; seite < 10 && query; seite++) {
+    if (seite > 0) await cursorSpeichern();
     const daten = await sumupGet(basis + query, apiKey);
     for (const item of daten?.items || []) {
       if (String(item.status || '').toUpperCase() === 'PENDING') {
@@ -12010,11 +12029,13 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
         else cursorGesperrt = true;
         continue;
       }
+      if (gebucht >= maxBuchungen || pruefungen >= maxPruefungen) { budgetErreicht = true; break; } // P06 M3: Cursor bleibt vor diesem Eintrag
       const cursorVorher = cursor;
       if (!cursorGesperrt && item.timestamp) cursor = item.timestamp;
       const belegData = sumupTransaktionZuBeleg(item);
       if (!belegData) continue;
       const dedupKey = `sumup_${item.transaction_id || item.id || item.transaction_code}_${String(item.type || 'PAYMENT').toUpperCase()}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+      pruefungen++;
       if (await isAlreadyProcessed(userId, dedupKey, adminToken)) continue;
       if (belegData.typ === 'rechnung_ausgehend') {
         belegData.plattformRef = refBereinigen('sumup', item.transaction_id || item.id || item.transaction_code); // Stufe 2b-I S1
@@ -12053,7 +12074,7 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
       await markAsProcessed(userId, dedupKey, adminToken);
       if (!erg?.duplicate && !erg?.skipped) gebucht++; // ein paralleler Lauf (Knopf und Cron) hat den Beleg schon angelegt: nicht als neu zählen
     }
-    if (satzVertagt) break; // Saetze C (F4): Lauf endet vor der Zahlung ohne Einzelabruf
+    if (satzVertagt || budgetErreicht) break; // Saetze C (F4): Lauf endet vor der Zahlung ohne Einzelabruf; P06 M3: Grenze je Konto
     const next = (daten?.links || []).find(l => l.rel === 'next')?.href;
     query = next ? (next.includes('?') ? next.slice(next.indexOf('?')) : null) : null;
   }
@@ -12067,8 +12088,8 @@ async function syncSumupFuerNutzer(userId, env, adminToken) {
     headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ fields: { sync_cursor: { stringValue: cursor }, sync_letzter_lauf: { timestampValue: new Date().toISOString() }, sync_pending_ausgelassen: { stringValue: String(pendingGesamt) }, ...(mitVertagt ? { sync_satz_vertagt: { stringValue: vertagtNeu } } : {}) } })
   });
-  await merkeEmpfang(env, userId, 'sumup', 'abruf', `${gebucht} neue Umsätze${pendingGesamt ? ` · ${pendingGesamt} Zahlung(en) länger als 48 Stunden ausstehend, nicht gebucht` : ''}${satzVertagt ? ' · weitere Zahlungen folgen beim nächsten Abruf (Steuersätze je Artikel)' : ''}`);
-  return { gebucht, ...(satzVertagt ? { vertagt: true } : {}) };
+  await merkeEmpfang(env, userId, 'sumup', 'abruf', `${gebucht} neue Umsätze${pendingGesamt ? ` · ${pendingGesamt} Zahlung(en) länger als 48 Stunden ausstehend, nicht gebucht` : ''}${satzVertagt ? ' · weitere Zahlungen folgen beim nächsten Abruf (Steuersätze je Artikel)' : ''}${budgetErreicht ? ' · weitere Umsätze folgen beim nächsten Abruf' : ''}`);
+  return { gebucht, ...(satzVertagt ? { vertagt: true } : {}), ...(budgetErreicht ? { budget: true } : {}) };
 }
 
 async function registriereSumupSync(userId, env) {
@@ -12140,10 +12161,21 @@ async function syncAlleSumupNutzer(env) {
   const abgeglichen = await sumupListeAbgleichen(env, adminToken); // einmaliger Abgleich der Bestandsnutzer (M4)
   const liste = [...new Set([...(await sumupSyncNutzer(env)), ...abgeglichen])];
   if (!liste.length) return;
+  // P06 M3: reihum ab dem Konto nach dem zuletzt bearbeiteten (wie AWIN), höchstens SUMUP_CRON_KONTEN_MAX, bis die Buchungsgrenze des Laufs erreicht ist
+  liste.sort();
+  let letzter = '';
+  try { letzter = (await env.PROFIL_KV.get(SUMUP_CRON_CURSOR_KV)) || ''; } catch (e) { letzter = ''; }
+  const start = liste.findIndex((u) => u > letzter);
+  const reihe = (start < 0 ? liste : [...liste.slice(start), ...liste.slice(0, start)]).slice(0, SUMUP_CRON_KONTEN_MAX);
   const entfernen = [];
-  for (const uid of liste) {
+  let gebuchtLauf = 0;
+  let zuletzt = null;
+  for (const uid of reihe) {
+    if (gebuchtLauf >= SUMUP_CRON_BUCHUNGEN_GESAMT) break;
+    zuletzt = uid;
     try {
-      const r = await syncSumupFuerNutzer(uid, env, adminToken);
+      const r = await syncSumupFuerNutzer(uid, env, adminToken, { maxBuchungen: SUMUP_CRON_BUCHUNGEN_JE_KONTO, maxPruefungen: SUMUP_CRON_PRUEFUNGEN_JE_KONTO });
+      gebuchtLauf += r.gebucht || 0;
       if (r.uebersprungen === 'nicht_aktiv') entfernen.push(uid);
       if (r.gebucht) console.log('SumUp-Abruf:', r.gebucht, 'Beleg(e) für', kurz(uid));
     } catch (e) {
@@ -12152,6 +12184,7 @@ async function syncAlleSumupNutzer(env) {
       await merkeEmpfang(env, uid, 'sumup', 'abruf_fehler', e.message);
     }
   }
+  if (zuletzt) { try { await env.PROFIL_KV.put(SUMUP_CRON_CURSOR_KV, zuletzt); } catch (e) { /* nächster Lauf beginnt vorn: kein Verlust, nur andere Reihenfolge */ } }
   // Deaktivierte/gelöschte Nutzer entfernen — ohne die Liste von vorhin zurückzuschreiben (Stufe 1, Fehler 11): Wer während des Laufs gespeichert hat,
   // steht in der frisch gelesenen Liste und bleibt. Vor dem Entfernen wird noch einmal geprüft, ob der Nutzer inzwischen wieder aktiv ist.
   if (entfernen.length) {

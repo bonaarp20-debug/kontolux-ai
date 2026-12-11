@@ -1,8 +1,8 @@
-// Gesamtcheck P06 (Webhooks und Abrufe): M1 Mollie-Erstattungsabruf, M2 Stripe-Erstattung über refund.updated. In-Memory-Firestore und nachgebaute Plattformen wie in integr-s1-*.test.mjs.
+// Gesamtcheck P06 (Webhooks und Abrufe): M1 Mollie-Erstattungsabruf, M2 Stripe-Erstattung über refund.updated, M3 SumUp-Cron. In-Memory-Firestore und nachgebaute Plattformen wie in integr-s1-*.test.mjs.
 // Kein Netz, keine echten Daten, keine Secrets.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { zuruecksetzen, config, post, belege, w, S, api, stripeSigniert } from './integr-s1-helfer.mjs';
+import { zuruecksetzen, config, post, belege, w, S, api, stripeSigniert, docs, kvMap, worker, env, ctx, USER } from './integr-s1-helfer.mjs';
 
 const FORM = { 'Content-Type': 'application/x-www-form-urlencoded' };
 const mollie = (id) => post('mollie', new URLSearchParams({ id }).toString(), FORM);
@@ -81,4 +81,71 @@ test('M2 Stripe: refund.updated ohne previous_attributes.status bucht nichts (wi
   const r = await stripe('refund.updated', erstattung('succeeded'));
   assert.equal(r.status, 200);
   assert.equal(abfluesse().length, 0);
+});
+
+// ── M3 SumUp-Cron ──────────────────────────────────────────────────────────────────────────────────────────
+const sumupCron = () => worker.scheduled({ cron: '15 */3 * * *' }, env, ctx);
+const sumupTx = (n, ts) => ({ transaction_id: 'tx-' + n, transaction_code: 'C' + n, type: 'PAYMENT', status: 'SUCCESSFUL', amount: 5, timestamp: ts, payment_type: 'POS' });
+const belegeVon = (uid) => [...docs.keys()].filter((p) => p.startsWith(`users/${uid}/dokumente/`)).length;
+const sumupKonto = (uid, seit = '2026-01-01T00:00:00.000Z') => { config('sumup', { api_key: S('sup_sk_gueltig123456'), merchant_code: S('MTEST123'), sync_seit: S(seit) }, '19', uid); kvMap.set('sumup_sync_u:' + uid, '1'); };
+
+test('M3 SumUp-Cron: höchstens 30 Konten je Lauf, reihum mit Cursor im KV; der nächste Lauf beginnt beim nächsten Konto', async () => {
+  zuruecksetzen();
+  const uids = Array.from({ length: 35 }, (_, i) => `konto${String(i).padStart(2, '0')}`);
+  for (const u of uids) sumupKonto(u);
+  api.sumupTransaktionen.push(sumupTx(1, '2026-02-01T10:00:00.000Z'));
+  await sumupCron();
+  assert.equal(uids.filter((u) => belegeVon(u) > 0).length, 30, 'erster Lauf: 30 Konten');
+  assert.equal(kvMap.get('sumup_cron_cursor'), 'konto29');
+  await sumupCron();
+  assert.equal(uids.filter((u) => belegeVon(u) > 0).length, 35, 'zweiter Lauf: die übrigen 5 kommen dran');
+  assert.equal(uids.reduce((s, u) => s + belegeVon(u), 0), 35, 'niemand doppelt');
+});
+
+test('M3 SumUp-Cron: höchstens 100 neue Buchungen je Konto und Lauf; der nächste Lauf setzt am Cursor fort, nichts doppelt', async () => {
+  zuruecksetzen();
+  sumupKonto(USER);
+  for (let n = 1; n <= 250; n++) api.sumupTransaktionen.push(sumupTx(n, new Date(Date.UTC(2026, 1, 1, 10, 0, n)).toISOString()));
+  const echt = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.url;
+    if (url.includes('/transactions/history') && url.includes('offset=200')) throw new Error('Unteranfragen-Grenze (nachgestellt)');
+    return echt(input, init);
+  };
+  try { await sumupCron(); } finally { globalThis.fetch = echt; }
+  assert.equal(belegeVon(USER), 100, 'Grenze je Konto: 100 neue Buchungen');
+  const cursor1 = w(docs.get(`users/${USER}/webhook_secrets/sumup`), 'sync_cursor');
+  assert.equal(cursor1, new Date(Date.UTC(2026, 1, 1, 10, 0, 100)).toISOString());
+  await sumupCron();
+  assert.equal(belegeVon(USER), 200);
+  await sumupCron();
+  assert.equal(belegeVon(USER), 250, 'alles gebucht, nichts doppelt');
+});
+
+test('M3 SumUp-Cron: Seitenweise Zwischenstand – scheitert Seite 2, bleibt der Cursor nach Seite 1 stehen (nicht am Anfang)', async () => {
+  zuruecksetzen();
+  sumupKonto(USER);
+  for (let n = 1; n <= 150; n++) api.sumupTransaktionen.push(sumupTx(n, new Date(Date.UTC(2026, 1, 1, 10, 0, n)).toISOString()));
+  // Grenze je Konto ausreichend: Abbruch beim Abruf der zweiten Seite
+  const echt = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.url;
+    if (url.includes('/transactions/history') && url.includes('offset=100')) throw new Error('Netzfehler (nachgestellt)');
+    return echt(input, init);
+  };
+  try { await sumupCron(); } finally { globalThis.fetch = echt; }
+  assert.equal(belegeVon(USER), 100);
+  assert.equal(w(docs.get(`users/${USER}/webhook_secrets/sumup`), 'sync_cursor'), new Date(Date.UTC(2026, 1, 1, 10, 0, 100)).toISOString(), 'Zwischenstand nach Seite 1 gespeichert');
+});
+
+test('M3 SumUp-Cron: nach 300 neuen Buchungen im Lauf beginnt kein weiteres Konto; es kommt im nächsten Lauf zuerst dran', async () => {
+  zuruecksetzen();
+  const uids = ['kontoA1', 'kontoB2', 'kontoC3', 'kontoD4'];
+  for (const u of uids) sumupKonto(u);
+  for (let n = 1; n <= 100; n++) api.sumupTransaktionen.push(sumupTx(n, new Date(Date.UTC(2026, 1, 1, 10, 0, n)).toISOString()));
+  await sumupCron();
+  assert.deepEqual(uids.map(belegeVon), [100, 100, 100, 0]);
+  assert.equal(kvMap.get('sumup_cron_cursor'), 'kontoC3');
+  await sumupCron();
+  assert.equal(belegeVon('kontoD4'), 100);
 });

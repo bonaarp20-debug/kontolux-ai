@@ -49,8 +49,11 @@ test('Fehler 12: Eine seit über 48 Stunden hängende PENDING-Zahlung blockiert 
   kvMap.set('sumup_sync_uids', JSON.stringify([USER]));
   api.sumupTransaktionen.push(tx(0, 'PENDING', ts(seit, 10)));
   for (let n = 1; n <= 1150; n++) api.sumupTransaktionen.push(tx(n, 'SUCCESSFUL', ts(seit, 10 + n)));
-  for (let lauf = 0; lauf < 3; lauf++) await cron();
+  // Gesamtcheck P06 M3: höchstens 100 neue Buchungen je Konto und Cron-Lauf, der Rest folgt in den nächsten Läufen
+  let laeufe = 0;
+  while (belege('sumup_webhook').length < 1150 && laeufe < 20) { await cron(); laeufe++; }
   assert.equal(belege('sumup_webhook').length, 1150, 'alle Umsätze nach der hängenden Zahlung gebucht');
+  assert.equal(laeufe, 12, '100 je Lauf');
   assert.match(String(w(docs.get(cfgPfad()), 'letzter_empfang_info')), /ausstehend/);
 });
 
