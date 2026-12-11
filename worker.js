@@ -180,6 +180,12 @@ function istVpnOderRechenzentrum(ip) {
 async function kontenZaehlen(uid, ip, email, env, verdaechtig = false) {
   if (!env.PROFIL_KV) return;
   if (await env.PROFIL_KV.get(`gezaehlt:${uid}`)) return;
+  // GC-P01-02 (Gegenlesung B5): VPN-Konten zuerst auf „wartet“ setzen, DANN gezaehlt. Sonst sieht ein paralleler Aufruf gezaehlt ohne Status
+  // und /freigabe-status gäbe den Claim (Rest des Fensters fängt die Nachprüfung in freigabeClaimSichern ab).
+  if (verdaechtig) {
+    await env.PROFIL_KV.put(`status:${uid}`, 'wartet');
+    await env.PROFIL_KV.put(`freigabe-grund:${uid}`, 'vpn');
+  }
   await env.PROFIL_KV.put(`gezaehlt:${uid}`, '1', { expirationTtl: FENSTER_SEKUNDEN });
   // IP-Adresse nur als gekürzter Hash im Schlüssel (Datenminimierung)
   const schluessel = `ip-konten:${(await sha256Hex(`ip|${ip}`)).slice(0, 32)}`;
@@ -271,8 +277,18 @@ async function freigabeClaimSichern(verified, env, clientIP) {
     }
     const e = freigabeEntscheiden({ status: await freigabeStatus(verified.uid, env), bestaetigt: verified.emailVerified === true, wegwerf: istWegwerfMail(verified.email) });
     if (!e.frei) return 'fehlt';
-    const r = await freigabeClaimSchreiben(verified.uid, true, { fetchFn: fetch, authToken: await getGoogleAccessToken(env), vorhanden: verified.customAttributes || '' });
+    const authToken = await getGoogleAccessToken(env);
+    const r = await freigabeClaimSchreiben(verified.uid, true, { fetchFn: fetch, authToken, vorhanden: verified.customAttributes || '' });
     for (const [k, v] of tokenCache) if (v.uid === verified.uid) tokenCache.delete(k); // nächster Aufruf liest den neuen Serverstand
+    // Gegenlesung B5: Nachprüfung gegen den Wettlauf mit einem parallelen kontenZaehlen (IP-Limit): ist das Konto inzwischen „wartet“/„abgelehnt“,
+    // Claim sofort wieder entfernen (das Token mit Claim holt sich die App erst danach, in der Regel also nie)
+    if (r.geaendert) {
+      const nachher = await freigabeStatus(verified.uid, env);
+      if (nachher === 'wartet' || nachher === 'abgelehnt') {
+        await freigabeClaimSchreiben(verified.uid, false, { fetchFn: fetch, authToken });
+        return 'fehlt';
+      }
+    }
     return r.geaendert ? 'neu' : 'gesetzt';
   } catch (err) {
     console.error('freigabeClaimSichern:', String(err && err.message).slice(0, 120), 'uid=', kurz(verified.uid));

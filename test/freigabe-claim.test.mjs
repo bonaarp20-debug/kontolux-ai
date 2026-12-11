@@ -282,3 +282,35 @@ test('/admin/ablehnen entzieht den Claim, und /freigabe-status setzt ihn danach 
     assert.equal(m.log.updates.length, updatesVorher);
   } finally { m.zurueck(); }
 });
+
+// ── Gegenlesung B5: Wettlauf gezaehlt/Status ────────────────────────────────────────────────
+test('B5: VPN-Konto: Status „wartet“ wird VOR gezaehlt geschrieben (eine zweite Anfrage sieht nie gezaehlt ohne Status)', async () => {
+  const m = installiere({ tokV1: { uid: 'vpnRace0000001', email: 'v@kunde.de', emailVerified: true, createdAt: Date.now() - 60000 } });
+  try {
+    const env = await erzeugeTestEnv();
+    const reihenfolge = [];
+    const put = env.PROFIL_KV.put.bind(env.PROFIL_KV);
+    env.PROFIL_KV.put = async (k, v, o) => { reihenfolge.push(k.split(':')[0]); return put(k, v, o); };
+    assert.deepEqual((await status(env, 'tokV1', '1.12.0.9')).body, { status: 'wartet', freigabe_claim: 'fehlt' });
+    assert.ok(reihenfolge.indexOf('status') >= 0 && reihenfolge.indexOf('status') < reihenfolge.indexOf('gezaehlt'), reihenfolge.join(','));
+    assert.equal(m.log.updates.filter((u) => u.customAttributes).length, 0);
+  } finally { m.zurueck(); }
+});
+
+test('B5: geht das Konto während des Setzens auf „wartet“ (paralleler Aufruf), nimmt der Worker den Claim sofort wieder weg', async () => {
+  const konten = { tokR: { uid: 'race0000000001', email: 'r@kunde.de', emailVerified: true } };
+  const m = installiere(konten);
+  const env = await erzeugeTestEnv();
+  const fetchVorher = globalThis.fetch;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = typeof input === 'string' ? input : input.url;
+    if (url.includes('accounts:update') && (JSON.parse(init.body).customAttributes || '').includes('"freigegeben":true')) await env.PROFIL_KV.put('status:race0000000001', 'wartet');
+    return fetchVorher(input, init);
+  };
+  try {
+    const r = await status(env, 'tokR');
+    assert.equal(r.body.freigabe_claim, 'fehlt');
+    assert.equal(r.body.status, 'wartet');
+    assert.equal(konten.tokR.customAttributes, '{}', 'Claim wieder entfernt');
+  } finally { globalThis.fetch = fetchVorher; m.zurueck(); }
+});
