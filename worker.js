@@ -786,6 +786,13 @@ export default {
       if (verifiedEmail && url.pathname === '/abo') body.email = verifiedEmail;
       // Security-Audit 2026-10-16: Ohne E-Mail im Token würde die vom Client gesendete Adresse
       // übernommen. Dann könnte jeder Token-Inhaber beliebige Adressen an- oder abmelden.
+      // Gesamtcheck M2: Eintragen in die Monats-Erinnerung nur mit bestätigter Adresse (sonst ließe sich eine fremde Adresse eintragen,
+      // eine Einwilligung wäre nicht nachweisbar). Austragen geht immer.
+      if (url.pathname === '/abo' && verifiedEmail && (body.aktion || body.action) === 'add' && !verifiedEmailVerified) {
+        return new Response(JSON.stringify({ error: 'E-Mail nicht verifiziert', code: 'email-not-verified' }), {
+          status: 403, headers: { ...cors, 'Content-Type': 'application/json' }
+        });
+      }
       if (url.pathname === '/abo' && !verifiedEmail) {
         return new Response(JSON.stringify({ error: 'E-Mail im Token erforderlich' }), {
           status: 403, headers: { ...cors, 'Content-Type': 'application/json' }
