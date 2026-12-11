@@ -73,6 +73,7 @@ import { REGEL_SAMMLUNGEN, REGEL_UNTERSAMMLUNGEN, untersammlungenLoeschen, unter
 import { loeschModus, kontext as loeschKontext } from './regel/loeschlaeufe.js';
 import { integrationTrennen } from './regel/loeschlaeufe-konto.js';
 import { loeschlaeufeStuendlich, adminArchivLoeschen, LOESCH_CRON } from './regel/loeschlaeufe-plan.js';
+import { hatFreigabeClaim, freigabeEntscheiden, freigabeClaimSchreiben, nachtragSeite as freigabeNachtragSeite } from './regel/freigabe-claim.js'; // GC-P01-02: Custom Claim freigegeben (Regeln verlangen ihn beim Schreiben)
 
 const ALLOWED_ORIGINS = [
   'https://app.kontolux-ai.de',
@@ -252,6 +253,31 @@ async function freigabeBestaetigen(url, env, bestaetigt = false) {
 async function freigabeStatus(uid, env) {
   if (!env.PROFIL_KV) return null;
   return env.PROFIL_KV.get(`status:${uid}`);
+}
+
+// GC-P01-02: setzt den Custom Claim freigegeben, wenn das Konto die Worker-Prüfungen bestanden hat (Entscheidung in regel/freigabe-claim.js).
+// Aufruf nur aus /freigabe-status (protectedPaths: Token geprüft, Wegwerf-Adresse vorher gesperrt, neue Konten unter 24 h schon gezählt).
+// FREIGABE_ZAEHLEN_AB (ISO-Zeitpunkt, Worker-Variable): Konten, die ab dann angelegt wurden und noch keinen Claim haben, werden auch nach
+// 24 h noch durch IP-Zähler und VPN-Prüfung geschickt (sonst: Konto über die öffentliche Firebase-Schnittstelle anlegen, 24 h warten, Claim
+// ohne Zählung holen). Bestandskonten davor bekommen den Claim über den Nachtrag; fehlt die Variable, wird wie bisher nur unter 24 h gezählt.
+// Rückgabe: 'gesetzt' (war schon da), 'neu' (eben gesetzt, Token erneuern), 'fehlt' (kein Claim), 'fehler' (Setzen gescheitert).
+async function freigabeClaimSichern(verified, env, clientIP) {
+  if (!verified || !verified.uid) return 'fehlt';
+  if (hatFreigabeClaim(verified.customAttributes)) return 'gesetzt';
+  try {
+    const ab = Date.parse(String(env.FREIGABE_ZAEHLEN_AB || ''));
+    if (Number.isFinite(ab) && verified.createdAt && verified.createdAt >= ab && Date.now() - verified.createdAt >= 24 * 60 * 60 * 1000) {
+      await kontenZaehlen(verified.uid, clientIP, verified.email, env, istVpnOderRechenzentrum(clientIP));
+    }
+    const e = freigabeEntscheiden({ status: await freigabeStatus(verified.uid, env), bestaetigt: verified.emailVerified === true, wegwerf: istWegwerfMail(verified.email) });
+    if (!e.frei) return 'fehlt';
+    const r = await freigabeClaimSchreiben(verified.uid, true, { fetchFn: fetch, authToken: await getGoogleAccessToken(env), vorhanden: verified.customAttributes || '' });
+    for (const [k, v] of tokenCache) if (v.uid === verified.uid) tokenCache.delete(k); // nächster Aufruf liest den neuen Serverstand
+    return r.geaendert ? 'neu' : 'gesetzt';
+  } catch (err) {
+    console.error('freigabeClaimSichern:', String(err && err.message).slice(0, 120), 'uid=', kurz(verified.uid));
+    return 'fehler';
+  }
 }
 
 // Deaktiviert ein Firebase-Konto über den Admin-Zugang. Der Nutzer kann sich danach nicht mehr
@@ -699,6 +725,7 @@ export default {
       let verifiedUid = null;
       let verifiedEmail = null;
       let verifiedEmailVerified = false; // Stufe 3 B9: bestätigte Adresse (die Einwilligung zur Erinnerungsmail verlangt sie, der Endpunkt prüft sie selbst)
+      let verifiedNutzer = null; // GC-P01-02: geprüftes Konto für /freigabe-status (Claim, Alter)
       // ✅ /usage und /abo mit aufgenommen — sonst kann jeder ohne Token fremde
       // Nutzungszahlen abfragen bzw. beliebige E-Mail-Adressen an/abmelden.
       // ✅ /send-verification-email geschützt — E-Mail kommt aus dem verifizierten
@@ -725,6 +752,7 @@ export default {
           verifiedUid = verified.uid;
           verifiedEmail = verified.email;
           verifiedEmailVerified = verified.emailVerified === true;
+          verifiedNutzer = verified; // GC-P01-02: für /freigabe-status (Claim, Alter des Kontos)
           // Neue Konten (höchstens einen Tag alt) werden pro IP gezählt. Bestehende Nutzer nicht.
           if (verified.createdAt && Date.now() - verified.createdAt < 24 * 60 * 60 * 1000) {
             await kontenZaehlen(verified.uid, clientIP, verified.email, env, istVpnOderRechenzentrum(clientIP));
@@ -832,6 +860,8 @@ export default {
       if (url.pathname === '/admin/protokoll-migrieren') return handleAdminProtokollMigrieren(authHeader, env, cors);
       if (url.pathname === '/admin/freigeben') return adminFreigeben(request, authHeader, env, cors);
       if (url.pathname === '/admin/ablehnen') return adminAblehnen(request, authHeader, env, cors);
+      if (url.pathname === '/admin/freigabe-claim') return adminFreigabeClaim(request, authHeader, env, cors); // GC-P01-02: Notweg für einen Kunden
+      if (url.pathname === '/admin/freigabe-nachtrag') return adminFreigabeNachtrag(request, authHeader, env, cors); // GC-P01-02: Bestandskonten, Standard Trockenlauf
       if (url.pathname === '/admin/entsperren') return adminEntsperren(request, authHeader, env, cors);
       if (url.pathname === '/admin/verfahren') return adminVerfahren(request, authHeader, env, cors);
       if (url.pathname === '/admin/aufbewahrung') return adminAufbewahrung(request, authHeader, env, cors);
@@ -893,7 +923,10 @@ export default {
       // O9a M4: weitere Etappe der Kassendaten (gleicher Zugangsnachweis wie /pruefer-daten)
       if (url.pathname === '/pruefer-kasse') return handlePrueferKasse(body, env, cors, authHeader, limitIP);
       if (url.pathname === '/freigabe-status') {
-        return new Response(JSON.stringify({ status: (await freigabeStatus(verifiedUid, env)) || 'frei' }), {
+        // GC-P01-02: freigabe_claim sagt der App, ob sie ihr Token erneuern muss ('neu'), schon alles stimmt ('gesetzt') oder das Konto
+        // (noch) keinen Claim bekommt ('fehlt': wartet, abgelehnt, unbestätigt). Ein Fehler beim Setzen ändert die Statusantwort nie ('fehler').
+        const freigabeClaim = await freigabeClaimSichern(verifiedNutzer, env, clientIP);
+        return new Response(JSON.stringify({ status: (await freigabeStatus(verifiedUid, env)) || 'frei', freigabe_claim: freigabeClaim }), {
           status: 200, headers: { ...cors, 'Content-Type': 'application/json' }
         });
       }
@@ -2140,7 +2173,7 @@ async function verifyFirebaseToken(authHeader, env) {
   // falls dieser Cache je wieder ungefiltert genutzt wird.
   const cached = tokenCache.get(token);
   if (cached && Date.now() < cached.expiry && cached.emailVerified) {
-    return { uid: cached.uid, email: cached.email, emailVerified: cached.emailVerified, emailVerifiedRoh: cached.emailVerifiedRoh, createdAt: cached.createdAt, zweiterFaktor: cached.zweiterFaktor };
+    return { uid: cached.uid, email: cached.email, emailVerified: cached.emailVerified, emailVerifiedRoh: cached.emailVerifiedRoh, createdAt: cached.createdAt, zweiterFaktor: cached.zweiterFaktor, customAttributes: cached.customAttributes };
   }
 
   try {
@@ -2163,10 +2196,12 @@ async function verifyFirebaseToken(authHeader, env) {
     if (uid) {
       // Zweiter Faktor (Admin-MFA): Claim firebase.sign_in_second_factor ('totp'/'phone'). Das Token wurde oben von Google geprüft (accounts:lookup), die Nutzlast darf daher gelesen werden.
       const zweiterFaktor = tokenZweiterFaktor(token);
-      tokenCache.set(token, { uid, email, emailVerified, emailVerifiedRoh, zweiterFaktor, createdAt: Number(data.users?.[0]?.createdAt) || 0, expiry: Date.now() + 60 * 1000 });
+      // GC-P01-02: customAttributes (Custom Claims am Konto, Serverstand, nicht der Stand im Token) für freigabeClaimSichern
+      const customAttributes = data.users?.[0]?.customAttributes || '';
+      tokenCache.set(token, { uid, email, emailVerified, emailVerifiedRoh, zweiterFaktor, customAttributes, createdAt: Number(data.users?.[0]?.createdAt) || 0, expiry: Date.now() + 60 * 1000 });
       if (tokenCache.size > 1000) tokenCache.clear(); // Speicher begrenzen
     }
-    return uid ? { uid, email, emailVerified, emailVerifiedRoh, createdAt: Number(data.users?.[0]?.createdAt) || 0, zweiterFaktor: tokenZweiterFaktor(token) } : null;
+    return uid ? { uid, email, emailVerified, emailVerifiedRoh, createdAt: Number(data.users?.[0]?.createdAt) || 0, zweiterFaktor: tokenZweiterFaktor(token), customAttributes: data.users?.[0]?.customAttributes || '' } : null;
   } catch(e) { return null; }
 }
 
@@ -7605,11 +7640,56 @@ async function adminAblehnen(request, authHeader, env, cors) {
   try {
     await env.PROFIL_KV.put(`status:${r.uid}`, 'abgelehnt');
     await kontoSperren(r.uid, env);
+    // GC-P01-02: Freigabe-Claim entziehen (wirkt mit dem nächsten Token; die Sperre selbst verhindert schon die Anmeldung). Fehler brechen nicht ab.
+    try { await freigabeClaimSchreiben(r.uid, false, { fetchFn: fetch, authToken: await getGoogleAccessToken(env) }); } catch (e) { console.error('admin/ablehnen Claim:', String(e.message).slice(0, 80)); }
     await adminLogEintragen(env, r.admin, 'abgelehnt', r.uid, { grund: r.grund });
     return adminAntwort({ ok: true }, 200, cors);
   } catch (e) {
     console.error('admin/ablehnen:', e.message);
     return adminAntwort({ error: 'Ablehnen fehlgeschlagen' }, 500, cors);
+  }
+}
+
+// GC-P01-02 Notweg: Freigabe-Claim für EIN Konto setzen (Kunde fälschlich ohne Claim, z. B. Nachtrag übersprungen). Setzt zugleich den Status
+// auf 'frei' (ein Konto im Status „wartet“ bekäme sonst trotz Claim keinen Worker-Zugang). Gesperrte Konten (disabled) bleiben gesperrt.
+// Der Kunde muss die App neu laden (sie holt dann ein Token mit Claim); offene Sitzungen erneuern das Token spätestens nach einer Stunde.
+async function adminFreigabeClaim(request, authHeader, env, cors) {
+  const r = await adminRahmen(authHeader, request, env, cors);
+  if (r.fehler) return r.fehler;
+  try {
+    const war = await freigabeStatus(r.uid, env);
+    if (war === 'wartet' && env.PROFIL_KV) await env.PROFIL_KV.put(`status:${r.uid}`, 'frei');
+    const ergebnis = await freigabeClaimSchreiben(r.uid, true, { fetchFn: fetch, authToken: await getGoogleAccessToken(env) });
+    for (const [k, v] of tokenCache) if (v.uid === r.uid) tokenCache.delete(k);
+    await adminLogEintragen(env, r.admin, 'freigabe_claim_gesetzt', r.uid, { grund: r.grund, geaendert: ergebnis.geaendert, status_vorher: war || '-' });
+    return adminAntwort({ ok: true, geaendert: ergebnis.geaendert, hinweis: ergebnis.geaendert ? 'Claim gesetzt. Der Kunde lädt die App neu.' : 'Claim war schon gesetzt. Der Kunde lädt die App neu.' }, 200, cors);
+  } catch (e) {
+    console.error('admin/freigabe-claim:', e.message);
+    return adminAntwort({ error: 'Claim setzen fehlgeschlagen' }, 500, cors);
+  }
+}
+
+// GC-P01-02 Nachtrag: eine Seite (bis 100 Konten) der Bestandskonten mit dem Freigabe-Claim versehen. Standard ist der Trockenlauf; geschrieben
+// wird nur mit { trocken: false }. Die Admin-Konsole ruft Seite für Seite (naechsteSeite), bis keine mehr kommt. Wiederholbar (gesetzte Claims
+// zählen als 'schon'). Übersprungen werden gesperrte, wartende, abgelehnte, unbestätigte und Wegwerf-Konten (Liste zur Prüfung von Hand).
+async function adminFreigabeNachtrag(request, authHeader, env, cors) {
+  const verified = await verifyFirebaseToken(authHeader, env);
+  if (!istAdmin(verified, env)) return adminAntwort({ error: 'forbidden' }, 403, cors);
+  const body = await request.json().catch(() => ({}));
+  const trocken = body.trocken !== false;
+  const seite = typeof body.seite === 'string' && body.seite.length <= 2000 ? body.seite : '';
+  try {
+    const bericht = await freigabeNachtragSeite({ seite, trocken, groesse: 100 }, {
+      fetchFn: fetch,
+      authToken: await getGoogleAccessToken(env),
+      statusLesen: (uid) => freigabeStatus(uid, env),
+      istWegwerf: istWegwerfMail,
+    });
+    await adminLogEintragen(env, verified.email, trocken ? 'freigabe_nachtrag_trocken' : 'freigabe_nachtrag', '-', { geprueft: bericht.geprueft, schon: bericht.schon, gesetzt: bericht.gesetzt, fehler: bericht.fehler, uebersprungen: JSON.stringify(bericht.uebersprungen) });
+    return adminAntwort({ ok: true, trocken, ...bericht }, 200, cors);
+  } catch (e) {
+    console.error('admin/freigabe-nachtrag:', e.message);
+    return adminAntwort({ error: 'Nachtrag fehlgeschlagen' }, 500, cors);
   }
 }
 
