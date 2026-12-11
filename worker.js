@@ -8128,10 +8128,10 @@ async function sendMonthlyReminders(env, { fortsetzung = false } = {}) {
         'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click'
       });
       if (r.ok) { gesendet++; fehlerInFolge = 0; }
-      else if (r.status === 429 || r.status === 0) { // sicher nicht gesendet (429, oder status 0 = RESEND_API_KEY fehlt): Stand zurück, beim nächsten Lauf erneut
+      else if (r.status === 429 || r.status === 0 || r.status === 401 || r.status === 403) { // sicher nicht gesendet (429, oder status 0 = RESEND_API_KEY fehlt): Stand zurück, beim nächsten Lauf erneut
         stand.nach = vorher;
         await standSpeichern().catch(() => {});
-        abgebrochen = r.status === 0 ? 'resend_schluessel' : 'rate';
+        abgebrochen = (r.status === 0 || r.status === 401 || r.status === 403) ? 'resend_schluessel' : 'rate';
         break;
       } else {
         fehler++;
