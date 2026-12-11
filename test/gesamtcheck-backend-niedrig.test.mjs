@@ -56,5 +56,9 @@ test('N11: /webhook-settings ohne bestätigte Adresse 403 email-not-verified; tr
     assert.equal((await r.json()).code, 'email-not-verified');
     const t = await anfrage(env, { path: '/webhook-settings', ip: '192.0.2.92', headers: { Authorization: 'Bearer tok-u' }, body: { action: 'trennen', plattform: 'stripe' } });
     assert.notEqual(t.status, 403, 'trennen nicht an der Bestätigung gesperrt');
+    // Gegenlesung B4: die Nutzer-Aktion trennen_jetzt (der echte Weg der App) ebenso
+    const tj = await anfrage(env, { path: '/webhook-settings', ip: '192.0.2.93', headers: { Authorization: 'Bearer tok-u' }, body: { action: 'trennen_jetzt', plattform: 'stripe' } });
+    let tjBody = null; try { tjBody = await tj.json(); } catch { /* kein JSON */ }
+    assert.notEqual(tjBody && tjBody.code, 'email-not-verified', 'trennen_jetzt nicht an der Bestätigung gesperrt');
   } finally { dienste.restore(); }
 });

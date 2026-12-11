@@ -747,8 +747,8 @@ export default {
           emailVerifiedRequiredPaths.push(KASSE_ZBON_PFAD); // KASSE-P5-KI
           emailVerifiedRequiredPaths.push(AWIN_PFAD); // AWIN (Zweig awin): Zugangsdaten eines Drittanbieters nur mit bestätigter Adresse
           emailVerifiedRequiredPaths.push(PLATTFORMBERICHT_PFAD); // Stufe 3 B9: Bericht-Import; Ausnahme einstellungen (der Widerruf braucht keine bestätigte Adresse; die Einwilligung prüft der Endpunkt, EMAIL_NICHT_BESTAETIGT)
-          emailVerifiedRequiredPaths.push('/webhook-settings'); // Gesamtcheck N11: speichert API-Schlüssel der Kunden (wie AWIN); Ausnahme trennen (Zugang entfernen geht immer)
-          if (emailVerifiedRequiredPaths.includes(url.pathname) && !verified.emailVerified && !(url.pathname === PLATTFORMBERICHT_PFAD && body.aktion === 'einstellungen') && !(url.pathname === '/webhook-settings' && body.action === 'trennen')) {
+          emailVerifiedRequiredPaths.push('/webhook-settings'); // Gesamtcheck N11: speichert API-Schlüssel der Kunden (wie AWIN); Ausnahme trennen und trennen_jetzt (Zugang entfernen geht immer, Gegenlesung B4)
+          if (emailVerifiedRequiredPaths.includes(url.pathname) && !verified.emailVerified && !(url.pathname === PLATTFORMBERICHT_PFAD && body.aktion === 'einstellungen') && !(url.pathname === '/webhook-settings' && (body.action === 'trennen' || body.action === 'trennen_jetzt'))) {
             const errorCors = getCORS(origin);
             return new Response(JSON.stringify({ error: 'E-Mail nicht verifiziert', code: 'email-not-verified' }), {
               status: 403,
