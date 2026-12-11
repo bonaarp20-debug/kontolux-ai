@@ -33,12 +33,14 @@ export const LISTE_MAX = 500;
 export const DATEI_MAX_BYTES = 5 * 1024 * 1024;
 // ELSTER E3 (06.12.2026): eigener Schalter je Dateiart (fehlt = aus, eigene Kontenliste fail-closed), zusätzlich zu elster_dateien. Nur App-Schalter; hier wirken sie als
 // zweite Sicherung, damit eine ZM- oder OSS-Datei nie protokolliert wird, wenn die Funktion für das Konto aus ist.
-export const ART_FEATURES = Object.freeze({ zm: 'elster_zm_datei', oss: 'elster_oss_datei' });
+// UStVA-Datei (11.12.2026, Zweig elster-ustva): ustva braucht elster_ustva_datei.
+export const ART_FEATURES = Object.freeze({ zm: 'elster_zm_datei', oss: 'elster_oss_datei', ustva: 'elster_ustva_datei' });
 // Feste Liste erlaubter Felder in werte je Dateiart (Gegenlesung E2: „nur Kennzahl -> Cent“). Gleich App regel/elster-werte.js WERTE_FELDER (Paritätstest
-// test/elster-e3-dateien.test.mjs). Für ustva/kasse folgt die Liste mit E4/E8; bis dahin gilt dort nur werteFehler.
+// test/elster-e3-dateien.test.mjs). ustva seit 11.12.2026 (nur Kennzahl -> volle Euro bzw. Cent, berichtigt 0/1); für kasse gilt bis E8 nur werteFehler.
 export const WERTE_FELDER = Object.freeze({
   zm: /^(zeilen|summe_cent|summe_euro|land_[A-Z]{2}_euro)$/,
   oss: /^(zeilen|zahlbetrag_cent|summe_bemessung_cent|summe_steuer_cent|land_[A-Z]{2}_(steuer|berichtigung)_cent)$/,
+  ustva: /^(berichtigt|kz(21|35|41|42|43|44|45|46|48|49|50|60|73|76|77|81|84|86|87|89|90|91|93|94|95)_euro|kz(36|37|39|47|59|61|62|63|64|65|66|67|69|74|80|83|85|96|98)_cent)$/,
 });
 
 export const ARTEN = Object.freeze({

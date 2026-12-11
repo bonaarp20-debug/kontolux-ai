@@ -246,6 +246,7 @@ export function kiTestFunktionenText(cfgKonto, stand = KI_FEATURES_AUS) {
   const dateien = an('elster_dateien');
   if (dateien && an('elster_zm_datei')) mh.push('„Datei für die Zusammenfassende Meldung“ › „Datei erzeugen und speichern“');
   if (dateien && an('elster_oss_datei') && st('oss')) mh.push('„Datei für die OSS-Steuererklärung (BZSt-Portal)“');
+  if (dateien && an('elster_ustva_datei')) mh.push('„Datei für die Umsatzsteuer-Voranmeldung“ (XML für den Import in Mein ELSTER; auch Knopf „Datei für Mein ELSTER“ in der Voranmeldung)');
   if (mh.length) z.push(`Menü › Elster › Meldehilfen: ${mh.join('; ')}.`);
   if (dateien) z.push('Einstellungen › Buchhaltung › „Angaben für ELSTER-Dateien“. Kontolux übermittelt nichts; die Datei lädt der Nutzer selbst hoch.');
   return z.length ? `## FUNKTIONEN NUR FÜR DIESES KONTO (Testphase, wie Liste KONTOLUX-FUNKTIONEN behandeln)\n- ${z.join('\n- ')}` : '';

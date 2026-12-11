@@ -20,7 +20,7 @@ const rufe = async (fs, body, uid = UID) => { const r = await regelElsterDateien
 const cfg = (fs, features, konten) => fs.setze('config/features', { kern_max: 'an', features, ...(konten ? { features_konten: konten } : {}) });
 
 test('ZM/OSS brauchen ihren eigenen Schalter zusätzlich zu elster_dateien (fehlt = aus), sonst 503 und nichts geschrieben', async () => {
-  assert.deepEqual(ART_FEATURES, { zm: 'elster_zm_datei', oss: 'elster_oss_datei' });
+  assert.deepEqual(ART_FEATURES, { zm: 'elster_zm_datei', oss: 'elster_oss_datei', ustva: 'elster_ustva_datei' }); // ustva: Zweig elster-ustva (11.12.2026)
   const fs = fakeFirestore();
   cfg(fs, { elster_dateien: 'an' });
   assert.equal((await rufe(fs, zm())).status, 503);
