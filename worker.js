@@ -9415,7 +9415,9 @@ async function verifyStripeSignature(rawBody, signatureHeader, secret) {
   const signaturen = parts.filter(([k, v]) => k === 'v1' && v).map(([, v]) => v);
   if (!timestamp || !signaturen.length) return { valid: false, reason: 'malformed_header' };
 
-  if (Math.abs(Date.now() / 1000 - parseInt(timestamp, 10)) > 300) {
+  // Gesamtcheck P06 N1: nicht numerisches t (parseInt = NaN) galt als im Fenster (NaN > 300 ist false): jetzt fail-closed
+  const tSek = /^\d{1,12}$/.test(timestamp) ? Number(timestamp) : NaN;
+  if (!Number.isFinite(tSek) || Math.abs(Date.now() / 1000 - tSek) > 300) {
     return { valid: false, reason: 'replay' };
   }
 
@@ -13166,7 +13168,8 @@ function shopifyEventToBeleg(topic, payload) {
  * Ereignisses, bleibt bei Wiederholungen gleich); Shopify wiederholt eine Zustellung bis zu 8-mal innerhalb von 4 Stunden und entfernt danach das Abo
  * (shopify.dev, "Troubleshooting webhooks"; Stufe 2a (g): die frühere Angabe "48 Stunden" war falsch). Die Grenze von 72 Stunden unten bleibt bewusst großzügig. Ein
  * signierter Aufruf, dessen Auslösezeit älter als 72 Stunden ist (oder in der Zukunft über 10 Minuten liegt), ist
- * kein legitimer Aufruf mehr und wird abgelehnt. Fehlt der Header oder ist er unlesbar, gilt das Ereignis weiter
+ * kein legitimer Aufruf mehr und wird abgelehnt. Gesamtcheck P06 N7: Der Header (wie X-Shopify-Topic) ist NICHT von der HMAC gedeckt (sie gilt nur dem Körper);
+ * die Prüfung ist darum nur ein Plausibilitätsfilter, keine Replay-Sperre. Fehlt der Header oder ist er unlesbar, gilt das Ereignis weiter
  * (Idempotenz über Webhook-ID und Bestell-/Erstattungs-ID bleibt die eigentliche Sperre; die Marker werden nie
  * automatisch gelöscht). CopeCart und Digistore24 liefern keinen verlässlich dokumentierten Zeitstempel im
  * signierten Teil: dort schützt allein die Idempotenz über transaction_id (+ Ereignisart).

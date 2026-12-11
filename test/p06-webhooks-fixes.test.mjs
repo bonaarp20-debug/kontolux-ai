@@ -203,3 +203,16 @@ test('M4 Ablefy (Reseller): Kleinunternehmer mit Satz 19: Anteil ohne Aufschlag,
   assert.equal(w(b, 'betrag'), 119, 'eigener Name: Kaufpreis wie bisher (kein Anteil, kein Aufschlag)');
   assert.doesNotMatch(w(b, 'buchungstext'), /passt nicht/);
 });
+
+// ── N1 Stripe: nicht numerischer Zeitstempel in der Signatur gilt nicht mehr als im Fenster ──────────────────
+test('N1 Stripe: Signatur mit t=abc (HMAC sonst gültig) wird abgelehnt; numerisches t wie bisher', async () => {
+  stripeKonto();
+  const body = JSON.stringify({ id: 'evt_p06_n1', type: 'refund.created', livemode: true, data: { object: erstattung('succeeded', { id: 're_p06n1' }) } });
+  const sig = (t) => ({ 'Stripe-Signature': `t=${t},v1=${crypto.createHmac('sha256', SS).update(`${t}.${body}`).digest('hex')}` });
+  let r = await post('stripe', body, sig('abc'));
+  assert.equal(r.status, 400);
+  assert.equal(abfluesse().length, 0);
+  r = await post('stripe', body, sig(Math.floor(Date.now() / 1000)));
+  assert.equal(r.status, 200, r.text);
+  assert.equal(abfluesse().length, 1);
+});
