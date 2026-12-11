@@ -42,6 +42,8 @@ SPEICHER_EU = "an"
 # LOESCHLAEUFE_MAX ist die gemeinsame Obergrenze (strengere Einstellung gewinnt): "aus" schaltet alle Läufe ab (Notaus).
 # Stufe 1 (Kontolux docs/regelbesteuerung/19-phase3/loeschlaeufe-pruefung.md Abschnitt 5/6): alle außer TRENNEN "trocken" (zählt nur), TRENNEN "aus".
 LOESCHLAEUFE_MAX = "an"
+# WEGWERF: solange nicht "an", löscht der alte 03:00-Weg (gesperrteKontenLoeschen) fällige gesperrte Konten WIRKLICH (Zusage DSE: nach 30 Tagen),
+# aber nur ohne Aufbewahrungsdaten (Gesamtcheck P10 M3: alle AUFBEWAHRUNG_SAMMLUNGEN außer audit_log und Belegordner). "trocken" zählt hier nur im neuen Weg.
 LOESCHLAUF_WEGWERF = "trocken"
 LOESCHLAUF_ARCHIV = "trocken"
 LOESCHLAUF_ADMIN = "trocken"

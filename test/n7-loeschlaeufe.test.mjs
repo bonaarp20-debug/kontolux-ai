@@ -184,6 +184,7 @@ test('Trockenlauf aller Läufe zur Fristen-Stunde: nichts wird geschrieben oder 
   konto(g, kv, 'archivA0000000001');
   konto(g, kv, 'wegwerfW000000001', { archiviert: null }); g.konten.get('wegwerfW000000001').disabled = true;
   for (const p of g.pfade('users/wegwerfW000000001/')) if (istAufbewahrungsPfad(p)) g.docs.delete(p);
+  for (const n of g.dateienMit(B, 'users/wegwerfW000000001/')) if (istAufbewahrungsDatei(n)) g.dateien.get(B).delete(n); // M3: Belegdateien schützen ebenfalls
   kv._m.set('gesperrt:wegwerfW000000001', String(STUNDE(4).getTime() - 40 * 86400000));
   g.setze('feedback/alt_1', { userId: 'x', datum: '2030-01-01T00:00:00.000Z' });
   g.setze('anfragen/a1', { status: 'erledigt', status_am: '2031-05-01T00:00:00.000Z', erstellt_am: '2031-04-01T00:00:00.000Z' });
@@ -266,8 +267,9 @@ test('Wegwerf an: fälliges Konto in Stücken gelöscht; mit Belegen oder Festsc
   const g = fakeGoogle(); const kv = fakeKv(); const kvPdf = fakeKv();
   const t = STUNDE(10).getTime();
   const w = (uid, tage, mitBelegen) => {
-    konto(g, kv, uid, { archiviert: null, belege: mitBelegen ? 3 : 0, uploads: 0, dateien: 2 });
-    if (!mitBelegen) for (const p of g.pfade(`users/${uid}/`)) if (/\/(dokumente|festschreibung|monatsabschluesse)\//.test(p)) g.docs.delete(p);
+    konto(g, kv, uid, { archiviert: null, belege: mitBelegen ? 3 : 0, uploads: 0, dateien: mitBelegen ? 2 : 0 });
+    // M3: "ohne Belege" heißt ohne jede Aufbewahrungs-Sammlung (audit_log zählt nicht) und ohne Belegdateien
+    if (!mitBelegen) for (const p of g.pfade(`users/${uid}/`)) if (istAufbewahrungsPfad(p) && !/\/audit_log\//.test(p)) g.docs.delete(p);
     kv._m.set(`gesperrt:${uid}`, String(t - tage * 86400000)); kv._m.set(`status:${uid}`, 'abgelehnt'); kv._m.set(`uploads:${uid}:2037-01`, '3');
   };
   w('wegwerfW000000001', 31, false);
@@ -575,6 +577,7 @@ test('wrangler.toml Stufe 2: FEEDBACK/ANFRAGEN/PROTOKOLL an, alle übrigen trock
   konto(g, kv, 'archivA0000000001');
   konto(g, kv, 'wegwerfW000000001', { archiviert: null }); g.konten.get('wegwerfW000000001').disabled = true;
   for (const p of g.pfade('users/wegwerfW000000001/')) if (istAufbewahrungsPfad(p)) g.docs.delete(p);
+  for (const n of g.dateienMit(B, 'users/wegwerfW000000001/')) if (istAufbewahrungsDatei(n)) g.dateien.get(B).delete(n); // M3: Belegdateien schützen ebenfalls
   kv._m.set('gesperrt:wegwerfW000000001', String(STUNDE(4).getTime() - 40 * 86400000));
   g.setze('feedback/alt_1', { userId: 'x', datum: '2030-01-01T00:00:00.000Z' });
   g.setze('anfragen/a1', { status: 'erledigt', status_am: '2031-05-01T00:00:00.000Z', erstellt_am: '2031-04-01T00:00:00.000Z' });
@@ -603,7 +606,7 @@ test('wrangler.toml Stufe 2: FEEDBACK/ANFRAGEN/PROTOKOLL an, alle übrigen trock
 });
 
 // LOESCHWEG-SCHUTZ (B1 der Gegenlesung, 18.11.2026): der alte 03:00-Weg (gesperrteKontenLoeschen) läuft, solange WEGWERF nicht 'an' ist (also auch bei
-// 'trocken'). Er löscht ein fälliges gesperrtes Konto nur noch, wenn es KEINE Aufbewahrungsdaten hat (dokumente, festschreibung, monatsabschluesse);
+// 'trocken'). Er löscht ein fälliges gesperrtes Konto nur noch, wenn es KEINE Aufbewahrungsdaten hat (seit M3 11.12.: alle AUFBEWAHRUNG_SAMMLUNGEN außer audit_log, Belegordner);
 // Konten mit solchen Daten bleiben unangetastet (gezählt, geloggt, Markierung bleibt: Prüfung von Hand). Konten ohne diese Daten werden wie bisher
 // nach 30 Tagen gelöscht (Zusage der Datenschutzerklärung). loescheKvSpuren räumt loeschstand:{uid} mit.
 test('Altweg 03:00 (WEGWERF trocken): Konto mit Belegen bleibt (nichts gelöscht), Konto ohne Aufbewahrungsdaten wird gelöscht, loeschstand-Schlüssel geräumt', async () => {
@@ -611,7 +614,7 @@ test('Altweg 03:00 (WEGWERF trocken): Konto mit Belegen bleibt (nichts gelöscht
   const t = Date.now();
   const w = (uid, mitBelegen) => {
     konto(g, kv, uid, { archiviert: null, belege: mitBelegen ? 3 : 0, uploads: 0, dateien: 0 });
-    if (!mitBelegen) for (const p of g.pfade(`users/${uid}/`)) if (/\/(dokumente|festschreibung|monatsabschluesse)\//.test(p)) g.docs.delete(p);
+    if (!mitBelegen) for (const p of g.pfade(`users/${uid}/`)) if (istAufbewahrungsPfad(p) && !/\/audit_log\//.test(p)) g.docs.delete(p);
     kv._m.set(`gesperrt:${uid}`, String(t - 40 * 86400000)); kv._m.set(`status:${uid}`, 'abgelehnt');
   };
   w('altBeleg00000001', true);
@@ -633,4 +636,85 @@ test('Altweg 03:00 (WEGWERF trocken): Konto mit Belegen bleibt (nichts gelöscht
   assert.deepEqual(g.pfade('users/altLeer000000002/'), []);
   assert.equal(g.konten.has('altLeer000000002'), false);
   for (const k of ['gesperrt:', 'status:', 'loeschstand:']) assert.equal(kv._m.has(k + 'altLeer000000002'), false, k);
+});
+
+// Gesamtcheck P10 M3 (11.12.2026): der Schutz der Wegwerf-Löschung prüfte nur dokumente, festschreibung und monatsabschluesse. Ein gesperrtes Konto mit
+// Kassenbuch, Rechnungsnummern, Tagesdaten oder Belegdateien (ohne dokumente) wäre nach 30 Tagen über den alten 03:00-Weg (WEGWERF "trocken") endgültig
+// gelöscht worden. Jetzt eine gemeinsame Prüfung für beide Wege: alle AUFBEWAHRUNG_SAMMLUNGEN außer audit_log und alle AUFBEWAHRUNG_ORDNER in jedem Bucket.
+test('M3: Schutzliste = alle Aufbewahrungs-Sammlungen außer audit_log', async () => {
+  const { WEGWERF_SCHUTZ_SAMMLUNGEN } = await import('../regel/loeschlaeufe.js');
+  assert.deepEqual([...WEGWERF_SCHUTZ_SAMMLUNGEN], AUFBEWAHRUNG_SAMMLUNGEN.filter((s) => s !== 'audit_log'));
+  for (const s of ['kassen', 'kassenbewegungen', 'rechnungsnummern', 'tagesdaten', 'abschreibungen', 'privatvorgaenge', 'angebote', 'plattformimporte', 'elster_dateien']) assert.ok(WEGWERF_SCHUTZ_SAMMLUNGEN.includes(s), s);
+});
+
+function minimalKonto(g, kv, uid, t, { docs = [], dateien = [] } = {}) {
+  g.nutzerAnlegen({ localId: uid, email: `${uid.toLowerCase()}@test.invalid`, disabled: true });
+  g.setze(`users/${uid}/audit_log/a1`, { aktion: 'abgelehnt' });
+  g.setze(`users/${uid}/profil/settings`, { name: 'x' });
+  g.setze(`users/${uid}/chats/c1`, { titel: 't' });
+  for (const d of docs) g.setze(`users/${uid}/${d}`, { x: 1 });
+  for (const [bucket, name] of dateien) g.datei(bucket, `users/${uid}/${name}`);
+  kv._m.set(`gesperrt:${uid}`, String(t - 40 * 86400000));
+}
+
+test('M3 Altweg 03:00 (WEGWERF trocken): Kassenbuch, Rechnungsnummern, Tagesdaten oder eine Belegdatei schützen; nur audit_log/Profil/Chats nicht', async () => {
+  const g = fakeGoogle(); const kv = fakeKv();
+  for (const b of BUCKETS) g.datei(b, 'platzhalter/x'); // beide Buckets existieren
+  const t = Date.now();
+  const geschuetzte = {
+    kasseK0000000001: { docs: ['kassen/k1'] },
+    nummerN000000002: { docs: ['rechnungsnummern/RE-2026-001'] },
+    tagesT0000000003: { docs: ['tagesdaten/2026-12-01'] },
+    dateiD0000000004: { dateien: [['kontolux-ai.firebasestorage.app', 'kasse/zbon1.pdf']] },
+    elsterE000000005: { docs: ['elster_dateien/e1'] },
+  };
+  for (const [uid, o] of Object.entries(geschuetzte)) minimalKonto(g, kv, uid, t, o);
+  minimalKonto(g, kv, 'leerL00000000006', t, { dateien: [[B, 'uploads/chat.png']] }); // Chat-Upload ist kein Belegordner
+  const vorher = Object.fromEntries(Object.keys(geschuetzte).map((u) => [u, g.pfade(`users/${u}/`).join('|')]));
+  const env3 = await erzeugeTestEnv({ PROFIL_KV: kv, LOESCHLAEUFE_MAX: 'an', LOESCHLAUF_WEGWERF: 'trocken' });
+  const alt = globalThis.fetch; globalThis.fetch = g.fetchFn;
+  const altErr = console.error; const altLog = console.log; const logs = []; console.error = () => {}; console.log = (...a) => logs.push(a.join(' '));
+  try { await worker.scheduled({ cron: '0 3 * * *' }, env3, {}); } finally { globalThis.fetch = alt; console.error = altErr; console.log = altLog; }
+  for (const uid of Object.keys(geschuetzte)) {
+    assert.equal(g.pfade(`users/${uid}/`).join('|'), vorher[uid], `${uid}: Firestore unangetastet`);
+    assert.ok(g.konten.has(uid), `${uid}: Login bleibt`);
+    assert.ok(kv._m.has(`gesperrt:${uid}`), `${uid}: Markierung bleibt`);
+    assert.equal(g.log.schreibend.filter((e) => e.some((x) => String(x).includes(uid))).length, 0, `${uid}: keine Schreibanfrage`);
+  }
+  assert.ok(g.dateienMit('kontolux-ai.firebasestorage.app', 'users/dateiD0000000004/').length === 1, 'Belegdatei bleibt');
+  assert.ok(logs.some((l) => l.includes('wegwerf_altweg_pruefen') && l.includes('datei_kasse')), 'Grund datei_kasse geloggt');
+  // Konto ohne Aufbewahrungsdaten: wie zugesagt nach 30 Tagen gelöscht
+  assert.deepEqual(g.pfade('users/leerL00000000006/'), []);
+  assert.equal(g.konten.has('leerL00000000006'), false);
+  assert.equal(kv._m.has('gesperrt:leerL00000000006'), false);
+});
+
+test('M3 Altweg: scheitert die Schutzabfrage (listCollectionIds), wird nichts gelöscht', async () => {
+  const g = fakeGoogle(); const kv = fakeKv();
+  minimalKonto(g, kv, 'leerL00000000006', Date.now());
+  g.log.fehlerMuster = /:listCollectionIds/;
+  const env3 = await erzeugeTestEnv({ PROFIL_KV: kv, LOESCHLAEUFE_MAX: 'an', LOESCHLAUF_WEGWERF: 'trocken' });
+  const alt = globalThis.fetch; globalThis.fetch = g.fetchFn;
+  const altErr = console.error; const altLog = console.log; console.error = () => {}; console.log = () => {};
+  try { await worker.scheduled({ cron: '0 3 * * *' }, env3, {}); } finally { globalThis.fetch = alt; console.error = altErr; console.log = altLog; }
+  assert.deepEqual(g.log.schreibend, []);
+  assert.ok(g.konten.has('leerL00000000006') && kv._m.has('gesperrt:leerL00000000006'));
+});
+
+test('M3 neuer Weg (WEGWERF an): Rechnungsnummern oder Belegdatei im zweiten Bucket führen zu "pruefen", ohne Aufbewahrungsdaten wird gelöscht', async () => {
+  const g = fakeGoogle(); const kv = fakeKv();
+  for (const b of BUCKETS) g.datei(b, 'platzhalter/x');
+  const t = STUNDE(10).getTime();
+  minimalKonto(g, kv, 'nummerN000000002', t, { docs: ['rechnungsnummern/RE-2026-001'] });
+  minimalKonto(g, kv, 'dateiD0000000004', t, { dateien: [['kontolux-ai.firebasestorage.app', 'rechnungen/r1.pdf']] });
+  minimalKonto(g, kv, 'leerL00000000006', t);
+  const e = env({ LOESCHLAUF_WEGWERF: 'an' });
+  for (let i = 0; i < 6; i++) { const v = g.log.anfragen; await loeschlaeufeStuendlich(e, deps(g, kv, STUNDE(10))); assert.ok(g.log.anfragen - v <= LOESCH_BUDGET); }
+  for (const uid of ['nummerN000000002', 'dateiD0000000004']) {
+    assert.equal(JSON.parse(kv._m.get(`loeschstand:${uid}`)).phase, 'pruefen', uid);
+    assert.ok(g.konten.has(uid) && g.pfade(`users/${uid}/`).length >= 3, uid);
+  }
+  assert.equal(g.dateienMit('kontolux-ai.firebasestorage.app', 'users/dateiD0000000004/').length, 1);
+  assert.deepEqual(g.pfade('users/leerL00000000006/'), []);
+  assert.equal(g.konten.has('leerL00000000006'), false);
 });

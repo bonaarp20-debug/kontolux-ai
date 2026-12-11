@@ -104,6 +104,10 @@ export function fakeGoogle({ nutzer = [] } = {}) {
         const max = Number(u.searchParams.get('maxResults') || 1000);
         const ab = Number(u.searchParams.get('pageToken') || 0);
         const alle = [...dateien.get(bucket)].filter((n) => n.startsWith(prefix)).sort();
+        if (u.searchParams.get('delimiter') === '/') { // Gesamtcheck P10 M3: Ordner direkt unter prefix
+          const prefixes = [...new Set(alle.map((n) => n.slice(prefix.length)).filter((r) => r.includes('/')).map((r) => prefix + r.split('/')[0] + '/'))].sort();
+          return json({ prefixes });
+        }
         const seite = alle.slice(ab, ab + max);
         return json({ items: seite.map((name) => ({ name })), ...(ab + max < alle.length ? { nextPageToken: String(ab + max) } : {}) });
       }
@@ -116,6 +120,12 @@ export function fakeGoogle({ nutzer = [] } = {}) {
       if (rest === ':batchWrite') {
         for (const w of body.writes) { const p = pfadVon(w.delete); log.schreibend.push(['fs-delete', p]); docs.delete(p); }
         return json({ writeResults: body.writes.map(() => ({})), status: body.writes.map(() => ({})) });
+      }
+      const lc = rest.indexOf(':listCollectionIds');
+      if (lc >= 0) { // Gesamtcheck P10 M3: Untersammlungen eines Dokuments (auch ohne Elterndokument)
+        const basis = rest.slice(1, lc) + '/';
+        const ids = [...new Set([...docs.keys()].filter((p) => p.startsWith(basis)).map((p) => p.slice(basis.length).split('/')[0]))].sort();
+        return json({ collectionIds: ids });
       }
       const q = rest.indexOf(':runQuery');
       if (q >= 0) return json(runQuery(rest.slice(1, q), body.structuredQuery));

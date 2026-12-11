@@ -5,7 +5,7 @@
 //  - integrationTrennen: Zugangsdaten einer Integration löschen (B6)
 // Jeder Schritt arbeitet innerhalb des Budgets (ctx.b), speichert seinen Stand im KV und ist idempotent: ein erneuter Lauf setzt fort
 // bzw. tut nichts mehr. Im Modus 'trocken' wird nur gezählt.
-import { relPfad, istAufbewahrungsPfad, istAufbewahrungsDatei, teilLaufWaechter, SchutzVerletzt, kvJson, kvSchluessel, kurz, logLauf, heuteBerlin, FS_PRAEFIX } from './loeschlaeufe.js';
+import { relPfad, istAufbewahrungsPfad, istAufbewahrungsDatei, teilLaufWaechter, SchutzVerletzt, kvJson, kvSchluessel, kurz, logLauf, heuteBerlin, FS_PRAEFIX, wegwerfSchutzGrund } from './loeschlaeufe.js';
 
 export const SEITE = 400;
 export const FEHLER_MAX = 5; // danach bleibt ein Konto stehen, bis es in der Admin-Konsole zurückgesetzt wird
@@ -47,10 +47,10 @@ export async function vorbedingung(ctx, uid, art, { erstmals = true } = {}) {
     const marker = await ctx.fs.holen(ARCHIV_MARKER(uid));
     if (marker) return 'archiv_konto'; // archivierte Konten gehen nur über Archiv-Ende oder Admin-Auftrag
     if (!erstmals) return null;
-    // Schutz: ein Wegwerf-/abgelehntes Konto mit Belegen oder Festschreibung wird nicht automatisch gelöscht (Prüfung von Hand)
-    for (const s of ['dokumente', 'festschreibung', 'monatsabschluesse']) {
-      if ((await ctx.fs.abfrage(s, { elternRel: `users/${uid}`, limit: 1, nurName: true })).length) return 'aufbewahrungsdaten';
-    }
+    // Schutz: ein Wegwerf-/abgelehntes Konto mit Aufbewahrungsdaten (jede Sammlung aus AUFBEWAHRUNG_SAMMLUNGEN außer audit_log,
+    // jede Belegdatei in AUFBEWAHRUNG_ORDNER) wird nicht automatisch gelöscht (Prüfung von Hand). Gesamtcheck P10 M3: vorher nur 3 Sammlungen
+    const grund = await wegwerfSchutzGrund(ctx, uid);
+    if (grund) { logLauf('konto_schutz', { art, uid: kurz(uid), grund }); return 'aufbewahrungsdaten'; }
     return null;
   }
   const marker = await ctx.fs.holen(ARCHIV_MARKER(uid));
@@ -94,7 +94,7 @@ export async function kontoLoeschenSchritt(ctx, uid, art, modus) {
   try {
     // Vorbedingung vor jedem Lauf, solange noch nicht im Abschluss (Abschluss entfernt die Markierung selbst)
     if (s.phase !== 'abschluss') {
-      if (!ctx.b.reicht(4)) return { status: 'weiter' };
+      if (!ctx.b.reicht(art === 'wegwerf' && neu ? 8 : 4)) return { status: 'weiter' }; // Wegwerf erstmals: Marker, listCollectionIds, je Bucket eine Ordnerliste, Tokens
       const grund = await vorbedingung(ctx, uid, art, { erstmals: neu });
       if (grund) {
         if (art === 'wegwerf' && grund === 'aufbewahrungsdaten') { s.phase = 'pruefen'; s.grund = grund; await standSpeichern(ctx, schluessel, s); logLauf('konto_pruefen', { art, uid: kurz(uid), grund }); }

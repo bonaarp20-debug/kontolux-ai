@@ -70,7 +70,7 @@ import { kursNachtragFuerKonto, kursNachtragLauf, kursNachtragCron, kursOffenMer
 import { SIGFEHLER_HEADER, konfigAusEnv as integrationKonfigAusEnv, zaehleSignaturfehler, werteAusFields as ueberwachungWerteAusFields, ueberwachungZustand } from './regel/integr-fundament.js'; // Integrationen Stufe 2a
 import { REGEL_SAMMLUNGEN, REGEL_UNTERSAMMLUNGEN, untersammlungenLoeschen, untersammlungenExport, untersammlungLesen, profilRestLoeschen } from './regel/archiv.js';
 // KX-N7: Speicherdauer-Löschläufe (regel/loeschlaeufe*.js), alle hinter Schaltern LOESCHLAUF_* (Standard aus)
-import { loeschModus, kontext as loeschKontext } from './regel/loeschlaeufe.js';
+import { loeschModus, kontext as loeschKontext, budget as loeschBudget, wegwerfSchutzGrund } from './regel/loeschlaeufe.js';
 import { integrationTrennen } from './regel/loeschlaeufe-konto.js';
 import { loeschlaeufeStuendlich, adminArchivLoeschen, LOESCH_CRON } from './regel/loeschlaeufe-plan.js';
 
@@ -286,9 +286,9 @@ async function gesperrteKontenLoeschen(env) {
       try {
         const adminToken = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
         // LOESCHWEG-SCHUTZ (B1): wie der neue Weg (regel/loeschlaeufe-konto.js vorbedingung, P5) kein automatisches Löschen eines Kontos mit
-        // Belegen, Festschreibung oder Monatsabschlüssen: überspringen, zählen, loggen; die Markierung bleibt (Prüfung von Hand, Phase 'pruefen').
+        // Aufbewahrungsdaten (Sammlungen und Belegdateien, M3): überspringen, zählen, loggen; die Markierung bleibt (Prüfung von Hand, Phase 'pruefen').
         // Im Zweifel (Abfrage scheitert) nicht löschen.
-        const grund = await aufbewahrungsdatenVorhanden(uid, adminToken);
+        const grund = await aufbewahrungsdatenVorhanden(uid, env);
         if (grund) {
           uebersprungen++;
           console.log('wegwerf_altweg_pruefen ' + JSON.stringify({ uid: kurz(uid), grund }));
@@ -320,19 +320,11 @@ async function gesperrteKontenLoeschen(env) {
   if (uebersprungen) console.log('wegwerf_altweg ' + JSON.stringify({ geloescht, pruefen: uebersprungen }));
   return geloescht;
 }
-// LOESCHWEG-SCHUTZ (B1): Hat das Konto Aufbewahrungsdaten (dokumente, festschreibung, monatsabschluesse)? Liefert den Sammlungsnamen oder null.
+// LOESCHWEG-SCHUTZ (B1), Gesamtcheck P10 M3: Hat das Konto Aufbewahrungsdaten? Dieselbe Prüfung wie der neue Weg (regel/loeschlaeufe.js
+// wegwerfSchutzGrund: alle Aufbewahrungs-Sammlungen außer audit_log und die Belegordner im Storage). Liefert den Grund oder null.
 // Abfrage scheitert: 'abfrage_fehlgeschlagen' (sichere Richtung: nicht löschen).
-async function aufbewahrungsdatenVorhanden(uid, adminToken) {
-  for (const s of ['dokumente', 'festschreibung', 'monatsabschluesse']) {
-    try {
-      const res = await fetch(`${NACHRICHT_FS}/users/${encodeURIComponent(uid)}/${s}?pageSize=1&mask.fieldPaths=__name__`, { headers: { Authorization: `Bearer ${adminToken}` } });
-      if (!res.ok) return 'abfrage_fehlgeschlagen';
-      const j = await res.json().catch(() => null);
-      if (!j) return 'abfrage_fehlgeschlagen';
-      if (Array.isArray(j.documents) && j.documents.length) return s;
-    } catch (e) { return 'abfrage_fehlgeschlagen'; }
-  }
-  return null;
+async function aufbewahrungsdatenVorhanden(uid, env) {
+  try { return await wegwerfSchutzGrund(loeschKontext(loeschDeps(env), loeschBudget(20)), uid); } catch (e) { return 'abfrage_fehlgeschlagen'; }
 }
 
 function getCORS(origin) {

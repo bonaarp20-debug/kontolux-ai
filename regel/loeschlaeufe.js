@@ -103,6 +103,26 @@ export const AUFBEWAHRUNG_PROFIL = Object.freeze(['settings', 'steuer', 'rechnun
 // Dateiordner im Storage mit Belegdateien
 export const AUFBEWAHRUNG_ORDNER = Object.freeze(['belege', 'rechnungen', 'mahnungen', 'angebote', 'sammelbelege', 'logo', 'kasse']); // 'kasse': KASSE-P1a, Z-Bon, Kassenbuchseite, Eigenbeleg, ELSTER-Protokoll
 
+// Gesamtcheck P10 M3: Schutz der Wegwerf-Löschung (alter Weg in worker.js und neuer Weg in loeschlaeufe-konto.js, eine Funktion für beide).
+// Vorher prüften beide nur dokumente, festschreibung und monatsabschluesse: ein gesperrtes Konto mit Kassenbuch, Rechnungsnummern,
+// Tagesdaten oder Belegdateien, aber ohne dokumente, wäre nach 30 Tagen vollständig gelöscht worden.
+// Ausnahme audit_log: die Sperre selbst ("Konto abgelehnt und gesperrt") schreibt dort einen Eintrag; er ist keine Buchungsunterlage.
+export const WEGWERF_SCHUTZ_SAMMLUNGEN = Object.freeze(AUFBEWAHRUNG_SAMMLUNGEN.filter((s) => s !== 'audit_log'));
+// Liefert den Grund (Sammlungsname bzw. 'datei_<ordner>') oder null. Drei Unteranfragen: listCollectionIds und je Bucket eine Ordnerliste.
+// Scheitert eine Abfrage, wirft sie (Aufrufer: im Zweifel nicht löschen).
+export async function wegwerfSchutzGrund(ctx, uid) {
+  const ids = await ctx.fs.sammlungen(`users/${uid}`);
+  const s = WEGWERF_SCHUTZ_SAMMLUNGEN.find((x) => ids.includes(x));
+  if (s) return s;
+  for (const bucket of ctx.buckets) {
+    const ordner = await ctx.st.ordner(bucket, `users/${uid}/`);
+    if (!ordner) continue; // Bucket gibt es nicht (mehr)
+    const o = AUFBEWAHRUNG_ORDNER.find((x) => ordner.includes(x));
+    if (o) return `datei_${o}`;
+  }
+  return null;
+}
+
 export const FS_PRAEFIX = 'projects/kontolux-ai/databases/(default)/documents/';
 export const FS_WURZEL = 'https://firestore.googleapis.com/v1/' + FS_PRAEFIX.slice(0, -1);
 
@@ -174,6 +194,20 @@ export function firestore(fetchFn, tokenFn, scope) {
       };
       return laufAbfrage(elternRel, sq);
     },
+    // Namen der Untersammlungen eines Dokuments (auch wenn das Dokument selbst fehlt), eine Anfrage je 300 Namen
+    async sammlungen(elternRel) {
+      const ids = [];
+      let seite = '';
+      do {
+        const res = await fetchFn(`${FS_WURZEL}/${elternRel}:listCollectionIds`, { method: 'POST', headers: await kopf(true), body: JSON.stringify({ pageSize: 300, ...(seite ? { pageToken: seite } : {}) }) });
+        if (!res.ok) throw new Error(`listCollectionIds ${res.status}`);
+        const d = await res.json();
+        if (!d || typeof d !== 'object') throw new Error('listCollectionIds: keine Antwort');
+        ids.push(...(Array.isArray(d.collectionIds) ? d.collectionIds : []));
+        seite = d.nextPageToken || '';
+      } while (seite && ids.length < 3000);
+      return ids;
+    },
     async holen(rel) {
       const res = await fetchFn(`${FS_WURZEL}/${rel}`, { headers: await kopf() });
       if (res.status === 404) return null;
@@ -215,6 +249,23 @@ export function storage(fetchFn, tokenFn, scope) {
       if (!res.ok) throw new Error(`storage list ${res.status}`);
       const d = await res.json();
       return { namen: (d.items || []).map((o) => o.name), weiter: d.nextPageToken || '' };
+    },
+    // Namen der Ordner direkt unter prefix (delimiter '/'), ohne Schrägstrich; null, wenn der Bucket nicht (mehr) existiert
+    async ordner(bucket, prefix) {
+      const namen = [];
+      let seite = '';
+      let runden = 0;
+      do {
+        const url = `https://storage.googleapis.com/storage/v1/b/${bucket}/o?prefix=${encodeURIComponent(prefix)}&delimiter=%2F&maxResults=1000&fields=prefixes,nextPageToken${seite ? `&pageToken=${encodeURIComponent(seite)}` : ''}`;
+        const res = await fetchFn(url, { headers: { Authorization: `Bearer ${await tokenFn(scope)}` } });
+        if (res.status === 404) return null;
+        if (!res.ok) throw new Error(`storage list ${res.status}`);
+        const d = await res.json();
+        for (const p of d.prefixes || []) namen.push(String(p).slice(prefix.length).replace(/\/$/, ''));
+        seite = d.nextPageToken || '';
+      } while (seite && ++runden < 5);
+      if (seite) throw new Error('storage ordner: zu viele Seiten'); // im Zweifel nicht löschen
+      return namen;
     },
     // Bis zu 100 Objekte mit EINER Anfrage (JSON-API-Batch, multipart/mixed). 404 je Teil gilt als schon gelöscht.
     async batchLoeschen(bucket, namen, waechter) {
