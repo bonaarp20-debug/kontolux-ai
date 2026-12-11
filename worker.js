@@ -8099,6 +8099,8 @@ async function sendMonthlyReminders(env, { fortsetzung = false } = {}) {
   const MAX_PRO_LAUF = Math.min(400, Number(env.MAX_MAILS_PRO_LAUF) || 20);
   const PAUSE_MS = Math.max(0, Number(env.MONATSMAIL_PAUSE_MS ?? 550) || 0); // Resend erlaubt nur wenige Anfragen je Sekunde
   let gesendet = 0, entfernt = 0, unbestaetigt = 0, fehler = 0, abgebrochen = '';
+  let fehlerInFolge = 0; // Gegenlesung B2: Ausfall bei Resend verbraucht nicht den ganzen Lauf
+  const MAX_FEHLER_IN_FOLGE = 3;
   for (const email of offen.slice(0, MAX_PRO_LAUF)) {
     const vorher = stand.nach;
     let standGespeichert = false;
@@ -8125,18 +8127,22 @@ async function sendMonthlyReminders(env, { fortsetzung = false } = {}) {
         'List-Unsubscribe': `<${link}>`,
         'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click'
       });
-      if (r.ok) gesendet++;
-      else if (r.status === 429) { // sicher nicht gesendet: Stand zurück, beim nächsten Lauf erneut
+      if (r.ok) { gesendet++; fehlerInFolge = 0; }
+      else if (r.status === 429 || r.status === 0) { // sicher nicht gesendet (429, oder status 0 = RESEND_API_KEY fehlt): Stand zurück, beim nächsten Lauf erneut
         stand.nach = vorher;
         await standSpeichern().catch(() => {});
-        abgebrochen = 'rate';
+        abgebrochen = r.status === 0 ? 'resend_schluessel' : 'rate';
         break;
-      } else fehler++;
+      } else {
+        fehler++;
+        if (++fehlerInFolge >= MAX_FEHLER_IN_FOLGE) { abgebrochen = 'resend_ausfall'; break; } // Gegenlesung B2: Rest in der Fortsetzung (die mehrdeutige Adresse bleibt übersprungen)
+      }
     } catch (e) {
       // Ausnahme beim Versand ist mehrdeutig (vielleicht doch gesendet): der Stand ist schon weiter, kein zweiter Versuch
       fehler++;
       console.error('Monats-Erinnerung fehlgeschlagen:', String(e && e.message).slice(0, 80));
       if (!standGespeichert) { stand.nach = vorher; abgebrochen = 'stand'; break; } // Stand nicht gespeichert: Lauf beenden, nichts gesendet
+      if (++fehlerInFolge >= MAX_FEHLER_IN_FOLGE) { abgebrochen = 'resend_ausfall'; break; } // Gegenlesung B2
     }
   }
   const rest = abgebrochen ? null : Math.max(0, offen.length - MAX_PRO_LAUF);

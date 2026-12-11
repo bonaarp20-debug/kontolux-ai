@@ -131,6 +131,40 @@ test('M1: Google nicht erreichbar: nichts gesendet, nichts entfernt, Lauf bleibt
   } finally { d.restore(); }
 });
 
+test('Gegenlesung B2: fehlender RESEND_API_KEY markiert die Liste nicht als fertig, die Fortsetzung mit Schlüssel erreicht alle', async () => {
+  const env = await envMit(3, { MAX_MAILS_PRO_LAUF: '10' });
+  const schluessel = env.RESEND_API_KEY;
+  delete env.RESEND_API_KEY;
+  const d = dienste();
+  try {
+    await lauf(env, MONATS_CRON, '2026-12-01T08:00:00Z');
+    const s = JSON.parse(env.PROFIL_KV._m.get('monatsmail:stand'));
+    assert.equal(s.fertig, false, 'nicht fertig');
+    assert.equal(s.nach, '', 'Stand nicht vorgerückt');
+    env.RESEND_API_KEY = schluessel || 're_test';
+    await lauf(env, STUENDLICH, '2026-12-01T09:30:00Z');
+    assert.deepEqual([...d.mails].sort(), [adresse(0), adresse(1), adresse(2)]);
+  } finally { d.restore(); }
+});
+
+for (const art of ['500', 'netz']) {
+  test(`Gegenlesung B2: Resend-Ausfall (${art}) bricht nach 3 Fehlern in Folge ab, der Rest kommt in der Fortsetzung`, async () => {
+    const env = await envMit(10, { MAX_MAILS_PRO_LAUF: '50' });
+    if (!env.RESEND_API_KEY) env.RESEND_API_KEY = 're_test';
+    const d = dienste({ resendKaputt: art });
+    try {
+      await lauf(env, MONATS_CRON, '2026-12-01T08:00:00Z');
+      assert.equal(d.versuche, 3, 'nach 3 Fehlern in Folge abgebrochen');
+      const s = JSON.parse(env.PROFIL_KV._m.get('monatsmail:stand'));
+      assert.equal(s.fertig, false);
+      assert.equal(s.nach, adresse(2), 'Stand nicht über unversandte Adressen hinaus');
+      d.setzeResend(null);
+      await lauf(env, STUENDLICH, '2026-12-01T09:30:00Z');
+      assert.deepEqual([...d.mails].sort(), Array.from({ length: 7 }, (_, i) => adresse(i + 3)), 'die übrigen 7 erreicht (die 3 mehrdeutigen bleiben übersprungen)');
+    } finally { d.restore(); }
+  });
+}
+
 test('M1: scheitert das Speichern des Stands, wird nicht gesendet', async () => {
   const env = await envMit(2, { MAX_MAILS_PRO_LAUF: '10' });
   env.PROFIL_KV.put = async () => { throw new Error('KV weg'); };
