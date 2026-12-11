@@ -10484,7 +10484,8 @@ async function verifyMolliePayment(paymentId, apiKey, testmodus = false) {
  * Webhook-Aufruf selbst wird wie bei der Zahlung nicht vertraut. Dedup je Erstattungs-/
  * Rückbuchungs-ID. "processing"-Erstattungen werden noch nicht gebucht (können scheitern);
  * Mollie ruft den Webhook erneut auf, sobald sie "refunded" sind.
- * @returns {Promise<number>} Anzahl neu gebuchter Belege
+ * @returns {Promise<number|null>} Anzahl neu gebuchter Belege; null = Erstattungen/Rückbuchungen nicht abrufbar
+ *   (der Handler antwortet dann 503, damit Mollie den Aufruf wiederholt, Gesamtcheck P06 M1)
  */
 async function mollieErstattungenBuchen(userId, payment, apiKey, env, adminToken, plattformAn = false, testBuchung = false, satzMollie = null) {
   const wert = (b) => parseFloat(b?.value) || 0;
@@ -10501,9 +10502,10 @@ async function mollieErstattungenBuchen(userId, payment, apiKey, env, adminToken
     if (hatErstattung) for (const r of await hole('refunds')) if (r.status === 'refunded') posten.push({ id: r.id, art: 'Rückerstattung', waehrung: r.amount?.currency, betrag: wert(r.amount), datum: r.createdAt, text: r.description, abfluss: abflussAngaben('mollie', { refund: r }) });
     if (hatRueckbuchung) for (const c of await hole('chargebacks')) if (!c.reversedAt) posten.push({ id: c.id, art: 'Rückbuchung', waehrung: c.amount?.currency, betrag: wert(c.amount), datum: c.createdAt, text: c.reason?.description, abfluss: abflussAngaben('mollie', { refund: c }) });
   } catch (e) {
-    // Nicht kritisch für die Zahlung selbst — beim nächsten Webhook-Aufruf erneut versucht.
+    // Gesamtcheck P06 M1: Mollie ruft für dieselbe Zahlung nur bei einer weiteren Statusänderung erneut auf. Mit 200 ginge die
+    // Erstattung still verloren; null führt zu 503, Mollie wiederholt (die Zahlung selbst ist dann schon gebucht und markiert).
     console.warn('Mollie-Webhook: Erstattungen abrufen fehlgeschlagen:', e.message, 'paymentId=', payment.id);
-    return 0;
+    return null;
   }
   let gebucht = 0;
   for (const p of posten) {
@@ -10706,6 +10708,11 @@ async function handleMollieWebhook(request, url, env, cors) {
     }
 
     const erstattungen = await mollieErstattungenBuchen(userId, payment, apiKey, env, adminToken, plattformAn, mollieTest, satzMollie);
+    if (erstattungen === null) {
+      return new Response(JSON.stringify({ error: 'Erstattungen gerade nicht abrufbar, bitte erneut senden', ...(docId ? { docId } : {}) }), {
+        status: 503, headers: { ...cors, 'Content-Type': 'application/json', 'Retry-After': '60' }
+      });
+    }
 
     return new Response(JSON.stringify({ received: true, ...(docId ? { docId } : { dedup: true }), ...(erstattungen ? { erstattungen } : {}) }), {
       status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: docId || erstattungen ? 'buchung' : 'duplikat' }
