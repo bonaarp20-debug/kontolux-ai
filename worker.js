@@ -9893,6 +9893,24 @@ export function stripeErstattungGescheitertId(event) {
   return gescheitert && id ? id : null;
 }
 
+/**
+ * Gesamtcheck P06 M2: Erstattung, die als Abfluss zu buchen ist. refund.created mit Status pending/succeeded (wie bisher), und refund.updated, wenn die
+ * Erstattung laut data.previous_attributes.status gerade AUS einem nicht gebuchten Status (z. B. requires_action) nach pending/succeeded wechselt: Dann hat
+ * refund.created sie nie gebucht (Stripe-Ereignisse tragen den Stand zum Ereigniszeitpunkt). Der Übergang pending -> succeeded bucht nicht (schon gebucht).
+ * Ohne previous_attributes wird nichts nachgebucht (wie bisher). Liefert die Erstattungs-ID, sonst null.
+ */
+export function stripeErstattungBuchbarId(event) {
+  if (event?.type !== 'refund.created' && event?.type !== 'refund.updated') return null;
+  const obj = event.data?.object || {};
+  if (obj.status !== 'succeeded' && obj.status !== 'pending') return null;
+  if (event.type === 'refund.updated') {
+    const vorher = event.data?.previous_attributes?.status;
+    if (typeof vorher !== 'string' || vorher === 'pending' || vorher === 'succeeded') return null;
+  }
+  if (!(obj.amount > 0)) return null;
+  return typeof obj.id === 'string' && /^[A-Za-z0-9_]{3,80}$/.test(obj.id) ? obj.id : null;
+}
+
 function stripeEventToBeleg(event) {
   const obj = event.data?.object || {};
   const quelle = 'stripe_webhook';
@@ -9927,7 +9945,8 @@ function stripeEventToBeleg(event) {
   // refund.created: ein Ereignis je einzelner Erstattung, mit deren eigenem Betrag (obj.amount) und Datum.
   // charge.refunded wird bewusst NICHT mehr gebucht: sein Feld amount_refunded ist die SUMME aller bisherigen
   // Erstattungen der Zahlung — bei zwei Teil-Erstattungen (20 € und 30 €) wären 20 € + 50 € = 70 € gebucht worden.
-  if (event.type === 'refund.created') {
+  // P06 M2: refund.updated mit pending/succeeded ebenso (Erstattung, die nicht als pending/succeeded angelegt wurde); der Handler bucht nur, wenn noch nicht gebucht.
+  if (event.type === 'refund.created' || (event.type === 'refund.updated' && stripeErstattungBuchbarId(event))) {
     // Nur sichere Status: pending (läuft) und succeeded. Scheitert eine pending-Erstattung später (refund.failed), bucht Stufe 2a eine Gegenbuchung (siehe unten und handleStripeWebhook).
     if (obj.status !== 'succeeded' && obj.status !== 'pending') return null;
     if (!(obj.amount > 0)) return null;
@@ -10270,6 +10289,17 @@ async function handleStripeWebhook(request, url, env, cors) {
       });
     }
 
+    // P06 M2: über refund.updated nachgereichte Erstattung nur buchen, wenn sie noch nicht gebucht ist (Marker stripe_refund_pending_<id>, zusätzlich Schlüssel je Refund-ID)
+    const erstattungId = stripeErstattungBuchbarId(event);
+    const erstattungNachgereicht = !!erstattungId && event.type === 'refund.updated';
+    if (erstattungNachgereicht && await isAlreadyProcessed(userId, `stripe_refund_pending_${erstattungId}`, adminToken)) {
+      await markAsProcessed(userId, event.id, adminToken);
+      return new Response(JSON.stringify({ received: true, dedup: true }), {
+        status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'duplikat' }
+      });
+    }
+    const istErstattung = event.type === 'refund.created' || !!erstattungId; // Abfluss aus einer Erstattung (nicht die Gegenbuchung)
+
     const belegData = stripeEventToBeleg(event);
     if (!belegData) {
       // Event-Typ, den wir nicht auswerten (Nutzer kann im Stripe-Dashboard weitere Typen
@@ -10283,9 +10313,9 @@ async function handleStripeWebhook(request, url, env, cors) {
     // Stufe 2b-I S1: Verweis auf die Zahlung (PaymentIntent) an der Einnahme; die Gegenbuchung einer gescheiterten Erstattung ist keine Zahlung und trägt keinen
     if (event.type === 'payment_intent.succeeded') belegData.plattformRef = refBereinigen('stripe', event.data?.object?.id);
     // Stufe 2b-I S2: Erstattung mit Verweis auf den PaymentIntent der Zahlung (nur dieser ist sicher; ein Verweis allein über die Charge trifft keine Zahlung)
-    if (event.type === 'refund.created') belegData.erstattungInfo = { art: 'erstattung', ref: refBereinigen('stripe', event.data?.object?.id), bezugRef: refBereinigen('stripe', event.data?.object?.payment_intent), abgeleiteteIds: [] };
+    if (istErstattung) belegData.erstattungInfo = { art: 'erstattung', ref: refBereinigen('stripe', event.data?.object?.id), bezugRef: refBereinigen('stripe', event.data?.object?.payment_intent), abgeleiteteIds: [] };
     // Phase 2 W3 (CF R2, Schalter erstattung_altfaelle, fehlt = aus): „Stripe-Rückerstattung“ im buchungstext, damit die Textregel des Kerns die Erstattung auch ohne Kennzeichen erkennt
-    if (event.type === 'refund.created' && await phase2SchalterAn('erstattung_altfaelle', { token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) belegData.buchungstext = stripeErstattungText(belegData.buchungstext);
+    if (istErstattung && await phase2SchalterAn('erstattung_altfaelle', { token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) belegData.buchungstext = stripeErstattungText(belegData.buchungstext);
     // ── MwSt-Setting + Sachkonto (Phase 2, Aufgabe 1) — nur für Einnahmen ───────────────
     // Ein charge.refunded-Beleg (typ 'rechnung_eingehend') ist keine Einnahme und bekommt
     // bewusst KEINE Einnahmen-Kategorie — die Nutzer-Einstellung "Meine Stripe-EINNAHMEN
@@ -10296,7 +10326,7 @@ async function handleStripeWebhook(request, url, env, cors) {
     let stripeSitzungNachher = null; // Saetze C (F3): gemerkte Checkout Session, nach dem Buchen gelöscht
     if (plattformAn && !gescheitertId) { // Gegenbuchung (2a b): kein Steuerfall aus einem Erstattungsobjekt (kein Kundenland, kein Zahlungsobjekt)
       const obj = event.data?.object || {};
-      const istErst = event.type === 'refund.created';
+      const istErst = istErstattung;
       const extra = {}; const hinweise = [];
       if (!istErst && !obj.shipping?.address?.country && typeof obj.latest_charge === 'string') {
         const schluessel = await gespeichertesGeheimnis(fields, 'api_key', env);
@@ -10325,7 +10355,7 @@ async function handleStripeWebhook(request, url, env, cors) {
       fremdwaehrungAnwenden(belegData, event.data?.object?.currency, firestoreValue(fields.mwst_setting));
       // Stufe 2b-II W4: tatsächlich abgeflossener Euro-Betrag der Erstattung aus der balance_transaction (nur mit API-Schlüssel des Nutzers und eingeschaltetem Schalter)
       const ro = event.data?.object || {};
-      if (belegData.fremdInfo && event.type === 'refund.created' && typeof ro.balance_transaction === 'string' && await fremdwaehrungOptionen({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) {
+      if (belegData.fremdInfo && istErstattung && typeof ro.balance_transaction === 'string' && await fremdwaehrungOptionen({ token: adminToken, fetchFn: (...a) => fetch(...a), uid: userId })) {
         const schluessel = await gespeichertesGeheimnis(fields, 'api_key', env);
         if (schluessel) fremdAbflussVormerken(belegData, 'stripe', { balance_transaction: await stripeBalanceTransaktionLaden({ balanceId: ro.balance_transaction, schluessel, fetchFn: (...a) => fetch(...a) }) });
       }
@@ -10366,7 +10396,7 @@ async function handleStripeWebhook(request, url, env, cors) {
       belegData.sachkonto = '';
       belegData.buchungstext = `${String(belegData.buchungstext).replace(/ Bitte Steuersatz prüfen\.$/, '')} ${minderte === null ? STRIPE_GEGENBUCHUNG_UNKLAR : STRIPE_GEGENBUCHUNG_OHNE_UST}`;
     }
-    belegData.dedupKey = gescheitertId ? `stripe_refund_failed_${gescheitertId}` : event.id; // Gegenbuchung: ein Beleg je Erstattung, egal welches Ereignis zuerst kommt
+    belegData.dedupKey = gescheitertId ? `stripe_refund_failed_${gescheitertId}` : erstattungNachgereicht ? `stripe_refund_${erstattungId}` : event.id; // Gegenbuchung: ein Beleg je Erstattung, egal welches Ereignis zuerst kommt; P06 M2: nachgereichte Erstattung je Refund-ID (zwei refund.updated buchen nie doppelt)
     if (stripeTest) testBelegKennzeichnen(belegData);
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
     // Als verarbeitet markieren SOBALD der Beleg sicher gespeichert ist — auch wenn die
@@ -10377,8 +10407,8 @@ async function handleStripeWebhook(request, url, env, cors) {
     await markAsProcessed(userId, event.id, adminToken);
     if (stripeSitzungNachher) await stripeSitzungLoeschen({ token: adminToken, fetchFn: (...a) => fetch(...a), pfad: stripeSitzungNachher }); // Saetze C (F3), fail-safe
     // Stufe 2a (b): Marker für das Scheitern: jede gebuchte Erstattung (pending und succeeded) merken (nur dann kann sie später gegengebucht werden); eine gegengebuchte merken
-    if (event.type === 'refund.created' && (event.data?.object?.status === 'pending' || event.data?.object?.status === 'succeeded') && event.data.object.id && !result.skipped) { // U-M4: jede gebuchte Erstattung (auch succeeded) kann später scheitern
-      try { await markAsProcessed(userId, `stripe_refund_pending_${event.data.object.id}`, adminToken); } catch (e) { console.warn('Stripe: Erstattungs-Marker nicht gesetzt:', e.message); }
+    if (erstattungId && !result.skipped) { // U-M4: jede gebuchte Erstattung (auch succeeded) kann später scheitern
+      try { await markAsProcessed(userId, `stripe_refund_pending_${erstattungId}`, adminToken); } catch (e) { console.warn('Stripe: Erstattungs-Marker nicht gesetzt:', e.message); }
     }
     if (gescheitertId) await markAsProcessed(userId, `stripe_refund_failed_${gescheitertId}`, adminToken);
     // PI-Beleg für eine spätere (oder bereits eingetroffene) Rechnung auffindbar machen. Eigener
