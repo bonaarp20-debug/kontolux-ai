@@ -7812,7 +7812,8 @@ async function handleAdminAnfrageStatus(request, authHeader, env, cors = {}) {
   try {
     const adminToken = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
     await firestorePatchFields(`anfragen/${id}`, { status: fsWert(status), status_grund: fsWert(grund), status_am: fsWert(new Date().toISOString()) }, adminToken);
-    await adminLogEintragen(env, verified.email, `anfrage_${status}`, id, { grund });
+    // Gesamtcheck N2: die Anfrage-ID ist keine UID; mit ihr als UID entstand ein Phantom-Pfad users/{anfrageId}/audit_log, den kein Löschlauf erfasst
+    await adminLogEintragen(env, verified.email, `anfrage_${status}`, '-', { grund, anfrage_id: id });
     return konsoleJson({ ok: true }, 200, cors);
   } catch (e) {
     console.error('admin/anfrage-status:', e.message);
