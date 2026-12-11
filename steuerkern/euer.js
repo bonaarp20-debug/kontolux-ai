@@ -104,6 +104,21 @@ export function euerFuer(wirkungen, profil, jahr, optionen) {
     uBelege.add(w.beleg_id);
   }
 
+  // Jahr einer gesperrten Zahlung (euer_zahlungen): ausdrückliches Jahr einer möglichen Zuordnung (Zehn-Tage-Fenster einer Finanzamt-Zahlung ohne Art), sonst das Zahlungsjahr
+  const zahlJahr = (z) => (z && typeof z.jahr === 'string' ? z.jahr.padStart(4, '0') : (z && typeof z.datum === 'string' ? z.datum.slice(0, 4) : null));
+  // Kern -37 (GC-P19-05, § 11 EStG): Belege mit gesperrten Zahlungen, aber keiner davon in diesem Jahr, fehlen in dieser EÜR nicht (Zu- und Abfluss liegt in
+  // einem anderen Jahr). Sie bleiben in der Liste ausgeschlossene (die Auswertung des Jahres nennt sie wegen der Voranmeldung, Q10), machen die EÜR
+  // dieses Jahres aber nicht zum Zwischenwert; im Zahlungsjahr zählen sie über euer_zahlungen (unten). Belege ganz ohne Zahlungsangabe zählen wie bisher.
+  const zahlungAnderesJahr = new Set();
+  const zahlungImJahr = new Set();
+  const zahlungNichtImJahr = new Set(); // Einträge in ausg, deren Beleg nur in anderen Jahren gezahlt wurde
+  for (const w of ws) {
+    if (w.welt !== 'ust' || !Array.isArray(w.euer_zahlungen) || (w.status !== 'ausgeschlossen' && w.status !== 'unbekannt')) continue;
+    for (const z of w.euer_zahlungen) {
+      if (!z || typeof z.datum !== 'string' || !Number.isSafeInteger(z.betrag_cent)) continue;
+      if (zahlJahr(z) === J.padStart(4, '0')) zahlungImJahr.add(String(w.beleg_id)); else zahlungAnderesJahr.add(String(w.beleg_id));
+    }
+  }
   // Nicht berücksichtigte Belege dieses Jahres (Stufe 4, Unbekannt): gleiche Quelle wie die Voranmeldung
   const ausg = [];
   const gesehen = new Set();
@@ -117,7 +132,9 @@ export function euerFuer(wirkungen, profil, jahr, optionen) {
     if (j !== null && j !== jahr) continue;
     if (gesehen.has(w.beleg_id)) continue;
     gesehen.add(w.beleg_id);
-    ausg.push({ beleg_id: w.beleg_id, status: w.status, grund: w.hinweis_detail || null });
+    const eintrag = { beleg_id: w.beleg_id, status: w.status, grund: w.hinweis_detail || null };
+    if (zahlungAnderesJahr.has(String(w.beleg_id)) && !zahlungImJahr.has(String(w.beleg_id))) zahlungNichtImJahr.add(eintrag); // GC-P19-05
+    ausg.push(eintrag);
   }
 
   // EÜR-Wirkungen, die der Kern ausdrücklich nicht rechnet (zum Beispiel Rückzahlung des Lieferanten), und kaputte Wirkungen
@@ -172,6 +189,8 @@ export function euerFuer(wirkungen, profil, jahr, optionen) {
   for (const h of profilHinweise(profil, jahr)) hinweise.push(h);
   const alle = eindeutig(hinweise);
   const kennzahlen = { gewinn: einnahmen - ausgaben };
+  // GC-P19-05: für den Status zählen nur Belege, die in diesem Jahr Zahlungen haben oder deren Zahlungen unbekannt sind
+  const ausgOffen = ausg.filter((x) => !zahlungNichtImJahr.has(x)).length;
   for (const z of zeilen) kennzahlen[String(z.kz)] = z.betrag_cent;
 
   return {
@@ -184,9 +203,9 @@ export function euerFuer(wirkungen, profil, jahr, optionen) {
     gewinn_cent: einnahmen - ausgaben,
     regel_id: 'R-EUER-31',
     // Zwischenwert, solange Belege nicht berücksichtigt sind (Prüfbefund N10)
-    status: ausg.length > 0 || unvollstaendig ? 'zwischenwert' : 'ergebnis',
+    status: ausgOffen > 0 || unvollstaendig ? 'zwischenwert' : 'ergebnis',
     // BP-07: Gewinn "unvollstaendig", solange Zahlungen des Jahres in keiner Kennzahl stehen; dann ist auch die Liste zum Eintragen gesperrt
-    gewinn_status: unvollstaendig ? 'unvollstaendig' : (ausg.length > 0 ? 'zwischenwert' : 'ergebnis'),
+    gewinn_status: unvollstaendig ? 'unvollstaendig' : (ausgOffen > 0 ? 'zwischenwert' : 'ergebnis'),
     export_gesperrt: unvollstaendig,
     gesperrt: { belege: fehlend.size, einnahmen_cent: gEin, ausgaben_cent: gAus, regel_id: 'R-EUER-37' },
     unsicher: { einnahmen_cent: uEin, ausgaben_cent: uAus, belege: uBelege.size, gewinn_inkl_unsicher_cent: einnahmen - ausgaben + uEin - uAus },
