@@ -4506,11 +4506,13 @@ async function handleKontoArchivieren(env, cors = {}, verifiedUid, verifiedEmail
     // Newsletter/Erinnerung: Adresse aus der Abo-Liste nehmen, sonst bekäme ein gesperrtes Konto weiter Mails
     try { if (verifiedEmail && env.ABO_KV) await env.ABO_KV.delete(verifiedEmail); } catch (e) { console.warn('Abo-Eintrag nicht entfernt:', e.message); }
 
-    // Prüfer-Zugang beenden: der Lesezugriff endet mit der Sperre
-    await fetch(`https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/users/${userId}/profil/prueferZugang`, {
+    // Prüfer-Zugang beenden: der Lesezugriff endet mit der Sperre. Gesamtcheck N7: scheitert das Löschen, abbrechen, solange das Konto
+    // noch nicht gesperrt ist (sonst bliebe der Prüferlink für das archivierte Konto gültig); 404 = es gab keinen Zugang
+    const pz = await fetch(`https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/users/${userId}/profil/prueferZugang`, {
       method: 'DELETE',
       headers: { 'Authorization': `Bearer ${adminToken}` }
     });
+    if (!pz.ok && pz.status !== 404) throw new Error(`Prüferzugang nicht gelöscht (${pz.status})`);
 
     // Archiv-Markierung im Profil (Purge-Lauf und Nachweis)
     const jetzt = new Date();

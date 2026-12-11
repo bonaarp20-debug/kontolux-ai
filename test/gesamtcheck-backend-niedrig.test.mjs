@@ -22,3 +22,25 @@ test('N2: /admin/anfrage-status schreibt kein users/{anfrageId}/audit_log, die A
     for (const b of bodies) assert.ok(b.includes('anfrageXYZ123'), 'Anfrage-ID in details');
   } finally { globalThis.fetch = vorher; dienste.restore(); }
 });
+
+// N7: scheiterte das Löschen von profil/prueferZugang, lief die Archivierung weiter und der Prüferlink blieb für das archivierte Konto gültig
+test('N7: /konto-archivieren bricht vor der Sperre ab, wenn profil/prueferZugang nicht gelöscht werden kann; 404 gilt als erledigt', async () => {
+  const kunde = { 'tok-k': { uid: 'kundeK0000000000000001', email: 'k@beispiel.invalid', emailVerified: true } };
+  for (const [status, sollOk] of [[500, false], [404, true]]) {
+    const env = await erzeugeTestEnv();
+    const dienste = mockExterneDienste({ users: kunde });
+    const vorher = globalThis.fetch;
+    globalThis.fetch = async (input, init = {}) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url.endsWith('/profil/prueferZugang') && init.method === 'DELETE') return new Response('{}', { status });
+      return vorher(input, init);
+    };
+    const altErr = console.error; console.error = () => {};
+    try {
+      const r = await anfrage(env, { path: '/konto-archivieren', ip: '192.0.2.91', headers: { Authorization: 'Bearer tok-k' }, body: {} });
+      assert.equal(r.status, sollOk ? 200 : 500, `Status bei ${status}`);
+      assert.equal(dienste.log.deaktiviert.some((d) => d.disableUser), sollOk, `Sperre bei ${status}`);
+      assert.equal(env.PROFIL_KV._m.has('archiv:kundeK0000000000000001'), sollOk);
+    } finally { console.error = altErr; globalThis.fetch = vorher; dienste.restore(); }
+  }
+});
