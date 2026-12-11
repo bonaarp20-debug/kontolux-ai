@@ -19,12 +19,12 @@ test('B-M3 Standardkonstante: echte Anbieterangaben wie im Impressum (Zustimmung
   assert.equal(ANBIETER.impressum, 'https://kontolux-ai.de/impressum');
   assert.equal(ANBIETER.datenschutz, 'https://kontolux-ai.de/datenschutz');
   assert.equal(ANBIETER.name, 'Jona Drews');
-  assert.equal(ANBIETER.anschrift, 'Herrman-Bote-Str. 5, 23879 Mölln');
+  assert.equal(ANBIETER.anschrift, 'Hermann-Bote-Str. 5, 23879 Mölln');
   assert.equal(ANBIETER.email, 'info@kontolux-ai.de');
   assert.doesNotMatch(JSON.stringify(ANBIETER), /PLATZHALTER/i);
   assert.ok(Object.isFrozen(ANBIETER));
   const { html } = erinnerungMail({ monat: '2026-10', plattformen: ['stripe'], link: 'https://example.com/abmelden?t=x' });
-  assert.match(html, /Kontolux AI · Jona Drews · Herrman-Bote-Str\. 5, 23879 Mölln · <a href="mailto:info@kontolux-ai\.de"[^>]*>info@kontolux-ai\.de<\/a>/);
+  assert.match(html, /Kontolux AI · Jona Drews · Hermann-Bote-Str\. 5, 23879 Mölln · <a href="mailto:info@kontolux-ai\.de"[^>]*>info@kontolux-ai\.de<\/a>/);
   assert.match(html, /Impressum: <a href="https:\/\/kontolux-ai\.de\/impressum"[^>]*>kontolux-ai\.de\/impressum<\/a> · Datenschutz: <a href="https:\/\/kontolux-ai\.de\/datenschutz"[^>]*>kontolux-ai\.de\/datenschutz<\/a>/);
   assert.match(html, /Du bekommst diese E-Mail, weil du die Erinnerung an fehlende Plattformberichte eingeschaltet hast\. Abmelden: <a href="https:\/\/example\.com\/abmelden\?t=x"[^>]*>Abmelden<\/a> \(wirkt sofort\)/);
   const w = welt();
@@ -34,7 +34,7 @@ test('B-M3 Standardkonstante: echte Anbieterangaben wie im Impressum (Zustimmung
   const r2 = await erinnerungLauf({ token: 'T', fetchFn: w2.fs.fetchFn, heute: '2026-11-10', jetzt: JETZT, adresse: w2.adresse, sende: w2.sende, schluessel: SCHLUESSEL });
   assert.equal(r2.abbruch, null, 'ohne Angabe gilt die Konstante, und die ist vollständig');
   assert.ok(w2.mails.length > 0);
-  assert.match(w2.mails[0].html, /Jona Drews · Herrman-Bote-Str\. 5, 23879 Mölln/);
+  assert.match(w2.mails[0].html, /Jona Drews · Hermann-Bote-Str\. 5, 23879 Mölln/);
 });
 
 // ── B-N1: Text passt zur Bedingung ("nicht vollständig") ─────────────────────────────────────────────────

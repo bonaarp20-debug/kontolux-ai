@@ -229,7 +229,7 @@ test('Worker-Cron "0 3 * * *" über scheduled mit der Standardkonstante (echte A
   const mails = resend.filter((m) => /Auszahlungsbericht/.test(m.subject));
   assert.equal(mails.length, 2);
   for (const m of mails) {
-    assert.match(m.html, /Kontolux AI · Jona Drews · Herrman-Bote-Str\. 5, 23879 Mölln · /);
+    assert.match(m.html, /Kontolux AI · Jona Drews · Hermann-Bote-Str\. 5, 23879 Mölln · /);
     assert.match(m.html, /bericht-erinnerung-abmelden\?t=/);
   }
   assert.ok(w.fs.lies(KONTO(uidN(1)))[MERKER]);
