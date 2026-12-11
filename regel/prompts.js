@@ -247,6 +247,7 @@ export function kiTestFunktionenText(cfgKonto, stand = KI_FEATURES_AUS) {
   if (dateien && an('elster_zm_datei')) mh.push('„Datei für die Zusammenfassende Meldung“ › „Datei erzeugen und speichern“');
   if (dateien && an('elster_oss_datei') && st('oss')) mh.push('„Datei für die OSS-Steuererklärung (BZSt-Portal)“');
   if (mh.length) z.push(`Menü › Elster › Meldehilfen: ${mh.join('; ')}.`);
+  if (dateien && an('elster_kasse_datei') && st('kasse')) z.push('Einstellungen › „Kassen und Betriebsstätten“ › „Meldung vorbereiten“ › „Datei für Mein ELSTER (XML-Import)“ (Mitteilung nach § 146a Abs. 4 AO, eine Datei je Betriebsstätte).'); // ELSTER E8
   if (dateien) z.push('Einstellungen › Buchhaltung › „Angaben für ELSTER-Dateien“. Kontolux übermittelt nichts; die Datei lädt der Nutzer selbst hoch.');
   return z.length ? `## FUNKTIONEN NUR FÜR DIESES KONTO (Testphase, wie Liste KONTOLUX-FUNKTIONEN behandeln)\n- ${z.join('\n- ')}` : '';
 }
