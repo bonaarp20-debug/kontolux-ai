@@ -1,7 +1,9 @@
-// Gesamtcheck P06 (Webhooks und Abrufe): M1 Mollie-Erstattungsabruf, M2 Stripe-Erstattung über refund.updated, M3 SumUp-Cron. In-Memory-Firestore und nachgebaute Plattformen wie in integr-s1-*.test.mjs.
+// Gesamtcheck P06 (Webhooks und Abrufe): M1 Mollie-Erstattungsabruf, M2 Stripe-Erstattung über refund.updated, M3 SumUp-Cron, M4 KU-Sperre CopeCart/Ablefy. In-Memory-Firestore und nachgebaute Plattformen wie in integr-s1-*.test.mjs.
 // Kein Netz, keine echten Daten, keine Secrets.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { kodiereFelder } from '../regel/firestore.js';
 import { zuruecksetzen, config, post, belege, w, S, api, stripeSigniert, docs, kvMap, worker, env, ctx, USER } from './integr-s1-helfer.mjs';
 
 const FORM = { 'Content-Type': 'application/x-www-form-urlencoded' };
@@ -148,4 +150,56 @@ test('M3 SumUp-Cron: nach 300 neuen Buchungen im Lauf beginnt kein weiteres Kont
   assert.equal(kvMap.get('sumup_cron_cursor'), 'kontoC3');
   await sumupCron();
   assert.equal(belegeVon('kontoD4'), 100);
+});
+
+// ── M4 Kleinunternehmer mit Integrationssatz 19/7: CopeCart und Ablefy-Reseller ohne USt-Aufschlag (wie Digistore24, A4 Fund KU-3) ──────────
+const COPE = 'copecart_shared_secret_p06';
+const sendeCope = (obj) => { const body = JSON.stringify(obj); return post('copecart', body, { 'Content-Type': 'application/json', 'X-Copecart-Signature': crypto.createHmac('sha256', COPE).update(body).digest('base64') }); };
+const copeZahlung = (extra = {}) => ({ event_type: 'payment.made', order_id: 'o1', transaction_id: 'c1', transaction_type: 'sale', transaction_amount: 119.0, transaction_earned_amount: 85.0, transaction_date: '2026-09-22T20:40:07+02:00', payment_status: 'paid', product_name: 'Kurs', ...extra });
+const setze = (pfad, obj) => docs.set(pfad, kodiereFelder(obj));
+const PROFIL = (verlauf) => ({ version: 1, bestaetigt_am: '2026-01-02T10:00:00.000Z', status_verlauf: verlauf });
+const KU = () => setze(`users/${USER}/steuerprofil/aktuell`, PROFIL([{ gueltig_ab: '2024-01-01', status: 'ku', grund: 'beginn' }]));
+const ablefy = (extra = {}) => post('ablefy', JSON.stringify({ event: 'payment.successful', order_id: 'A-1', id: 'p1', created_at: '25.09.2026 14:54', revenue: '119.00', vat_amount: '19.00', amount: '85.00', currency: 'EUR', product: { name: 'Kurs' }, ...extra }), { 'Content-Type': 'application/json' });
+
+for (const satz of ['19', '7']) {
+  test(`M4 CopeCart: Kleinunternehmer mit Satz ${satz}: Anteil ohne Aufschlag (85,00), ohne USt mit Hinweis; Erstattung ebenso`, async () => {
+    zuruecksetzen(); config('copecart', { webhook_secret: S(COPE) }, satz); KU();
+    await sendeCope(copeZahlung());
+    await sendeCope(copeZahlung({ event_type: 'payment.refunded', transaction_id: 'c1r', transaction_date: '2026-10-02T10:00:00+02:00', order_date: '2026-09-22' }));
+    const l = belege('copecart_webhook');
+    assert.equal(l.length, 2);
+    assert.deepEqual(l.map((b) => w(b, 'betrag')), [85, 85]);
+    const z = l.find((b) => w(b, 'typ') === 'rechnung_ausgehend');
+    assert.equal(w(z, 'mwst_satz'), 'keine');
+    assert.equal(w(z, 'kategorie'), 'Einnahmen steuerfrei');
+    assert.match(w(z, 'buchungstext'), /passt nicht zu deinem Status Kleinunternehmer/);
+  });
+}
+
+test('M4 CopeCart: Regelbesteuert mit Satz 19 unverändert (85 × 1,19 = 101,15); Kleinunternehmer mit „keine“ unverändert', async () => {
+  zuruecksetzen(); config('copecart', { webhook_secret: S(COPE) }, '19');
+  setze(`users/${USER}/steuerprofil/aktuell`, PROFIL([{ gueltig_ab: '2024-01-01', status: 'regel', grund: 'beginn' }]));
+  await sendeCope(copeZahlung());
+  assert.deepEqual([w(belege('copecart_webhook')[0], 'betrag'), w(belege('copecart_webhook')[0], 'mwst_satz')], [101.15, '19']);
+  zuruecksetzen(); config('copecart', { webhook_secret: S(COPE) }, 'keine'); KU();
+  await sendeCope(copeZahlung());
+  assert.equal(w(belege('copecart_webhook')[0], 'betrag'), 85);
+  assert.doesNotMatch(w(belege('copecart_webhook')[0], 'buchungstext'), /passt nicht/);
+});
+
+test('M4 Ablefy (Reseller): Kleinunternehmer mit Satz 19: Anteil ohne Aufschlag, ohne USt mit Hinweis; eigener Name unverändert', async () => {
+  zuruecksetzen(); config('ablefy', {}, '19'); KU();
+  await ablefy();
+  let b = belege('ablefy_webhook')[0];
+  assert.deepEqual([w(b, 'betrag'), w(b, 'mwst_satz')], [85, 'keine']);
+  assert.match(w(b, 'buchungstext'), /passt nicht zu deinem Status Kleinunternehmer/);
+  zuruecksetzen(); config('ablefy', {}, '19');
+  setze(`users/${USER}/steuerprofil/aktuell`, PROFIL([{ gueltig_ab: '2024-01-01', status: 'regel', grund: 'beginn' }]));
+  await ablefy();
+  assert.equal(w(belege('ablefy_webhook')[0], 'betrag'), 101.15, 'Regelbesteuert: Aufschlag wie bisher');
+  zuruecksetzen(); config('ablefy', { verkaufsmodell: S('eigener_name') }, '19'); KU();
+  await ablefy();
+  b = belege('ablefy_webhook')[0];
+  assert.equal(w(b, 'betrag'), 119, 'eigener Name: Kaufpreis wie bisher (kein Anteil, kein Aufschlag)');
+  assert.doesNotMatch(w(b, 'buchungstext'), /passt nicht/);
 });

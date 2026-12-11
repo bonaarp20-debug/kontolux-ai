@@ -5173,6 +5173,13 @@ async function kuStatusAmTag(userId, token, tag) {
   } catch { return { ku: null, quelle: null }; }
 }
 
+// Gesamtcheck P06 M4: gemeinsame Sperre der Wiederverkäufer-Wege (Digistore24, CopeCart, Ablefy-Reseller). Integrationssatz 19/7 und am Tag Kleinunternehmer:
+// kein USt-Aufschlag auf den Anteil (A4, Fund KU-3). Status nur bei Satz 19/7 gelesen (sonst keine Unteranfrage); unbekannter Status: wie bisher (false).
+async function kuFalscherSatzAmTag(userId, token, satz, tag) {
+  if (satz !== '19' && satz !== '7') return false;
+  return (await kuStatusAmTag(userId, token, tag)).ku === true;
+}
+
 // A5 (06.12.): Passt die Satzwahl einer Integration zum Kleinunternehmer-Status (heute)? null = passt oder unbekannt; sonst das Antwortfeld satzWarnung
 // (Datenvertrag docs/roadmap-endspurt/04-schnittstelle-A6a-A5.md im App-Repo). sperre: Kern-Modus 'an' für das Konto (Speichern nur mit satzTrotzdem).
 export const SATZ_WARNUNG_TEXTE = Object.freeze({
@@ -11139,7 +11146,7 @@ async function handleDigistore24Webhook(request, url, env, cors) {
       const tagKu = berlinDatumAlsString(parseDigistore24Date(istErstattung
         ? digistore24FieldValue(fields, 'order_date', 'transaction_date', 'transaction_processed_at', 'payment_date')
         : digistore24FieldValue(fields, 'transaction_date', 'transaction_processed_at', 'order_date', 'payment_date')));
-      kuFalschSatz = (await kuStatusAmTag(userId, adminToken, tagKu)).ku === true;
+      kuFalschSatz = await kuFalscherSatzAmTag(userId, adminToken, mwstSettingRoh, tagKu);
     }
     const mwstSetting = kuFalschSatz ? 'keine' : mwstSettingRoh;
     const gutschriftMitUst = gutschriftMitUstWert(firestoreValue(configFields.gutschrift_mit_ust));
@@ -11393,8 +11400,14 @@ async function handleCopecartWebhook(request, url, env, cors) {
       return ipnOk(cors, 200, null);
     }
 
-    const mwstSetting = firestoreValue(configFields.mwst_setting) || null; // R2: kein Standard '19'
+    const mwstSettingRoh = firestoreValue(configFields.mwst_setting) || null; // R2: kein Standard '19'
+    // Gesamtcheck P06 M4 (wie Digistore24, A4 Fund KU-3): Kleinunternehmer am Zahltag mit Satz 19/7: kein USt-Aufschlag auf den Anteil, Beleg ohne USt mit Hinweis.
+    // Die Erstattung folgt dem Original (Status am Bestelltag, sonst am Tag der Nachricht).
+    const tagKuCope = istErstattung ? berlinDatumAlsString(copecartZahlungsdatum(event.order_date || event.transaction_date || event.transaction_processed_at)) : tagCope;
+    const kuFalschSatzCope = await kuFalscherSatzAmTag(userId, adminToken, mwstSettingRoh, tagKuCope);
+    const mwstSetting = kuFalschSatzCope ? 'keine' : mwstSettingRoh;
     const belegData = copecartEventToBeleg(event, mwstSetting, istErstattung);
+    if (kuFalschSatzCope) belegData.buchungstext = `${belegData.buchungstext} · ${HINWEIS_KU_SATZ_FALSCH}`;
     if (!istErstattung) belegData.plattformRef = refBereinigen('copecart', event.order_id); // Stufe 2b-I S1
     // Stufe 2b-I S2: Original über die transaction_id (Dedup-Schlüssel der Zahlung payment.made bzw. payment.trial), sonst order_id
     else belegData.erstattungInfo = { art: eventType === 'payment.charged_back' ? 'rueckbuchung' : 'erstattung', ref: refBereinigen('copecart', transactionId), bezugRef: refBereinigen('copecart', event.order_id),
@@ -12646,7 +12659,13 @@ async function handleAblefyWebhook(request, url, env, cors) {
     // Plattform-Pause: nach URL-Geheimnis (Ablefy signiert nicht) und Ereignis-Filter, vor jedem Schreiben
     if (await plattformPausiertFuer(adminToken, userId, 'ablefy')) return plattformPausiertAntwort(cors, 'ablefy', userId, eventKey);
     const ablefyModell = firestoreValue(configFields.verkaufsmodell) === 'eigener_name' ? 'eigener_name' : 'reseller';
-    const belegData = ablefyEventToBeleg(payload, istRueckerstattung, ablefyModell, firestoreValue(configFields.mwst_setting) || null, istRueckbuchung, istAufhebung);
+    // Gesamtcheck P06 M4 (wie Digistore24, A4 Fund KU-3): im Reseller-Modell bei Kleinunternehmer am Zahltag mit Satz 19/7 kein USt-Aufschlag auf den Anteil, Beleg ohne USt mit Hinweis
+    const mwstSettingAblefyRoh = firestoreValue(configFields.mwst_setting) || null;
+    const kuFalschSatzAblefy = ablefyModell === 'reseller' && await kuFalscherSatzAmTag(userId, adminToken, mwstSettingAblefyRoh,
+      berlinDatumAlsString(parseAblefyDatum(payload.success_date || payload.success_date_utc || payload.created_date || payload.created_date_utc || payload.created_at)));
+    const mwstSettingAblefy = kuFalschSatzAblefy ? 'keine' : mwstSettingAblefyRoh;
+    const belegData = ablefyEventToBeleg(payload, istRueckerstattung, ablefyModell, mwstSettingAblefy, istRueckbuchung, istAufhebung);
+    if (kuFalschSatzAblefy) belegData.buchungstext = `${belegData.buchungstext} · ${HINWEIS_KU_SATZ_FALSCH}`;
     if (!(belegData.betrag > 0)) {
       return new Response(JSON.stringify({ received: true, ignored: 'kein_betrag' }), {
         status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'ohne_betrag' }
@@ -12748,10 +12767,10 @@ async function handleAblefyWebhook(request, url, env, cors) {
     }
     if (istRueckerstattung) fremdwaehrungAnwenden(belegData, payload.currency, null); // Fremdwährung (Stufe 1): nur Hinweis
     if (!istRueckerstattung) {
-      let kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, firestoreValue(configFields.mwst_setting)); // R2: ohne Wahl kein Satz (satz_offen)
+      let kategorie = plattformAn ? pfKategorie : mwstSettingAnwenden(belegData, mwstSettingAblefy); // R2: ohne Wahl kein Satz (satz_offen); P06 M4: KU mit 19/7 im Reseller-Modell 'keine'
       // Fremdwährung (Stufe 1): kennzeichnen, Satz offen lassen, nicht umrechnen
-      if (fremdwaehrungAnwenden(belegData, payload.currency, firestoreValue(configFields.mwst_setting))) kategorie = belegData.kategorie || null;
-      else if (ablefyModell === 'reseller') await wiederverkaeuferHinweis(env, userId, adminToken, belegData, { plattform: 'ablefy', mwstSetting: firestoreValue(configFields.mwst_setting), kundenSatz: payload.vat_rate }); // Schritt 2 (F6)
+      if (fremdwaehrungAnwenden(belegData, payload.currency, mwstSettingAblefy)) kategorie = belegData.kategorie || null;
+      else if (ablefyModell === 'reseller') await wiederverkaeuferHinweis(env, userId, adminToken, belegData, { plattform: 'ablefy', mwstSetting: mwstSettingAblefy, kundenSatz: payload.vat_rate }); // Schritt 2 (F6)
       try {
         const profilDoc = await firestoreGetDoc(`users/${userId}/profil/settings`, adminToken);
         const skr = firestoreValue(profilDoc?.fields?.datev_skr) || 'SKR03';
