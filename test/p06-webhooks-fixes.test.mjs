@@ -236,3 +236,19 @@ test('N2 Stripe: scheitert der Marker stripe_refund_pending einmal, antwortet de
   assert.equal(r.status, 200);
   assert.equal(einnahmen().length, 1, 'Gegenbuchung, weil der Marker bei der Wiederholung gesetzt wurde');
 });
+
+// ── Gegenlesung B3: refund.created prüft ebenfalls den Erstattungs-Marker und bucht über stripe_refund_<id> ─────────────
+test('B3 Stripe: refund.updated (requires_action -> succeeded) zuerst, danach refund.created succeeded: eine Buchung; gleichzeitig ebenso', async () => {
+  stripeKonto();
+  await stripe('refund.updated', erstattung('succeeded'), { status: 'requires_action' });
+  const r = await stripe('refund.created', erstattung('succeeded'));
+  assert.equal(r.status, 200);
+  assert.equal(abfluesse().length, 1, 'umgekehrte Reihenfolge');
+  stripeKonto();
+  await stripe('refund.created', erstattung('pending'));
+  await stripe('refund.updated', erstattung('succeeded'), { status: 'requires_action' });
+  assert.equal(abfluesse().length, 1, 'refund.created zuerst');
+  stripeKonto();
+  await Promise.all([stripe('refund.created', erstattung('succeeded')), stripe('refund.updated', erstattung('succeeded'), { status: 'requires_action' })]);
+  assert.equal(abfluesse().length, 1, 'gleichzeitig');
+});

@@ -10313,10 +10313,10 @@ async function handleStripeWebhook(request, url, env, cors) {
       });
     }
 
-    // P06 M2: über refund.updated nachgereichte Erstattung nur buchen, wenn sie noch nicht gebucht ist (Marker stripe_refund_pending_<id>, zusätzlich Schlüssel je Refund-ID)
+    // P06 M2 / Gegenlesung B3: Erstattung (refund.created oder über refund.updated nachgereicht) nur buchen, wenn sie noch nicht gebucht ist (Marker stripe_refund_pending_<id>).
+    // Beide Wege buchen über denselben Schlüssel stripe_refund_<id> (atomare Beleg-ID): auch gleichzeitig nie doppelt. Wie PayPal (paypal_rueck_<id>, 05.12.).
     const erstattungId = stripeErstattungBuchbarId(event);
-    const erstattungNachgereicht = !!erstattungId && event.type === 'refund.updated';
-    if (erstattungNachgereicht && await isAlreadyProcessed(userId, `stripe_refund_pending_${erstattungId}`, adminToken)) {
+    if (erstattungId && await isAlreadyProcessed(userId, `stripe_refund_pending_${erstattungId}`, adminToken)) {
       await markAsProcessed(userId, event.id, adminToken);
       return new Response(JSON.stringify({ received: true, dedup: true }), {
         status: 200, headers: { ...cors, 'Content-Type': 'application/json', [EMPFANG_HEADER]: 'duplikat' }
@@ -10420,7 +10420,7 @@ async function handleStripeWebhook(request, url, env, cors) {
       belegData.sachkonto = '';
       belegData.buchungstext = `${String(belegData.buchungstext).replace(/ Bitte Steuersatz prüfen\.$/, '')} ${minderte === null ? STRIPE_GEGENBUCHUNG_UNKLAR : STRIPE_GEGENBUCHUNG_OHNE_UST}`;
     }
-    belegData.dedupKey = gescheitertId ? `stripe_refund_failed_${gescheitertId}` : erstattungNachgereicht ? `stripe_refund_${erstattungId}` : event.id; // Gegenbuchung: ein Beleg je Erstattung, egal welches Ereignis zuerst kommt; P06 M2: nachgereichte Erstattung je Refund-ID (zwei refund.updated buchen nie doppelt)
+    belegData.dedupKey = gescheitertId ? `stripe_refund_failed_${gescheitertId}` : erstattungId ? `stripe_refund_${erstattungId}` : event.id; // Gegenbuchung: ein Beleg je Erstattung, egal welches Ereignis zuerst kommt; Erstattung je Refund-ID (refund.created und refund.updated nie doppelt, Gegenlesung B3)
     if (stripeTest) testBelegKennzeichnen(belegData);
     const result = await writeBelegAsAdmin(userId, belegData, env, adminToken);
     // Als verarbeitet markieren SOBALD der Beleg sicher gespeichert ist — auch wenn die

@@ -13,3 +13,14 @@ export function paypalRueckAlteIds(sz, paare) {
   if (k && k.dokumente) k.dokumente = Object.fromEntries(Object.entries(k.dokumente).sort(([a], [b]) => (a < b ? -1 : 1)));
   return k;
 }
+
+// Stripe-Erstattung (11.12.2026, Gegenlesung B3): refund.created bildet die Beleg-ID seitdem aus der Refund-ID (stripe_refund_<id>) statt aus event.id, wie der Weg über
+// refund.updated (atomarer Schutz gegen Doppelbuchung bei umgekehrter oder gleichzeitiger Reihenfolge). Golden unverändert; nur die neue ID wird auf die alte zurückgeführt.
+// paare: [[event.id, Refund-ID]]
+export function stripeRueckAlteIds(sz, paare) {
+  let t = JSON.stringify(sz);
+  for (const [evt, rid] of paare) t = t.split(id(`stripe_refund_${rid}`)).join(id(evt));
+  const k = JSON.parse(t);
+  if (k && k.dokumente) k.dokumente = Object.fromEntries(Object.entries(k.dokumente).sort(([a], [b]) => (a < b ? -1 : 1)));
+  return k;
+}

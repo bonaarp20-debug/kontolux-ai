@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { alleSzenarien, SZENARIEN } from './integr-2b2-szenarien.mjs';
 import { mitFesterUhr } from './integr-2b2-feste-uhr.mjs';
-import { paypalRueckAlteIds } from './paypal-rueck-golden.mjs';
+import { paypalRueckAlteIds, stripeRueckAlteIds } from './paypal-rueck-golden.mjs';
 
 const golden = JSON.parse(readFileSync(new URL('./integr-2b2-rueckfall-golden.json', import.meta.url), 'utf8'));
 
@@ -29,7 +29,7 @@ test('Rückfall: alle Szenarien mit den neuen Schaltern aus sind byte-gleich zum
   let mitFeld = 0;
   for (const s of SZENARIEN) {
     mitFeld += Object.values(ist[s.name].dokumente || {}).filter((d) => d && d.stripe_erstattung_ref).length;
-    assert.equal(JSON.stringify(ohneStripeRef(paypalRueckAlteIds(ist[s.name], [['E3', 'RF-1']]))), JSON.stringify(golden[s.name]), `Szenario ${s.name}`); // Beleg-ID der PayPal-Erstattung (05.12.)
+    assert.equal(JSON.stringify(ohneStripeRef(stripeRueckAlteIds(paypalRueckAlteIds(ist[s.name], [['E3', 'RF-1']]), [['evt_re1', 're_e1'], ['evt_ru1', 're_u1']]))), JSON.stringify(golden[s.name]), `Szenario ${s.name}`); // Beleg-ID der PayPal-Erstattung (05.12.)
   }
   assert.ok(mitFeld > 0, 'die Szenarien enthalten Stripe-Erstattungen mit dem neuen Feld');
 });

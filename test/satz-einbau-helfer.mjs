@@ -4,6 +4,8 @@
 import crypto from 'node:crypto';
 import { kodiereFelder, dekodiereFelder } from '../regel/firestore.js';
 import { plattformCacheLeeren } from '../regel/plattform.js';
+import { plattformDatenPruefen, plattformDatenSignieren } from '../regel/plattform-signatur.js';
+import { stripeRueckAlteIds } from './paypal-rueck-golden.mjs';
 import { zuruecksetzen as zuruecksetzenRoh, config, post, belege, S, shopifySigniert, stripeSigniert, featureSetzen, docs, USER, env, api, kvMap, worker, ctx, settings } from './integr-s1-helfer.mjs';
 import { TEST_SCHLUESSEL } from './plattform-signatur-hilfe.mjs';
 
@@ -203,6 +205,21 @@ export function schnappschuss() {
 export async function laufen(name, { kern = 'an', satz, setting, status = 'regel', extra = [] } = {}) {
   einrichten({ kern, satz, status, extra });
   await (setting === undefined ? SZENARIEN[name]() : SZENARIEN[name](setting));
-  return schnappschuss();
+  return stripeErstattungAlteId(schnappschuss());
+}
+// Gegenlesung B3 (11.12.2026): die Stripe-Erstattung bildet ihre Beleg-ID aus der Refund-ID (stripe_refund_re_1) statt aus event.id (evt_re_1). Das Golden (c0a941e) bleibt;
+// für den Vergleich wird die neue ID auf die alte zurückgeführt. Das HMAC-Kennzeichen bindet die Beleg-ID: es wird erst für die neue ID geprüft, dann für die alte neu gebildet.
+const belegIdAus = (schluessel) => `beleg_webhook_${crypto.createHash('sha256').update(`${USER}|${schluessel}`).digest('hex').slice(0, 32)}`;
+async function stripeErstattungAlteId(snap) {
+  const neuId = belegIdAus('stripe_refund_re_1'); const altId = belegIdAus('evt_re_1');
+  const pfadNeu = `users/${USER}/dokumente/${neuId}`;
+  const f = snap[pfadNeu];
+  if (f && f.plattform_daten_sig) {
+    const d = dekodiereFelder(f);
+    const pr = await plattformDatenPruefen(env, USER, neuId, d.plattform_daten, d.plattform_daten_sig);
+    if (!pr.ok) throw new Error('Kennzeichen der Stripe-Erstattung passt nicht zur neuen Beleg-ID');
+    f.plattform_daten_sig = kodiereFelder({ s: await plattformDatenSignieren(env, USER, altId, d.plattform_daten) }).s;
+  }
+  return stripeRueckAlteIds(snap, [['evt_re_1', 're_1']]);
 }
 export const dok = (quelle, typ) => belege(quelle).map((f) => dekodiereFelder(f)).filter((d) => !typ || d.typ === typ);
