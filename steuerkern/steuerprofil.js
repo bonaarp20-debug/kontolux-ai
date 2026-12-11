@@ -157,8 +157,10 @@ function istGenehmigungVollstaendig(e, profil, jahr) {
     else if (!istObjekt(profil) || profil.beruf_art !== 'freiberuf') h.push('BERUF_ART_UNBEKANNT');
     h.push('IST_NR3_NUR_FREIBERUFLICHE_UMSAETZE');
   }
-  if (e.grundlage === 'nr1' && istObjekt(profil) && istObjekt(profil.vorjahr) && istCent(profil.vorjahr.gesamtumsatz_cent)
-    && profil.vorjahr.gesamtumsatz_cent > GRENZEN.IST_VORJAHR.wert_cent) h.push('W_IST_UEBER_800K');
+  // Kern -36: Vorjahresumsatz nur, wenn er zum Jahr passt (profilVorjahrCent)
+  const vjIst = Number.isSafeInteger(jahr) ? profilVorjahrCent(profil, `${String(jahr).padStart(4, '0')}-01-01`)
+    : (istObjekt(profil) && istObjekt(profil.vorjahr) && istCent(profil.vorjahr.gesamtumsatz_cent) ? profil.vorjahr.gesamtumsatz_cent : null);
+  if (e.grundlage === 'nr1' && vjIst !== null && vjIst > GRENZEN.IST_VORJAHR.wert_cent) h.push('W_IST_UEBER_800K');
   return { fehler: f, hinweise: h };
 }
 
@@ -424,6 +426,16 @@ export function kuUeberschreitung(eingabe) {
 // grenzpruefung (Konzept 4.12): L2, L3, L4, L8, L9, L10. werte sind einfache Summen in Cent (aus den Wirkungen),
 // nicht gelieferte Werte führen zu 'unbekannt'. Rückgabe: Befunde mit Stufe, Hinweiscodes und Sperre.
 // ---------------------------------------------------------------------------------------------
+// Kern -36 (Jahreswechsel 11.12.2026): profil.vorjahr { jahr, gesamtumsatz_cent } gilt nur für das Jahr danach. Vorher nahm grenzpruefung den
+// Wert ohne Blick auf das Jahr: ein 2025er Vorjahresumsatz (eingetragen 2026) galt 2027 als Vorjahr 2026 (L3 800.000 EUR, L4 25.000 EUR).
+// Ohne jahr (Altbestand) wie bisher, so wie vorjahrWert (auswertung.js) und vorjahrUmsatz (hinweise.js).
+function profilVorjahrCent(profil, stichtag) {
+  const v = istObjekt(profil) && istObjekt(profil.vorjahr) ? profil.vorjahr : null;
+  if (!v || !istCent(v.gesamtumsatz_cent)) return null;
+  if (v.jahr === undefined || v.jahr === null) return v.gesamtumsatz_cent;
+  return istDatum(stichtag) && v.jahr === jahrVon(stichtag) - 1 ? v.gesamtumsatz_cent : null;
+}
+
 export function grenzpruefung(profil, werte, stichtag) {
   const w = istObjekt(werte) ? werte : {};
   const befunde = [];
@@ -458,8 +470,7 @@ export function grenzpruefung(profil, werte, stichtag) {
 
   // L3 Vorjahresumsatz über 800.000 EUR (Ist-Versteuerung, E-Rechnungs-Übergang)
   {
-    const vj = istCent(w.vorjahr_gesamtumsatz_cent) ? w.vorjahr_gesamtumsatz_cent
-      : (istObjekt(profil) && istObjekt(profil.vorjahr) && istCent(profil.vorjahr.gesamtumsatz_cent) ? profil.vorjahr.gesamtumsatz_cent : null);
+    const vj = istCent(w.vorjahr_gesamtumsatz_cent) ? w.vorjahr_gesamtumsatz_cent : profilVorjahrCent(profil, stichtag);
     const g = GRENZEN.IST_VORJAHR.wert_cent;
     const b = { id: 'L3', regel_id: 'R-LIM-02', stufe: vj === null ? 'unbekannt' : (vj > g ? 'ueberschritten' : 'ok'), wert_cent: vj, grenze_cent: g, sperre: false, hinweise: [] };
     if (vj !== null && vj > g) {
@@ -473,8 +484,7 @@ export function grenzpruefung(profil, werte, stichtag) {
   // L4 Kleinunternehmer-Grenzen (nur wenn der Status zum Stichtag KU ist oder unbekannt)
   {
     const gj = istObjekt(profil) && istObjekt(profil.gruendung) && istDatum(profil.gruendung.datum) && istDatum(stichtag) && jahrVon(profil.gruendung.datum) === jahrVon(stichtag);
-    const vj = istCent(w.vorjahr_gesamtumsatz_cent) ? w.vorjahr_gesamtumsatz_cent
-      : (istObjekt(profil) && istObjekt(profil.vorjahr) && istCent(profil.vorjahr.gesamtumsatz_cent) ? profil.vorjahr.gesamtumsatz_cent : null);
+    const vj = istCent(w.vorjahr_gesamtumsatz_cent) ? w.vorjahr_gesamtumsatz_cent : profilVorjahrCent(profil, stichtag);
     const k = kuGrenzpruefung({ vorjahr_cent: vj, laufend_cent: istCent(w.ku_laufend_cent) ? w.ku_laufend_cent : null, gruendungsjahr: gj });
     befunde.push({ id: 'L4', regel_id: 'R-LIM-03', stufe: k.laufend.ueberschritten || k.vorjahr.ueberschritten ? 'ueberschritten' : (k.laufend.stufe === 'dringend' || k.vorjahr.stufe === 'dringend' ? 'dringend' : (k.laufend.stufe === 'warnung' || k.vorjahr.stufe === 'warnung' ? 'warnung' : (k.kleinunternehmer === null ? 'unbekannt' : 'ok'))), details: k, sperre: false, hinweise: k.hinweise });
   }

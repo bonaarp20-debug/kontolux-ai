@@ -145,25 +145,26 @@ export const USTVA_ZEILEN = frieren({
       rundungsrichtung: luecke('Die Richtung der Rundung der Bemessungsgrundlage steht weder im Gesetz noch im Vordruck oder in der Anleitung (K4, Messung L11). Standard laut 06: abschneiden Richtung Null.'),
     },
   },
-  // VORLÄUFIG (13.11.2026, auf Wunsch von Jona): Übernahme der Zeilen und Kennzahlen 2026 als Platzhalter für 2027, damit der Kern ab
-  // 01.01.2027 rechnen kann. NICHT amtlich: der Vordruck USt 1 A 2027 liegt nicht vor (BMF veröffentlicht üblicherweise im Dezember).
-  // Wenn sich Zeilen oder Kennzahlen ändern, wären Zahlenliste und Zeilenangaben falsch. Ersetzen, sobald die amtliche Quelle da ist
-  // (docs/regelbesteuerung/13-testrunde/vorlage-tabellen-2027.md). Die Oberfläche muss 'vorlaeufig' sichtbar machen (Hinweis, kein "amtlich").
+  // Kern -36 (Jahreswechsel 11.12.2026): 2027 nicht mehr vorläufig. Die ERiC-Jahresdokumentation UStVA 2027 (ERiC 45.2.6.0, Spalte
+  // "Vordruckzeile", nicht im Repo, Lizenz) führt für alle 48 Kennzahlen, die der Kern nutzt, dieselbe Zeile wie 2026 (abgeglichen per Skript
+  // am 11.12.2026; Kz 500 ohne Zeilenangabe wie 2026; Kz 23 gibt es 2027 nicht mehr, der Kern nutzt sie nicht). Bemessungsgrundlagen dort
+  // "GeldBetragOhneCent", Steuer und Vorsteuer mit Cent, Minuszeichen erlaubt; USt 1 H 2027: Kz 38 in Zeile 9 (Bericht
+  // docs/roadmap-endspurt/29-elster-amtlich-geprueft.md). Der BMF-Vordruck USt 1 A 2027 selbst liegt noch nicht im Repo: bei Erscheinen
+  // (üblich: Dezember) nur noch die Fundstelle nachtragen. Vorher: vorläufige Übernahme der Zeilen 2026 (13.11.2026, Jona).
   '2027': {
     jahr: 2027,
     zeilen: USTVA_2026,
-    dauerfrist_antrag: USTVA_1H_2026,
-    quelle: 'VORLÄUFIG: Übernahme der Zeilen und Kennzahlen aus dem Vordruck USt 1 A 2026 (BMF 29.12.2025). Der Vordruck 2027 des BMF liegt noch nicht vor; vor dem Eintragen mit dem Formular in ELSTER abgleichen.',
-    abruf: null,
+    // gleiche Zeilen wie USt 1 H 2026, Bezeichnung mit dem Jahr 2027 (Zeile 9: Sondervorauszahlung des Jahres der Anmeldung)
+    dauerfrist_antrag: USTVA_1H_2026.map((r) => ({ ...r, bez: r.bez.replace('Sondervorauszahlung 2026', 'Sondervorauszahlung 2027'), quelle: `ERiC-Jahresdokumentation UStVA 2027 (Zeile ${r.z} wie USt 1 H 2026); ${r.quelle}` })),
+    quelle: 'ERiC-Jahresdokumentation UStVA 2027 (ERiC 45.2.6.0, Kennzahl und Vordruckzeile): Zeilen und Kennzahlen gleich wie im Vordruck USt 1 A 2026 (BMF 29.12.2025); USt 1 H 2027 Kz 38 Zeile 9. Abgleich 11.12.2026; der BMF-Vordruck 2027 liegt noch nicht im Repo.',
+    abruf: '2026-12-11',
     gueltig_von: '2027-01-01',
     gueltig_bis: '2027-12-31',
-    konfidenz: 'E',
-    vorlaeufig: true,
-    hinweis: 'Platzhalter aus 2026; vor Nutzung gegen den Vordruck USt 1 A 2027 des BMF prüfen.',
+    konfidenz: 'A',
     format: {
-      bemessungsgrundlage: 'nur volle Euro (wie 2026, nicht für 2027 bestätigt)',
-      steuer_und_vorsteuer: 'stets auch Centbeträge (wie 2026, nicht für 2027 bestätigt)',
-      negative_betraege: 'mit Minuszeichen kennzeichnen (wie 2026, nicht für 2027 bestätigt)',
+      bemessungsgrundlage: 'nur volle Euro (ERiC-Jahresdokumentation 2027: GeldBetragOhneCent)',
+      steuer_und_vorsteuer: 'stets auch Centbeträge (ERiC-Jahresdokumentation 2027)',
+      negative_betraege: 'mit Minuszeichen kennzeichnen (ERiC-Jahresdokumentation 2027: Minusvorzeichen erlaubt)',
       rundungsrichtung: luecke('Die Richtung der Rundung der Bemessungsgrundlage steht weder im Gesetz noch im Vordruck oder in der Anleitung (K4). Standard laut 06: abschneiden Richtung Null.'),
     },
   },

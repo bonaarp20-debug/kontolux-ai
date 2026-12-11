@@ -1,7 +1,7 @@
 {
  "format": 1,
  "art": "auswertung",
- "kern_version": "2026.12.11-35",
+ "kern_version": "2026.12.11-36",
  "quelle": "docs/regelbesteuerung/05-testfaelle.json (112 Referenzfälle, mit scripts/test-steuerkern-golden-korrekturen.json); Ausgabe = Kern, vom Golden-Runner gegen die Fixture geprüft",
  "ohne_vektor": {
   "gesamt_faelle": 112,
@@ -2176,12 +2176,8 @@
          "status": "ergebnis"
         },
         "unvollstaendig": false,
-        "warnungen": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
-        "hinweise": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
+        "warnungen": [],
+        "hinweise": [],
         "ausgeschlossene": []
        }
       ],
@@ -4633,12 +4629,8 @@
          "status": "ergebnis"
         },
         "unvollstaendig": false,
-        "warnungen": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
-        "hinweise": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
+        "warnungen": [],
+        "hinweise": [],
         "ausgeschlossene": []
        }
       ],
@@ -5511,12 +5503,8 @@
          "status": "ergebnis"
         },
         "unvollstaendig": false,
-        "warnungen": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
-        "hinweise": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
+        "warnungen": [],
+        "hinweise": [],
         "ausgeschlossene": []
        }
       ],
@@ -5877,12 +5865,8 @@
          "status": "ergebnis"
         },
         "unvollstaendig": false,
-        "warnungen": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
-        "hinweise": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
+        "warnungen": [],
+        "hinweise": [],
         "ausgeschlossene": []
        }
       ],
@@ -6384,13 +6368,10 @@
          "status": "ergebnis"
         },
         "unvollstaendig": false,
-        "warnungen": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
+        "warnungen": [],
         "hinweise": [
          "HN_RD_ELSTER",
-         "HN_RD_SUMME",
-         "W_TABELLE_VORLAEUFIG"
+         "HN_RD_SUMME"
         ],
         "ausgeschlossene": []
        }
@@ -7023,12 +7004,10 @@
         },
         "unvollstaendig": false,
         "warnungen": [
-         "W_LIQUIDITAET_DEZEMBER",
-         "W_TABELLE_VORLAEUFIG"
+         "W_LIQUIDITAET_DEZEMBER"
         ],
         "hinweise": [
-         "W_LIQUIDITAET_DEZEMBER",
-         "W_TABELLE_VORLAEUFIG"
+         "W_LIQUIDITAET_DEZEMBER"
         ],
         "ausgeschlossene": []
        }
@@ -7621,12 +7600,10 @@
         },
         "unvollstaendig": false,
         "warnungen": [
-         "W_STORNO_ABGESCHLOSSENER_ZEITRAUM",
-         "W_TABELLE_VORLAEUFIG"
+         "W_STORNO_ABGESCHLOSSENER_ZEITRAUM"
         ],
         "hinweise": [
-         "W_STORNO_ABGESCHLOSSENER_ZEITRAUM",
-         "W_TABELLE_VORLAEUFIG"
+         "W_STORNO_ABGESCHLOSSENER_ZEITRAUM"
         ],
         "ausgeschlossene": []
        }
@@ -8573,12 +8550,8 @@
          "status": "ergebnis"
         },
         "unvollstaendig": false,
-        "warnungen": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
-        "hinweise": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
+        "warnungen": [],
+        "hinweise": [],
         "ausgeschlossene": []
        }
       ],
@@ -12376,12 +12349,8 @@
          "status": "ergebnis"
         },
         "unvollstaendig": false,
-        "warnungen": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
-        "hinweise": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
+        "warnungen": [],
+        "hinweise": [],
         "ausgeschlossene": []
        }
       ],

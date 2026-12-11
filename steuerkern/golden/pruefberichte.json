@@ -1,7 +1,7 @@
 {
  "format": 1,
  "art": "pruefberichte",
- "kern_version": "2026.12.11-35",
+ "kern_version": "2026.12.11-36",
  "quelle": "docs/regelbesteuerung/07-*.md und 08-gegenpruefung-phase1.md: Schlüsselzahlen von Hand, Rest Kern-Ausgabe",
  "vektoren": [
   {
@@ -373,12 +373,10 @@
         "unvollstaendig": false,
         "warnungen": [
          "W_KZ65_VORSCHLAG_OFFEN",
-         "W_TABELLE_VORLAEUFIG",
          "W_WECHSEL_DIALOG"
         ],
         "hinweise": [
          "W_KZ65_VORSCHLAG_OFFEN",
-         "W_TABELLE_VORLAEUFIG",
          "W_WECHSEL_DIALOG"
         ],
         "ausgeschlossene": []
@@ -2816,12 +2814,9 @@
          "status": "ergebnis"
         },
         "unvollstaendig": false,
-        "warnungen": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
+        "warnungen": [],
         "hinweise": [
-         "HN_OSS_UNTER_SCHWELLE",
-         "W_TABELLE_VORLAEUFIG"
+         "HN_OSS_UNTER_SCHWELLE"
         ],
         "ausgeschlossene": []
        },
@@ -2848,12 +2843,9 @@
          "status": "ergebnis"
         },
         "unvollstaendig": false,
-        "warnungen": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
+        "warnungen": [],
         "hinweise": [
-         "HN_OSS_UNTER_SCHWELLE",
-         "W_TABELLE_VORLAEUFIG"
+         "HN_OSS_UNTER_SCHWELLE"
         ],
         "ausgeschlossene": []
        },
@@ -2881,12 +2873,9 @@
          "status": "ergebnis"
         },
         "unvollstaendig": false,
-        "warnungen": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
+        "warnungen": [],
         "hinweise": [
-         "HN_OSS_KZ45",
-         "W_TABELLE_VORLAEUFIG"
+         "HN_OSS_KZ45"
         ],
         "ausgeschlossene": []
        }
@@ -3233,12 +3222,9 @@
          "status": "ergebnis"
         },
         "unvollstaendig": false,
-        "warnungen": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
+        "warnungen": [],
         "hinweise": [
-         "HN_OSS_KZ45",
-         "W_TABELLE_VORLAEUFIG"
+         "HN_OSS_KZ45"
         ],
         "ausgeschlossene": []
        }
@@ -3403,12 +3389,8 @@
          "status": "zwischenwert"
         },
         "unvollstaendig": true,
-        "warnungen": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
-        "hinweise": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
+        "warnungen": [],
+        "hinweise": [],
         "ausgeschlossene": [
          {
           "beleg_id": "F1",
@@ -4635,12 +4617,9 @@
          "status": "zwischenwert"
         },
         "unvollstaendig": true,
-        "warnungen": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
+        "warnungen": [],
         "hinweise": [
-         "HN_NOCH_NICHT_UNTERSTUETZT",
-         "W_TABELLE_VORLAEUFIG"
+         "HN_NOCH_NICHT_UNTERSTUETZT"
         ],
         "ausgeschlossene": [
          {
@@ -4847,12 +4826,8 @@
          "status": "ergebnis"
         },
         "unvollstaendig": false,
-        "warnungen": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
-        "hinweise": [
-         "W_TABELLE_VORLAEUFIG"
-        ],
+        "warnungen": [],
+        "hinweise": [],
         "ausgeschlossene": []
        }
       ],

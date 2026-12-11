@@ -68,8 +68,12 @@ export const idFuer = (art, zeitraum, sha) => `${art}_${zeitraum}_${sha.slice(0,
 export function heuteBerlin(jetzt) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit' }).format(jetzt);
 }
+// Jahreswechsel (11.12.2026): Jahr nach Berliner Datum statt aus dem UTC-Zeitstempel. Eine Datei vom 01.01.2027 00:30 Berlin (erzeugt_am 2026-12-31T23:30Z)
+// bekam sonst 2036-12-31 statt 2037-12-31, ein Jahr zu kurz (test-jahreswechsel-2027.mjs). Nicht lesbare Angabe: wie bisher die ersten vier Zeichen.
 export function aufbewahrungBis(erzeugtAmIso) {
-  return `${Number(String(erzeugtAmIso).slice(0, 4)) + 10}-12-31`;
+  const d = new Date(String(erzeugtAmIso));
+  const jahr = Number.isNaN(d.getTime()) ? Number(String(erzeugtAmIso).slice(0, 4)) : Number(heuteBerlin(d).slice(0, 4));
+  return `${jahr + 10}-12-31`;
 }
 
 // Schalter mit eigener, fail-closed Kontenliste (wirkt auch, solange gemeinsam.js den Namen noch nicht in FEATURES_KONTEN_NAMEN führt)
