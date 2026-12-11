@@ -8756,7 +8756,7 @@ function ipnOk(cors, status = 200, empfang = null) {
 // den Header wieder, bevor die Antwort den Worker verlässt.
 const EMPFANG_HEADER = 'X-Kontolux-Empfang';
 async function merkeEmpfang(env, userId, plattform, art, info = '') {
-  if (!userId || !plattform || !WEBHOOK_SECRET_FELDER[plattform]) return;
+  if (!userId || !plattform || !Object.hasOwn(WEBHOOK_SECRET_FELDER, plattform)) return;
   try {
     const adminToken = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
     const mask = ['letzter_empfang', 'letzter_empfang_art', 'letzter_empfang_info'].map(k => `updateMask.fieldPaths=${k}`).join('&');
@@ -8778,7 +8778,7 @@ async function mitEmpfangsnachweis(antwortPromise, url, env) {
     const [, plattformS, userIdS] = url.pathname.split('/').filter(Boolean);
     // Dritte Korrekturrunde (U-N6): höchstens 30 Zählungen je Minute und Integration (Speicher je Isolate wie die anderen Bremsen): wer die geheime URL kennt, löst sonst je
     // abgelehnter Anfrage einen Firestore-Schreibvorgang aus. Die Antwort (400) bleibt gleich; "gehäuft" (ab 5) ist lange vorher erreicht.
-    if (userIdS && WEBHOOK_SECRET_FELDER[plattformS] && checkRateLimit(`sigfehler|${userIdS}|${plattformS}`, 30, 60000)) {
+    if (userIdS && Object.hasOwn(WEBHOOK_SECRET_FELDER, plattformS) && checkRateLimit(`sigfehler|${userIdS}|${plattformS}`, 30, 60000)) {
       try {
         const adminToken = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
         await zaehleSignaturfehler(featuresSchicht({ token: adminToken, fetchFn: (...a) => fetch(...a), budget: 2 }), userIdS, plattformS, berlinDatumAlsString(), new Date().toISOString());
@@ -8987,7 +8987,7 @@ async function handleWebhookSettings(body, env, cors, verifiedUid, requestOrigin
       return antw(503, { error: 'Deine gemerkten Sätze konnten gerade nicht gelesen werden.', code: 'LESEFEHLER' });
     }
   }
-  const plattformConfig = WEBHOOK_SECRET_FELDER[plattform];
+  const plattformConfig = Object.hasOwn(WEBHOOK_SECRET_FELDER, plattform) ? WEBHOOK_SECRET_FELDER[plattform] : null; // P06 N9: "__proto__"/"constructor" aus dem Body ergeben 400 statt 500
   if (!plattformConfig) {
     return new Response(JSON.stringify({ error: 'Unbekannte Plattform' }), { status: 400, headers: { ...cors, 'Content-Type': 'application/json' } });
   }
@@ -12360,20 +12360,33 @@ async function ablefySummeBestaetigen(fs, userId, orderId, art, hash) {
  * (`product[name]=…`, `payer[email]=…`) — Ablefy dokumentiert das Format nicht verbindlich,
  * Make/Zapier-Beispiele zeigen beides. Gibt null zurück, wenn beides scheitert.
  */
-function parseAblefyBody(text) {
+// Gesamtcheck P06 K1 (Prototype Pollution): Schlüsselteile, die über die Objekt-Indizierung an Object.prototype
+// (bzw. an einen Konstruktor) kämen, werden nie als Index benutzt. Ein Feld mit so einem Teil wird ganz verworfen.
+const ABLEFY_SCHLUESSEL_VERBOTEN = new Set(['__proto__', 'constructor', 'prototype']);
+const ABLEFY_MAX_FELDER = 1000; // wie DIGISTORE24_MAX_FELDER (PHP max_input_vars)
+const ABLEFY_MAX_TIEFE = 8;     // Klammer-Ebenen je Schlüssel (Ablefy nutzt 1–3)
+export function parseAblefyBody(text) {
   const roh = String(text || '').trim();
   if (!roh) return null;
   if (roh.startsWith('{')) {
-    try { return JSON.parse(roh); } catch (e) { return null; }
+    // JSON.parse legt "__proto__" nur als eigene Eigenschaft an (keine Verschmutzung); der Reviver entfernt die Schlüssel
+    // trotzdem, damit kein nachgelagertes Object.assign/Zusammenführen sie je als Prototyp-Setzer liest.
+    try { return JSON.parse(roh, (k, v) => (ABLEFY_SCHLUESSEL_VERBOTEN.has(k) ? undefined : v)); } catch (e) { return null; }
   }
   const obj = {};
+  let felder = 0;
   for (const [schluessel, wert] of new URLSearchParams(roh)) {
+    if (++felder > ABLEFY_MAX_FELDER) return null;
     const teile = schluessel.replace(/\]/g, '').split('[');
+    if (teile.length > ABLEFY_MAX_TIEFE || teile.some((t) => ABLEFY_SCHLUESSEL_VERBOTEN.has(t))) continue;
     let ziel = obj;
-    teile.forEach((teil, i) => {
-      if (i === teile.length - 1) ziel[teil] = wert;
-      else ziel = (ziel[teil] = typeof ziel[teil] === 'object' && ziel[teil] !== null ? ziel[teil] : {});
-    });
+    for (let i = 0; i < teile.length; i++) {
+      const teil = teile[i];
+      if (i === teile.length - 1) { ziel[teil] = wert; break; }
+      // nur eigene Objekt-Eigenschaften weiterverwenden (nie Geerbtes wie toString/hasOwnProperty), sonst neues Objekt
+      const vorhanden = Object.hasOwn(ziel, teil) ? ziel[teil] : undefined;
+      ziel = (ziel[teil] = typeof vorhanden === 'object' && vorhanden !== null ? vorhanden : {});
+    }
   }
   return Object.keys(obj).length ? obj : null;
 }

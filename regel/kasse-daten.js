@@ -396,7 +396,7 @@ async function stroemeLesen(fs, uid, stroeme, budgetWeg) {
   const unvollstaendigAb = {};
   const fortsetzung = {};
   for (const st of stroeme) {
-    if (!fortsetzung[st.kid]) fortsetzung[st.kid] = { tage_ab: null, bew_ab: null };
+    if (!Object.hasOwn(fortsetzung, st.kid)) fortsetzung[st.kid] = { tage_ab: null, bew_ab: null };
     if (st.fertig) continue;
     fehlt.add(st.art === 'tage' ? 'kassentage' : 'kassenbewegungen');
     if (st.art === 'tage') fehlt.add('fassungen');
