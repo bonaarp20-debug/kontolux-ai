@@ -123,14 +123,17 @@ export function abweichungBp(kursText, mittel) {
   return Math.abs(k - mittel) / mittel * 10000;
 }
 
-// Fünfter Werktag (Montag bis Freitag, Feiertage nicht berücksichtigt) eines Monats als 'JJJJ-MM-TT'
+// Fünfter Werktag (Montag bis Freitag ohne feste Feiertage) eines Monats als 'JJJJ-MM-TT'
+// Jahreswechsel (11.12.2026): feste bundeseinheitliche Feiertage zählen nicht als Werktag (vorher galt Neujahr als Werktag: Januar 2027 ergab den 07.01. statt 08.01.,
+// der Alarm kurs_fehlt_5_werktag für Dezember 2026 käme einen Tag zu früh). Bewegliche Feiertage (Ostern, Himmelfahrt, Pfingsten) sind hier nicht berücksichtigt.
+const FESTE_FEIERTAGE = ['01-01', '05-01', '10-03', '12-25', '12-26'];
 export function fuenfterWerktag(jahr, monat) {
   let n = 0;
   for (let t = 1; t <= 31; t += 1) {
     const d = new Date(Date.UTC(jahr, monat - 1, t));
     if (d.getUTCMonth() !== monat - 1) break;
     const wt = d.getUTCDay();
-    if (wt !== 0 && wt !== 6) n += 1;
+    if (wt !== 0 && wt !== 6 && !FESTE_FEIERTAGE.includes(`${String(monat).padStart(2, '0')}-${String(t).padStart(2, '0')}`)) n += 1;
     if (n === 5) return `${jahr}-${String(monat).padStart(2, '0')}-${String(t).padStart(2, '0')}`;
   }
   return null;

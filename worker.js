@@ -2099,10 +2099,12 @@ export function filterProfilForModules(profil, modules) {
 // Frist-Typ/Erste-Nachricht) und steht deshalb bewusst NACH dem großen statischen Block (siehe
 // buildSystemBlocks): so bleibt der stabile, teure Block cachebar, unabhängig davon wie oft
 // sich diese kleinen Nutzerdaten ändern.
+// Jahreswechsel (11.12.2026): Hier stand „Verwende ausschließlich dieses Jahr … Niemals ein anderes Jahr verwenden“. Im Januar 2027 hätte die KI damit einen Beleg
+// vom 28.12.2026, den Monatsabschluss Dezember oder die EÜR 2026 auf 2027 umgeschrieben (Test test-jahreswechsel-2027.mjs). Das heutige Datum bleibt Anker für Angaben ohne Jahr.
 function buildDynamicContext(profil, datum, fristType = null, ersteNachricht = false, modules = null, testFunktionen = '') {
   const filteredProfil = modules ? filterProfilForModules(profil, modules) : profil;
   let dyn = `## AKTUELLE NUTZERDATEN
-WICHTIG: Das heutige Datum ist ${datum}. Verwende ausschließlich dieses Jahr für alle Datums- und Jahresangaben, insbesondere beim PROFIL_UPDATE. Niemals ein anderes Jahr verwenden.
+WICHTIG: Das heutige Datum ist ${datum}. Nimm ein Jahr nie aus deinem eigenen Wissen: Angaben ohne Jahr beziehen sich auf dieses Datum, insbesondere beim PROFIL_UPDATE; ein vergangener Vorgang ohne Jahr (Zahlung, Beleg, Fahrt) liegt am letzten zurückliegenden passenden Tag (im Januar ist "28.12." der Dezember des Vorjahres). Ein ausdrücklich genanntes Jahr (auf dem Beleg, in der Rechnung, vom Nutzer) übernimmst du unverändert, auch das Vorjahr: Belege, Monatsabschlüsse und Erklärungen des Vorjahres (EÜR, Umsatzsteuer, Einkommensteuer) bearbeitet der Nutzer noch im laufenden Jahr.
 
 ${filteredProfil}
 Aktuelles Datum: ${datum}`;
