@@ -74,19 +74,30 @@ test('F-04: Abmeldelink — GET ändert nichts, POST meldet ab, falsche Signatur
 });
 
 test('F-04: Monats-Erinnerung enthält Abmeldelink und List-Unsubscribe, ein Mailfehler stoppt den Lauf nicht', async () => {
-  const env = await erzeugeTestEnv();
+  const env = await erzeugeTestEnv({ MONATSMAIL_PAUSE_MS: '0' });
   await env.ABO_KV.put('x1@example.invalid', '{}');
   await env.ABO_KV.put('x2@example.invalid', '{}');
   const dienste = mockExterneDienste({ users });
+  // Gesamtcheck M2: der Monatslauf prüft je Adresse Konto und Bestätigung (Lookup per E-Mail); ohne Antwort sendet er nicht mehr
+  const vorher = globalThis.fetch;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = typeof input === 'string' ? input : input.url;
+    const b = url.startsWith('https://identitytoolkit.googleapis.com/v1/accounts:lookup') && init.body ? JSON.parse(String(init.body)) : {};
+    if (Array.isArray(b.email)) {
+      return Response.json({ users: [{ localId: 'u-' + b.email[0], email: b.email[0], emailVerified: true, disabled: false }] });
+    }
+    return vorher(input, init);
+  };
   try {
     await cron(env, '0 8 1 * *');
+    globalThis.fetch = vorher;
     assert.equal(dienste.log.mails.length, 2);
     for (const m of dienste.log.mails) {
       assert.match(m.headers['List-Unsubscribe'], /abo-abmelden\?e=/);
       assert.equal(m.headers['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
       assert.match(m.html, /abo-abmelden/);
     }
-  } finally { dienste.restore(); }
+  } finally { globalThis.fetch = vorher; dienste.restore(); }
 });
 
 test('Route /delete-account-data ist geschlossen (setzt sonst das Tageslimit zurück)', async () => {
