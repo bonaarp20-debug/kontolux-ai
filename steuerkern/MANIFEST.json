@@ -1,9 +1,9 @@
 {
-  "kern_version": "2026.12.11-36",
+  "kern_version": "2026.12.11-37",
   "dateien": {
-    "VERSION.js": "5d86a8174bcdc75dc86a3e3be607575d0cb054142c7fe9e8c9cdaebd1c1c492d",
+    "VERSION.js": "0966b5c4b8725f938bbc85cfabc2dcdcf2324d8907201e93b42a8587a57f67ca",
     "auswertung.js": "58422304feb9e6fcd4ede1426a89dd0c5f8a2beeff19230d3329bb3e99750385",
-    "aveuer.js": "29899680cb5baa2ee6bc03fe9f8d22bc02143d6b35f7335de6ec20ba61c2515d",
+    "aveuer.js": "139c94f407b52ec90da17caa86bdfcc3eb5ed2fbdc43f0d3a9a6b96f1e6ba3f8",
     "beleg.js": "be0697b31cafad861568327cb70b37fc7ea26b6955c1eb9afab3c72cb56c8255",
     "daten.js": "ca7e034d0da8d36c0f67c835038c545f8ae9f7590047ecde75a43791ddf56543",
     "drift.js": "2487b33a34d526a5b7e3490afa74a0ba278fed0f7eabe26fbc73b46bbf649886",
@@ -25,11 +25,11 @@
     "wirkung.js": "279c692695fcbb2215b2b2722c49dd595809bf069d7d09ccdb9bc9a4a7fbb61a",
     "zahlenliste.js": "23b826aacc3bd3e9917b7c028fdd03d7c3a5bc31d926e044bac85f87a209b2f6",
     "zm.js": "610f8fc0ee54cda510dec4c8f398dd02b4e02619888a97cc9b4354af495ae6df",
-    "golden/beleg-adapter.json": "efcd6b75af058958abb7150c25b7df5dc4b94d43a1ee938f0e73635109efe1cf",
-    "golden/pruefberichte.json": "67ad80e9d6352ed493737b7422f5fe3b94a51bff9839aa39480f67b78120469d",
-    "golden/referenzfaelle.json": "b0924ad276869cedab8eab38dc776d521db575da794f88ff16e8c33a1cf8bdb5"
+    "golden/beleg-adapter.json": "18208ca41bf7d62c8b8ddac758ca0280528c84f777b2f018bac13d0f3257d1b2",
+    "golden/pruefberichte.json": "198d30efbc07c5fb7a7b2a6467b9dcfb7b3501b9fa2ea79cbd781504630117f1",
+    "golden/referenzfaelle.json": "92ef721d59ee9bea46a1d673c9b19afc11b56a684449dfaaa0a7ac42d159457d"
   },
-  "erzeugt": "2026-12-11T14:49:43.907Z",
+  "erzeugt": "2026-12-11T20:19:59.967Z",
   "nur_app": [
     "schatten.js"
   ]
