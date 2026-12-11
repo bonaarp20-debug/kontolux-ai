@@ -22,14 +22,14 @@
     "tabellen.js": "4a4122344ad98f89dc26de5f14dcb3002890cf35e55f802b68c9fb76249ce5a4",
     "ustjahr.js": "28c964090dbcec4e6e1a5fa7a602f22c0e90abd92f6272c84c4a84be92217465",
     "ustva.js": "44a16729fdc34fa7a85b40f21325c8bafe49dd87ed1fc002efc84dcd32caf09e",
-    "wirkung.js": "279c692695fcbb2215b2b2722c49dd595809bf069d7d09ccdb9bc9a4a7fbb61a",
+    "wirkung.js": "79c00e8e4b7739cb0903f4602d005f4b697c9ca633276b1fb4641bf13f8bed38",
     "zahlenliste.js": "23b826aacc3bd3e9917b7c028fdd03d7c3a5bc31d926e044bac85f87a209b2f6",
     "zm.js": "610f8fc0ee54cda510dec4c8f398dd02b4e02619888a97cc9b4354af495ae6df",
     "golden/beleg-adapter.json": "18208ca41bf7d62c8b8ddac758ca0280528c84f777b2f018bac13d0f3257d1b2",
     "golden/pruefberichte.json": "198d30efbc07c5fb7a7b2a6467b9dcfb7b3501b9fa2ea79cbd781504630117f1",
     "golden/referenzfaelle.json": "92ef721d59ee9bea46a1d673c9b19afc11b56a684449dfaaa0a7ac42d159457d"
   },
-  "erzeugt": "2026-12-11T20:26:28.215Z",
+  "erzeugt": "2026-12-11T20:28:35.196Z",
   "nur_app": [
     "schatten.js"
   ]
