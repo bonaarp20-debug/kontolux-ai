@@ -132,9 +132,9 @@ test('3 Rechnungsnummer: Jahr nach Berliner Datum, Zähler läuft jahresübergre
   assert.match(W, /heute: \(\) => berlinDatumAlsString\(\),/, 'Worker gibt den Berliner Tag an regel/ weiter');
 });
 
-test('3 Kern-Tabellen 2027 vorhanden (vorläufig = 2026), der KI-Text aus den Tabellen 2026 gilt damit auch für 2027', async () => {
+test('3 Kern-Tabellen 2027 vorhanden (USt 1 A 2027 seit Kern -36 bestätigt, Anlage EÜR 2027 vorläufig), der KI-Text aus den Tabellen 2026 gilt damit auch für 2027', async () => {
   const S = await import('./steuerkern/index.js');
-  assert.equal(S.USTVA_ZEILEN['2027'].vorlaeufig, true);
+  assert.equal(S.USTVA_ZEILEN['2027'].vorlaeufig, undefined);
   assert.equal(S.EUER_ZEILEN['2027'].vorlaeufig, true);
   assert.deepEqual(S.USTVA_ZEILEN['2027'].zeilen.map((z) => [z.z, z.kz_basis, z.kz_steuer]), S.USTVA_ZEILEN['2026'].zeilen.map((z) => [z.z, z.kz_basis, z.kz_steuer]));
 });
