@@ -44,3 +44,17 @@ test('N7: /konto-archivieren bricht vor der Sperre ab, wenn profil/prueferZugang
     } finally { console.error = altErr; globalThis.fetch = vorher; dienste.restore(); }
   }
 });
+
+// N11: /webhook-settings speicherte API-Schlüssel auch ohne bestätigte Adresse (AWIN verlangte sie schon)
+test('N11: /webhook-settings ohne bestätigte Adresse 403 email-not-verified; trennen bleibt erreichbar', async () => {
+  const unb = { 'tok-u': { uid: 'unbestU000000000000001', email: 'u@beispiel.invalid', emailVerified: false } };
+  const env = await erzeugeTestEnv();
+  const dienste = mockExterneDienste({ users: unb });
+  try {
+    const r = await anfrage(env, { path: '/webhook-settings', ip: '192.0.2.92', headers: { Authorization: 'Bearer tok-u' }, body: { action: 'speichern', plattform: 'stripe', apiKey: 'sk_test_erfunden' } });
+    assert.equal(r.status, 403);
+    assert.equal((await r.json()).code, 'email-not-verified');
+    const t = await anfrage(env, { path: '/webhook-settings', ip: '192.0.2.92', headers: { Authorization: 'Bearer tok-u' }, body: { action: 'trennen', plattform: 'stripe' } });
+    assert.notEqual(t.status, 403, 'trennen nicht an der Bestätigung gesperrt');
+  } finally { dienste.restore(); }
+});
