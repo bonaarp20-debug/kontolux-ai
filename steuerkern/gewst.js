@@ -18,10 +18,16 @@
 //   - Ausgeschlossen: Kapital-/Personengesellschaften (nur Einzelunternehmen), Betriebsstätten in mehreren Gemeinden (Zerlegung §§ 28 ff. GewStG),
 //     weitere Hinzurechnungen/Kürzungen außerhalb von § 8 Nr. 1 und § 9 Nr. 1 (von Hand), Freiberufler (keine Gewerbesteuer).
 //   - status 'fertig' nur ohne jede Lücke UND mit amtlichen Zeilen des Jahrgangs; 2026 fehlt der Vordruck → höchstens 'vordruck_fehlt'.
-// optionen: { regeln, istFeiertag, angaben: {…} (siehe ANGABEN unten), tabelle (nur Tests: Zeilentabelle statt GEWST_ZEILEN) }
+// optionen: { regeln, istFeiertag, angaben: {…} (siehe ANGABEN unten), abschreibungen: Dokumente aus users/{uid}/abschreibungen (Kern -37),
+//   tabelle (nur Tests: Zeilentabelle statt GEWST_ZEILEN) }
+// Kern -37 (GC-P19-02, § 7 S. 1 GewStG: Gewinn nach dem EStG, also nach AfA, § 7 EStG, § 6 Abs. 2, 2a EStG): euerFuer rechnet ohne Anlagenverzeichnis.
+//   Der Gewinn hier ist der Gewinn mit den Überträgen aus dem Anlagenverzeichnis (euerErgaenzung: Kz 130, 131, 135, 137). Ohne optionen.abschreibungen
+//   (kein Array) fehlt diese Angabe: Lücke 'abschreibungen', kein Messbetrag und keine Pflicht-Aussage aus dem Gewinn. Offene Punkte des
+//   Anlagenverzeichnisses, die den Betrag ändern können (mögliche Doppelzählung, fehlerhafte Güter, Bruttopreis fehlt), stehen „von Hand“.
 
 import { naechsterWerktag } from './daten.js';
 import { euerFuer } from './euer.js';
+import { anlagenverzeichnisFuer, euerErgaenzung } from './aveuer.js';
 
 const istObjekt = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 const istCent = (x) => Number.isSafeInteger(x) && x >= 0;
@@ -138,6 +144,9 @@ export function gewstHinzurechnung(betraege) {
   return { summe_anteile_cent: Math.floor(summe), hinzurechnung_cent: ueber > 0 ? Math.floor(ueber / 80) : 0, ueber_freibetrag: ueber > 0 };
 }
 
+// Punkte des Anlagenverzeichnisses (aveuer.js), bei denen der abgezogene Betrag nicht sicher ist (Doppelzählung möglich, Gut nicht gerechnet, Bruttopreis fehlt,
+// Abgangserlös nicht gebucht). gruppe_fehlt, elektro_fehlt, entnahmen, einlagen, anlage_sz ändern den Gewinn nicht.
+const AFA_BETRAG_OFFEN = Object.freeze(['gut_fehlerhaft', 'ku_brutto_fehlt', 'chat_altbestand', 'sammelposten_uneinheitlich', 'wahl_profil_abweichend', 'kz_schon_in_euer', 'sammelposten_doppelt', 'gwg_verzeichnis', 'anlagegut_als_ausgabe', 'zugang_pruefen', 'abgang_erloes']);
 export function gewstFuer(wirkungen, profil, jahr, optionen) {
   const opt = istObjekt(optionen) ? optionen : {};
   const a = istObjekt(opt.angaben) ? opt.angaben : {};
@@ -162,10 +171,26 @@ export function gewstFuer(wirkungen, profil, jahr, optionen) {
   // Gewinn aus der EÜR (§ 7 S. 1 GewStG: Gewinn nach dem EStG)
   let euer = null;
   try { euer = euerFuer(wirkungen, profil, jahr, opt); } catch (_) { euer = null; }
-  const gewinn = euer && Number.isSafeInteger(euer.gewinn_cent) ? euer.gewinn_cent : null;
+  const gewinnEuer = euer && Number.isSafeInteger(euer.gewinn_cent) ? euer.gewinn_cent : null;
   const euerFertig = !!euer && euer.status === 'ergebnis';
-  if (gewinn === null) luecken.push('gewinn');
+  if (gewinnEuer === null) luecken.push('gewinn');
   else if (!euerFertig) luecken.push('euer_unvollstaendig');
+  // Abschreibungen aus dem Anlagenverzeichnis (Kern -37, GC-P19-02)
+  const afaBekannt = Array.isArray(opt.abschreibungen);
+  let gewinn = gewinnEuer;
+  let afa = null;
+  if (!afaBekannt) luecken.push('abschreibungen');
+  else if (gewinnEuer !== null) {
+    let erg = null;
+    try { erg = euerErgaenzung(euer, anlagenverzeichnisFuer(opt.abschreibungen, jahr, { profil }), { einzelunternehmen: true }); } catch (_) { erg = null; }
+    if (erg && Number.isSafeInteger(erg.gewinn_cent)) {
+      gewinn = erg.gewinn_cent;
+      afa = gewinnEuer - erg.gewinn_cent;
+      const offen = [...new Set((erg.von_hand || []).map((x) => x.grund).filter((g) => AFA_BETRAG_OFFEN.includes(g)))].sort();
+      if (offen.length) von_hand.push({ schluessel: 'abschreibungen', grund: 'abschreibungen_pruefen', betrag_cent: afa, gruende: offen });
+    } else { gewinn = null; luecken.push('abschreibungen'); }
+  }
+  const gewinnSicher = euerFertig && afaBekannt;
   const kz = (euer && euer.kennzahlen) || {};
 
   // Hinzurechnungen § 8 Nr. 1
@@ -197,7 +222,7 @@ export function gewstFuer(wirkungen, profil, jahr, optionen) {
   else if (a.weitere !== 'nein') luecken.push('weitere');
 
   // Gewerbeertrag (§ 7) und maßgebender Gewerbeertrag nach § 10a
-  const rechenbar = gewinn !== null && hinz !== null && kuerzung !== null && a.weitere === 'nein';
+  const rechenbar = gewinn !== null && afaBekannt && hinz !== null && kuerzung !== null && a.weitere === 'nein';
   let gewerbeertrag = null;
   if (rechenbar) { const x = add(gewinn, hinz.hinzurechnung_cent); gewerbeertrag = x === null ? null : add(x, -kuerzung); }
   const vv = a.verlustvortrag_cent;
@@ -222,9 +247,9 @@ export function gewstFuer(wirkungen, profil, jahr, optionen) {
   let pflicht;
   if (a.aufforderung === true) pflicht = { status: 'ja', grund: 'aufforderung', quelle: `§ 25 Abs. 1 Nr. 7 GewStDV, ${GEWSTDV}` };
   else if (vvBekannt && vv > 0) pflicht = { status: 'ja', grund: 'fehlbetrag_festgestellt', quelle: `§ 25 Abs. 1 Nr. 6 GewStDV, ${GEWSTDV}` };
-  else if (gewerbeertrag !== null && euerFertig) pflicht = gewerbeertrag > G ? { status: 'ja', grund: 'ueber_grenze', quelle: `§ 25 Abs. 1 Nr. 1 GewStDV, ${GEWSTDV}` } : { status: vvBekannt ? 'nein' : 'unklar', grund: vvBekannt ? 'unter_grenze' : 'verlustvortrag_offen', quelle: `§ 25 Abs. 1 GewStDV, ${GEWSTDV}` };
+  else if (gewerbeertrag !== null && gewinnSicher) pflicht = gewerbeertrag > G ? { status: 'ja', grund: 'ueber_grenze', quelle: `§ 25 Abs. 1 Nr. 1 GewStDV, ${GEWSTDV}` } : { status: vvBekannt ? 'nein' : 'unklar', grund: vvBekannt ? 'unter_grenze' : 'verlustvortrag_offen', quelle: `§ 25 Abs. 1 GewStDV, ${GEWSTDV}` };
   // Ohne alle Angaben: sicher „ja“, wenn schon Gewinn minus bekannte Kürzung über der Grenze liegt (Hinzurechnungen erhöhen nur); weitere Posten können kürzen
-  else if (gewinn !== null && euerFertig && kuerzung !== null && a.weitere === 'nein' && gewinn - kuerzung > G) pflicht = { status: 'ja', grund: 'ueber_grenze', quelle: `§ 25 Abs. 1 Nr. 1 GewStDV, ${GEWSTDV}` };
+  else if (gewinn !== null && gewinnSicher && kuerzung !== null && a.weitere === 'nein' && gewinn - kuerzung > G) pflicht = { status: 'ja', grund: 'ueber_grenze', quelle: `§ 25 Abs. 1 Nr. 1 GewStDV, ${GEWSTDV}` };
   else pflicht = { status: 'unklar', grund: 'angaben_fehlen', quelle: `§ 25 Abs. 1 GewStDV, ${GEWSTDV}` };
   // Beruf unbekannt: es kann ein Freiberufler sein (dann nie Gewerbesteuer, auch § 25 Abs. 1 Nr. 7 gilt nur für gewerbesteuerpflichtige Unternehmen)
   if (profil.beruf_art !== 'gewerbe') pflicht = { status: 'unklar', grund: 'beruf_art', quelle: pflicht.quelle };
@@ -251,6 +276,8 @@ export function gewstFuer(wirkungen, profil, jahr, optionen) {
     pflicht,
     rechnung: {
       gewinn_cent: gewinn,
+      gewinn_euer_cent: gewinnEuer,
+      abschreibungen_cent: afa,
       gewinn_status: euer ? euer.gewinn_status : null,
       gewinn_zeile: zeile('gewinn'),
       hinzurechnung_summe_cent: hinz ? hinz.summe_anteile_cent : null,
