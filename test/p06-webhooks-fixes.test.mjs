@@ -216,3 +216,23 @@ test('N1 Stripe: Signatur mit t=abc (HMAC sonst gültig) wird abgelehnt; numeris
   assert.equal(r.status, 200, r.text);
   assert.equal(abfluesse().length, 1);
 });
+
+// ── N2 markAsProcessed prüft die Antwort: ein nicht gesetzter Erstattungs-Marker bleibt nicht still ─────────────
+test('N2 Stripe: scheitert der Marker stripe_refund_pending einmal, antwortet der Webhook 500; die Wiederholung bucht nicht doppelt und setzt den Marker, die spätere Gegenbuchung greift', async () => {
+  stripeKonto();
+  let einmal = true;
+  api.fsFehler = (url, method) => {
+    if (method === 'PATCH' && einmal && url.includes('/webhook_processed/stripe_refund_pending_re_p06n2')) { einmal = false; return new Response('{"error":{"status":"UNAVAILABLE"}}', { status: 503 }); }
+    return null;
+  };
+  const body = JSON.stringify({ id: 'evt_p06_n2', type: 'refund.created', livemode: true, data: { object: erstattung('pending', { id: 're_p06n2' }) } });
+  let r = await post('stripe', body, stripeSigniert(body, SS));
+  assert.equal(r.status, 500, 'Marker fehlt: Stripe soll wiederholen');
+  r = await post('stripe', body, stripeSigniert(body, SS));
+  assert.equal(r.status, 200, r.text);
+  assert.equal(abfluesse().length, 1, 'nicht doppelt');
+  api.fsFehler = null;
+  r = await stripe('refund.failed', erstattung('failed', { id: 're_p06n2' }));
+  assert.equal(r.status, 200);
+  assert.equal(einnahmen().length, 1, 'Gegenbuchung, weil der Marker bei der Wiederholung gesetzt wurde');
+});

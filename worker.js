@@ -8823,11 +8823,14 @@ async function isAlreadyProcessed(userId, externalEventId, adminToken) {
 /** Markiert ein externes Webhook-Event als verarbeitet (siehe isAlreadyProcessed). */
 async function markAsProcessed(userId, externalEventId, adminToken) {
   const url = `https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/users/${userId}/webhook_processed/${encodeURIComponent(externalEventId)}`;
-  await fetch(url, {
+  const res = await fetch(url, {
     method: 'PATCH',
     headers: { 'Authorization': `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ fields: { processed_at: { timestampValue: new Date().toISOString() } } })
   });
+  // Gesamtcheck P06 N2: ein nicht gesetzter Marker darf nicht still bleiben. Der Fehler führt zu 5xx, die Plattform wiederholt; die Wiederholung bucht wegen der
+  // atomaren Beleg-ID aus dem dedupKey nicht doppelt (duplicate) und setzt den Marker erneut.
+  if (!res.ok) throw new Error(`webhook_processed nicht gesetzt (HTTP ${res.status})`);
 }
 
 // Kein Belegzähler mehr (Entscheidung des Gründers 02.12.2026): Webhooks zählen keine Belege; es gibt nur Nachrichten- und Upload-Limits.
@@ -10413,13 +10416,12 @@ async function handleStripeWebhook(request, url, env, cors) {
     // zwischen Beleg-Schreiben und Markieren führt im schlimmsten Fall zu einem doppelten
     // Beleg (sichtbar/korrigierbar im Belegarchiv) — das ist das kleinere Risiko gegenüber
     // einem fälschlich VORHER gesetzten Marker, der einen echten Beleg dauerhaft verschluckt.
+    // Stufe 2a (b): Marker für das Scheitern: jede gebuchte Erstattung (pending und succeeded) merken (nur dann kann sie später gegengebucht werden); eine gegengebuchte merken.
+    // P06 N2: vor dem Marker des Ereignisses und ohne Verschlucken: scheitert er, antwortet der Webhook 500 und die Wiederholung (Ereignis noch nicht markiert) setzt ihn nach.
+    if (erstattungId && !result.skipped) await markAsProcessed(userId, `stripe_refund_pending_${erstattungId}`, adminToken); // U-M4: jede gebuchte Erstattung (auch succeeded) kann später scheitern
+    if (gescheitertId) await markAsProcessed(userId, `stripe_refund_failed_${gescheitertId}`, adminToken);
     await markAsProcessed(userId, event.id, adminToken);
     if (stripeSitzungNachher) await stripeSitzungLoeschen({ token: adminToken, fetchFn: (...a) => fetch(...a), pfad: stripeSitzungNachher }); // Saetze C (F3), fail-safe
-    // Stufe 2a (b): Marker für das Scheitern: jede gebuchte Erstattung (pending und succeeded) merken (nur dann kann sie später gegengebucht werden); eine gegengebuchte merken
-    if (erstattungId && !result.skipped) { // U-M4: jede gebuchte Erstattung (auch succeeded) kann später scheitern
-      try { await markAsProcessed(userId, `stripe_refund_pending_${erstattungId}`, adminToken); } catch (e) { console.warn('Stripe: Erstattungs-Marker nicht gesetzt:', e.message); }
-    }
-    if (gescheitertId) await markAsProcessed(userId, `stripe_refund_failed_${gescheitertId}`, adminToken);
     // PI-Beleg für eine spätere (oder bereits eingetroffene) Rechnung auffindbar machen. Eigener
     // try/catch: fehlt die Verknüpfung, fehlen nur Rechnungsnummer/PDF — der Betrag stimmt.
     if (event.type === 'payment_intent.succeeded' && event.data?.object?.id) {
