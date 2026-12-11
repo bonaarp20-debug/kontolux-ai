@@ -1224,7 +1224,12 @@ export function belegWirkungen(beleg, profil, optionen) {
         // auch bei Ist-Versteuerung das ganze Entgelt im Zeitraum der Rechnung (sonst fehlte eine unbezahlte Lieferung in Kz 41); Skonto mindert im Zeitraum der Zahlung
         // (§ 18b S. 3 mit § 17 Abs. 1 S. 8 UStG) statt im Zeitraum der Rechnung. Ohne Option unverändert.
         const b1 = sf === 'A_IG_LIEFERUNG' && regelAn(opt, 'ware_korrektur');
-        ausgangWirkungen(b1 ? { ...s, versteuerung_beleg: 'soll' } : s, profil, ctx, out, opt);
+        // Kern -37 (GC-P17-02, § 18b S. 2 UStG, § 18a Abs. 8 S. 1 UStG): Ohne Option fehlte bei Ist-Versteuerung der unbezahlte Teil einer ig. Lieferung in Kz 41,
+        // während die ZM (zm.js: ganzes Netto am Tag der Lieferung) ihn meldete. Ist die Lieferung bei Ist-Versteuerung nicht voll bezahlt, rechnet Kz 41 jetzt
+        // auch ohne Option das ganze Entgelt (wie mit Option); voll bezahlte Lieferungen und Soll rechnen ohne Option unverändert. Skonto bleibt ohne Option
+        // im Zeitraum der Rechnung (minderungBleibt = b1).
+        const igIstOffen = sf === 'A_IG_LIEFERUNG' && !b1 && igIstNichtVollBezahlt(s, profil);
+        ausgangWirkungen(b1 || igIstOffen ? { ...s, versteuerung_beleg: 'soll' } : s, profil, ctx, out, opt);
         if (sf === 'A_IG_LIEFERUNG') igLieferungZeitraumSetzen(s, profil, out, vor, b1);
       }
     } else if (sf === 'A_STEUERFREI_4_8_29') {
@@ -1807,6 +1812,15 @@ const K7_FAELLE = Object.freeze(['A_IG_LIEFERUNG', 'A_AUSFUHR']);
 export function igLieferungTag(s) {
   const spaetestens = monatsende(addiereMonate(s.leistung.bis, 1));
   return istDatum(s.rechnungsdatum) && s.rechnungsdatum < spaetestens ? s.rechnungsdatum : spaetestens;
+}
+// Kern -37 (GC-P17-02): ig. Lieferung bei Ist-Versteuerung (Beleg oder Profil am Leistungstag) mit offenem Rest (Zahlungen plus Skonto unter dem Brutto)
+function igIstNichtVollBezahlt(s, profil) {
+  const bis = istObjekt(s.leistung) && istDatum(s.leistung.bis) ? s.leistung.bis : null;
+  const ver = s.versteuerung_beleg === 'soll' || s.versteuerung_beleg === 'ist' ? s.versteuerung_beleg : (bis ? versteuerungAm(profil, bis).art : null);
+  if (ver !== 'ist' || !istObjekt(s.summe) || !istCent(s.summe.brutto_cent)) return false;
+  let gezahlt = 0;
+  for (const z of aktiveZahlungen(s)) gezahlt += z.betrag_cent + (istCent(z.skonto_cent) ? z.skonto_cent : 0);
+  return gezahlt < s.summe.brutto_cent;
 }
 function igLieferungZeitraumSetzen(s, profil, out, vor, minderungBleibt) {
   const tag = igLieferungTag(s);
