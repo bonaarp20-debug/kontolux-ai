@@ -6487,8 +6487,6 @@ async function handleDatevExport(body, env, cors = {}) {
         if (istEinnahme) { gegenkonto = erloeskontoExport(mwstSatz, false, skr === 'SKR04' ? 'SKR04' : 'SKR03'); kontoGewechselt++; }
         else { automatikOhneSteuer++; satzHinweis += ' [Konto/Steuersatz prüfen]'; }
       }
-      // kette-1 (12.12.2026): ebenso jede Ausgabe eines Kleinunternehmers auf einem Automatikkonto (z. B. Kategorie Wareneinkauf 7 % auf 3300): DATEV zöge Vorsteuer
-      if (!importKontoGilt && kleinunternehmer && !istEinnahme && DATEV_AUTOMATIKKONTEN_EXPORT[skr === 'SKR04' ? 'SKR04' : 'SKR03'].has(String(gegenkonto))) { automatikOhneSteuer++; satzHinweis += ' [Konto/Steuersatz prüfen]'; }
       // DATEV-Gesamtcheck: Finanzamt (E-N11), Pauschalen (E-N5), Reverse Charge Eingang (E-H1) und Ausgang (E-M1). Nie raten: ohne sichere Angabe bleibt der Beleg
       // wie bisher im Stapel, trägt eine Textmarke und steht mit Nummer in der Warnung.
       const skrK = skr === 'SKR04' ? 'SKR04' : 'SKR03';
@@ -6531,6 +6529,10 @@ async function handleDatevExport(body, env, cors = {}) {
           } else if (sfAw === 'A_STEUERFREI_4_8_29') { steuerfrei48.push(rechnungsnr); satzHinweis += ' [Kz 48 Konto prüfen]'; } // PHASE2-L2 K2.4
         }
       }
+      // kette-1 (12.12.2026): ebenso jede Ausgabe eines Kleinunternehmers auf einem Automatikkonto (z. B. Kategorie Wareneinkauf 7 % auf 3300): DATEV zöge Vorsteuer.
+      // Erst nach dem Gesamtcheck (dort wechselt das Konto noch, z. B. Einkommensteuer an Privat) und nie bei Reverse Charge (§ 13b: Steuer schuldet auch der
+      // Kleinunternehmer, das Konto des Gesamtchecks ist dafür gedacht).
+      if (!importKontoGilt && kleinunternehmer && !istEinnahme && mwstSatz !== 'reverse_charge' && !rcMarke && DATEV_AUTOMATIKKONTEN_EXPORT[skrK].has(String(gegenkonto))) { automatikOhneSteuer++; satzHinweis += ' [Konto/Steuersatz prüfen]'; }
       if (k3Teil) { gegenkonto = k3Teil.konto; satzHinweis += k3Teil.marke; (k3Teil.art === 'mehrzweck' ? k3Mehrzweck : k3Teil.art === 'steuerfrei48' ? steuerfrei48 : k3Null).push(rechnungsnr); } // CU M-4; PHASE2-L2 K2.4
       const ohneSchluessel = alleErloeskonten.has(String(gegenkonto)) && (!istEinnahme || kleinunternehmer);
       const bu = (satzFehlt || ohneBuErzwingen) ? '' : buSchluesselExport(ohneSchluessel ? 'keine' : mwstSatz, kleinunternehmer, istEinnahme, gegenkonto, skr);

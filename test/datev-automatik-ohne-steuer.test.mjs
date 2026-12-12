@@ -92,3 +92,9 @@ test('Kleinunternehmer: Ausgabe Wareneinkauf auf Automatikkonto bekommt Textmark
     assert.match(z.warnung, /2 Ausgabe\(n\) ohne Umsatzsteuer stehen auf einem Automatikkonto/);
   }
 });
+test('kette-1 Gegenlesung: Kleinunternehmer mit Reverse Charge auf Wareneinkauf: kein Automatik-Vermerk (§ 13b gilt auch für ihn)', async () => {
+  const z = await exportiere('SKR03', { a: beleg('rechnung_eingehend', 100, 'Wareneinkauf 19%', 'reverse_charge') }, { ku: true });
+  assert.equal(z.status, 200, z.text);
+  assert.ok(!zeile(z, 'R-a')[13].includes('[Konto/Steuersatz prüfen]'), zeile(z, 'R-a').join(';'));
+  assert.doesNotMatch(z.warnung, /Automatikkonto/);
+});
