@@ -12,6 +12,7 @@ import * as Steuerkern from './steuerkern/index.js';
 import { zahlTextLesen } from './regel/euro-parser.js'; // GC-A09-01 (rest-1): gemeinsamer Zahlenleser, bytegleich mit Kontolux/regel/euro-parser.js
 import { kiFetch, kiInEu } from './regel/ki-anbieter.js'; // EU-Umzug: Claude über Google Cloud (eu)
 import { EuSpeicher, mitEuSpeicher } from './regel/eu-speicher.js'; // EU-Umzug: KV-Daten in einem Durable Object mit jurisdiction eu
+import { kvAltbestandPruefen } from './regel/kv-altbestand.js'; // Gesamtcheck rest-1: nur lesende Prüfung der alten KV-Kopien vor dem Löschen
 export { EuSpeicher };
 // Regelbesteuerung Phase 2 (W0): Endpunkte als reine Module mit injizierter Firestore-Schicht (regel/*.js)
 import { regelSteuerprofil } from './regel/steuerprofil.js';
@@ -981,6 +982,9 @@ export default {
     // KX-N7 (A6): eigener stündlicher Lauf für alle Speicherdauer-Löschläufe; Fehler brechen den Cron nie ab
     if (event.cron === LOESCH_CRON) {
       await loeschlaeufeStuendlich(env, loeschDeps(env)).catch(e => console.error('Löschläufe:', e.message));
+      // Gesamtcheck rest-1: einmal täglich (03:30 UTC) bis 31.12.2026 nur lesend zählen, was in den alten KV-Namensräumen noch liegt und ob es im
+      // EU-Speicher angekommen ist (Vorbereitung der Löschung). Mit rohEnv (alte KV-Bindungen), loggt nur Zahlen, ändert nichts.
+      await kvAltbestandPruefen(rohEnv).catch(e => console.error('KV-Altbestand:', String(e && e.message).slice(0, 80)));
       // Gesamtcheck M1: begonnenen Monatslauf fortsetzen (nur 1. bis 3., 9 bis 20 Uhr; ohne offenen Lauf eine KV-Lesung)
       await sendMonthlyReminders(env, { fortsetzung: true }).catch(e => console.error('Monats-Erinnerung (Fortsetzung):', String(e && e.message).slice(0, 80)));
       return;
