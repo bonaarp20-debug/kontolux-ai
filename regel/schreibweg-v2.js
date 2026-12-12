@@ -88,13 +88,16 @@ export function nachFestschreibungAntwort(v2) {
 
 // ABSCHLUSS-FIX (M2): Wurde ein Beleg in einen festgeschriebenen Zeitraum geschrieben, vermerkt der Worker das am Festschreibungsdokument
 // (pruefung.belege_geaendert = true, pruefung.am = jetzt), damit jede nächste Anzeige warnt, auch nach Neuladen oder auf einem anderen Gerät.
-// token: Dienstkonto (die Regeln sperren Schreiben an festschreibung für Clients). Wirft nie; nur Zeiträume mit Status 'festgeschrieben'.
+// token: Dienstkonto (die Regeln sperren Schreiben an festschreibung für Clients), als Text oder als Abruf-Funktion (Gesamtcheck P08 N2: der Abruf
+// läuft dann hier im try, ein Fehler nach dem Commit des Aufrufers wird kein 500). Wirft nie; nur Zeiträume mit Status 'festgeschrieben'.
 export async function festPruefungMarkieren({ uid, token, fetchFn, perioden, zeit }) {
   const geschrieben = [];
   try {
     const liste = (Array.isArray(perioden) ? perioden : []).filter((p) => typeof p === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(p)).slice(0, 4);
     if (!liste.length || !uid || !token) return geschrieben;
-    const schicht = erzeugeSchicht({ token, fetchFn, budget: 12 });
+    const tok = typeof token === 'function' ? await token() : token;
+    if (!tok) return geschrieben;
+    const schicht = erzeugeSchicht({ token: tok, fetchFn, budget: 12 });
     for (const p of liste) {
       try {
         const pfad = `users/${uid}/festschreibung/${p}`;

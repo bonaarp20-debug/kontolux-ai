@@ -3421,3 +3421,15 @@ test('O14 N7: retoure_stornieren mit Retouren-ID einer anderen Kasse 400 FORMAT,
   const unbek = await u.tagRufe({ aktion: 'retoure_stornieren', kasse_id: 'kzzzzzzzz', retoure_beleg_id: 'kasse_kzzzzzzzz_2026-11-03_r001', grund: 'andere Kasse' });
   assert.equal(unbek.status, 404);
 });
+
+test('Gesamtcheck P08 N2: scheitert der Token-Abruf für die Nachmarkierung nach dem Commit, bleibt die Antwort 200 mit nach_festschreibung (kein 500 nach geschriebenem Abschluss)', async () => {
+  const u = umgebung();
+  const id = await u.legeKasseAn();
+  u.fs.setze(P('festschreibung/ust-2026-11'), { status: 'festgeschrieben', periode: '2026-11', pruefung: { am: '2026-11-10T00:00:00Z', unveraendert: true } });
+  const vor = u.fs.log.commits;
+  const d = { ...u.deps, adminToken: async () => { if (u.fs.log.commits > vor) throw new Error('Token-Abruf gescheitert'); return 't'; } };
+  const r = await u.rufeRoh('/kassentag', abschluss(id, '2026-11-02'), d);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.nach_festschreibung, true);
+  assert.ok(u.fs.lies(P(`dokumente/kasse_${id}_2026-11-02_f1`)), 'Abschluss geschrieben');
+});
