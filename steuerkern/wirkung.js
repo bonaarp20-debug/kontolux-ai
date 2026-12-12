@@ -1224,7 +1224,12 @@ export function belegWirkungen(beleg, profil, optionen) {
         // auch bei Ist-Versteuerung das ganze Entgelt im Zeitraum der Rechnung (sonst fehlte eine unbezahlte Lieferung in Kz 41); Skonto mindert im Zeitraum der Zahlung
         // (§ 18b S. 3 mit § 17 Abs. 1 S. 8 UStG) statt im Zeitraum der Rechnung. Ohne Option unverändert.
         const b1 = sf === 'A_IG_LIEFERUNG' && regelAn(opt, 'ware_korrektur');
-        ausgangWirkungen(b1 ? { ...s, versteuerung_beleg: 'soll' } : s, profil, ctx, out, opt);
+        // Kern -37 (GC-P17-02, § 18b S. 2 UStG, § 18a Abs. 8 S. 1 UStG): Ohne Option fehlte bei Ist-Versteuerung der unbezahlte Teil einer ig. Lieferung in Kz 41,
+        // während die ZM (zm.js: ganzes Netto am Tag der Lieferung) ihn meldete. Ist die Lieferung bei Ist-Versteuerung nicht voll bezahlt, rechnet Kz 41 jetzt
+        // auch ohne Option das ganze Entgelt (wie mit Option); voll bezahlte Lieferungen und Soll rechnen ohne Option unverändert. Skonto bleibt ohne Option
+        // im Zeitraum der Rechnung (minderungBleibt = b1).
+        const igIstOffen = sf === 'A_IG_LIEFERUNG' && !b1 && igIstNichtVollBezahlt(s, profil);
+        ausgangWirkungen(b1 || igIstOffen ? { ...s, versteuerung_beleg: 'soll' } : s, profil, ctx, out, opt);
         if (sf === 'A_IG_LIEFERUNG') igLieferungZeitraumSetzen(s, profil, out, vor, b1);
       }
     } else if (sf === 'A_STEUERFREI_4_8_29') {
@@ -1808,6 +1813,15 @@ export function igLieferungTag(s) {
   const spaetestens = monatsende(addiereMonate(s.leistung.bis, 1));
   return istDatum(s.rechnungsdatum) && s.rechnungsdatum < spaetestens ? s.rechnungsdatum : spaetestens;
 }
+// Kern -37 (GC-P17-02): ig. Lieferung bei Ist-Versteuerung (Beleg oder Profil am Leistungstag) mit offenem Rest (Zahlungen plus Skonto unter dem Brutto)
+function igIstNichtVollBezahlt(s, profil) {
+  const bis = istObjekt(s.leistung) && istDatum(s.leistung.bis) ? s.leistung.bis : null;
+  const ver = s.versteuerung_beleg === 'soll' || s.versteuerung_beleg === 'ist' ? s.versteuerung_beleg : (bis ? versteuerungAm(profil, bis).art : null);
+  if (ver !== 'ist' || !istObjekt(s.summe) || !istCent(s.summe.brutto_cent)) return false;
+  let gezahlt = 0;
+  for (const z of aktiveZahlungen(s)) gezahlt += z.betrag_cent + (istCent(z.skonto_cent) ? z.skonto_cent : 0);
+  return gezahlt < s.summe.brutto_cent;
+}
 function igLieferungZeitraumSetzen(s, profil, out, vor, minderungBleibt) {
   const tag = igLieferungTag(s);
   const hin = [];
@@ -2273,6 +2287,10 @@ function eingangWirkungen(s, profil, ctx, out, opt) {
   if (mitVorsteuer && teilzahlungMischsatz(gruppen, zahlungen, stichBis, false)) ctx.hinweise.push('HN_TEILZAHLUNG_MISCHSATZ');
   const hinw = [];
   const kb = s.kleinbetrag === true;
+  // Kern -37 (GC-P17-01, § 15 Abs. 1 S. 1 Nr. 1, § 4 Nr. 10 UStG, UStAE 15.4): Die Sammlung je Satz rechnet die Vorsteuer aus der Bruttosumme. Das gilt nur für
+  // Satzgruppen mit voll abziehbarer Vorsteuer; enthält die Gruppe eine nicht abziehbare Position (z. B. Versicherung), stünde deren Steuer sonst mit in Kz 66
+  // und Kz 185. Solche Gruppen rechnen wie ein Einzelbeleg (abziehbarer Teil, ohne Sammlung).
+  const kbVoll = (g) => kb && g.abziehbar_cent === g.ust_cent;
   const anteile = teil ? anteilErg.anteile : zahlungsAnteile(skonto.eff, zahlungen);
   const vlE = istObjekt(opt) && opt.vorLeistungAbzug instanceof Map && typeof ctx.id === 'string' ? opt.vorLeistungAbzug.get(ctx.id) : null;
   // Anzahlung: Skonto zum Zeitpunkt unbekannt (siehe Ausgang); TR3-kern-003: Skonto bei Zahlung vor der Leistung mindert den Leistungsposten (Zahlbetrag = Entgelt)
@@ -2329,7 +2347,7 @@ function eingangWirkungen(s, profil, ctx, out, opt) {
       const gBis = teil ? g.bis : l.bis;
       const stichtag = erhalt > gBis ? erhalt : gBis;
       const f = { welt: 'ust', periode: ustPeriode(profil, stichtag, hinw), datum_wirk: stichtag, kz: 66, netto_cent: nr, ust_cent: ur, rolle: 'vorsteuer', satz_bp: g.satz_bp, regel_id: kb ? 'R-ZP-10' : 'R-ZP-08', hinweise: hinw.slice() };
-      if (kb) { f.kleinbetrag = true; f.brutto_cent = nr + ur; }
+      if (kbVoll(g)) { f.kleinbetrag = true; f.brutto_cent = nr + ur; }
       out.push(mk(ctx, f));
     });
     // R-KOR-02 (T-S2-009): Skonto mindert die Vorsteuer im Zeitraum der Zahlung (§ 17 Abs. 1 S. 2, 8 UStG)
@@ -2373,14 +2391,14 @@ function eingangWirkungen(s, profil, ctx, out, opt) {
       } else if (geschenk === 'abziehbar') {
         ev(174, kosten, 'abziehbar', 'R-EUER-18');
       } else {
-        const extra = kb && mitVorsteuer ? { kleinbetrag: true } : {};
+        const extra = kbVoll(g) && mitVorsteuer ? { kleinbetrag: true } : {};
         // TR-euer-011 (§ 11 Abs. 2 S. 2 i. V. m. Abs. 1 S. 2 EStG, Standard K8): regelmäßig wiederkehrende Ausgabe kurz vor oder nach dem Jahreswechsel,
         // die wirtschaftlich zum anderen Jahr gehört: nur Hinweis, keine automatische Verschiebung
         if (zehnTageFenster(z.datum, g.kategorie || s.kategorie || null, l)) extra.hinweise = ['W_10TAGE_HINWEIS'];
         ev(ausgabeKz(s, g), kosten, 'ausgabe', 'R-EUER-30', extra);
       }
       if (abzUst !== 0) {
-        const extra = kb ? { kleinbetrag: true, brutto_cent: a.netto_cent + a.ust_cent } : {};
+        const extra = kbVoll(g) ? { kleinbetrag: true, brutto_cent: a.netto_cent + a.ust_cent } : {};
         out.push(mk(ctx, { welt: 'euer', periode: jahr, datum_wirk: z.datum, kz: 185, netto_cent: abzUst, betrag_cent: abzUst, rolle: 'ausgabe', spalte: 'ausgabe', satz_bp: g.satz_bp, regel_id: 'R-EUER-15', ereignis_id: z.id, ...extra }));
       }
     });

@@ -1,7 +1,7 @@
 // Quelle: Kontolux/steuerkern. Im Worker-Repo nicht editieren (scripts/sync-steuerkern.mjs).
 // aveuer.js: Meldehilfe Anlage AVEÜR (Anlageverzeichnis) und Ergänzung der Anlage EÜR um Abschreibungen, Kern -34 (Zweig euer-av, Paket E7, 08.12.2026).
 //
-//   anlagegutAusAbschreibung(dok)                   Dokument users/{uid}/abschreibungen/{id} -> Anlagegut in Cent (mit Fehlerliste), null bei Storno
+//   anlagegutAusAbschreibung(dok, opt)              Dokument users/{uid}/abschreibungen/{id} -> Anlagegut in Cent (mit Fehlerliste), null bei Storno
 //   anlagenverzeichnisFuer(dokumente, jahr, opt)     Zeilen der Anlage AVEÜR je Gruppe, Liste je Wirtschaftsgut, Überträge in die Anlage EÜR, von_hand[]
 //   euerErgaenzung(euer, verzeichnis, opt)           Zeilen, die in der Liste der Anlage EÜR (euerFuer) fehlen (Kz 130, 131, 135, 137), Gewinn mit Anlagen,
 //                                                    Punkte „von Hand“ (Zeilen 107/108, Anlage SZ, Doppelzählung), Stand
@@ -22,6 +22,7 @@
 import { EUER_ZEILEN } from './tabellen.js';
 import { mulDivRund } from './geld.js';
 import { istDatum } from './daten.js';
+import { istKleinunternehmerAm } from './steuerprofil.js';
 
 const istObjekt = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 const istDatumText = (d) => typeof d === 'string' && istDatum(d);
@@ -109,8 +110,15 @@ const SP_OBEN_CENT = 100000;
 // Ein Dokument der Sammlung abschreibungen (App: saveAfaEintrag, Chat: AUSGABE_UPDATE mit Kategorie „Abschreibung (AfA)“) -> Anlagegut.
 // Beträge in den Dokumenten sind Euro mit Nachkommastellen (anschaffungswert). Methode wie die App (index.html afaMethodeEintrag/erlaubteAfaMethoden):
 // afa_methode gilt, wenn sie für den Betrag erlaubt ist; Altbestand ohne Angabe bis 800 EUR: gwg true -> sofort, gwg false -> afa, Nutzungsdauer <= 1 -> sofort.
-// Ergebnis null bei storniert (Fehlerfassung, zählt nirgends), sonst { id, bezeichnung, datum, ahk_cent, nd_jahre, methode, art, gruppe, elektro,
-// abgang_am, from_chat, fehler[] }. fehler: datum, betrag, nutzungsdauer, abgang (das Gut wird dann nicht gerechnet, sondern „von Hand“ genannt).
+// Ergebnis null bei storniert (Fehlerfassung, zählt nirgends), sonst { id, bezeichnung, datum, ahk_cent, grenze_cent, brutto_cent, basis, brutto_fehlt,
+// nd_jahre, methode, art, gruppe, elektro, abgang_am, from_chat, fehler[] }. fehler: datum, betrag, brutto, nutzungsdauer, abgang (das Gut wird dann nicht
+// gerechnet, sondern „von Hand“ genannt).
+// Kern -37 (GC-P19-01, § 9b Abs. 1 EStG, R 9b Abs. 2 EStR, § 6 Abs. 2 S. 1, Abs. 2a S. 1 EStG): anschaffungswert ist der Nettopreis; an ihm hängen die
+// Grenzen (GWG 800 EUR, Sammelposten über 250 bis 1.000 EUR: „vermindert um einen darin enthaltenen Vorsteuerbetrag“, grenze_cent). Abgeschrieben werden
+// die Anschaffungskosten (ahk_cent): bei Regelbesteuerung netto, bei Kleinunternehmern (Status am Anschaffungstag, Steuerprofil; ohne Profilstatus die
+// Angabe ku_bei_anschaffung am Dokument) brutto, denn die nicht abziehbare Vorsteuer gehört zu den Anschaffungskosten. Den Bruttopreis speichert die App
+// seit -37 (anschaffungswert_brutto). Fehlt er bei einem Kleinunternehmer (Altbestand vor -37, Chat), rechnet der Kern mit dem gespeicherten Wert
+// weiter (basis 'netto_altwert', brutto_fehlt true) und nennt das Gut „von Hand“ (ku_brutto_fehlt); er rechnet nie still um.
 // ---------------------------------------------------------------------------------------------
 function erlaubteMethoden(cent) {
   const m = [];
@@ -119,20 +127,33 @@ function erlaubteMethoden(cent) {
   m.push('afa');
   return m;
 }
-export function anlagegutAusAbschreibung(dok) {
+const euroFeld = (x) => (typeof x === 'string' && /^\d+(\.\d{1,2})?$/.test(x.trim()) ? Number(x.trim()) : x);
+export function anlagegutAusAbschreibung(dok, opt) {
   if (!istObjekt(dok) || dok.storniert === true) return null;
+  const o = istObjekt(opt) ? opt : {};
   const fehler = [];
   const datum = typeof dok.anschaffungsdatum === 'string' ? dok.anschaffungsdatum.slice(0, 10) : null;
   if (!istDatumText(datum)) fehler.push('datum');
   // Dokumente speichern anschaffungswert als Zahl (App: parseFloat, Chat: parseFloat); Text wie "1200.50" wird wie die App als Zahl gelesen
-  const w = typeof dok.anschaffungswert === 'string' && /^\d+(\.\d{1,2})?$/.test(dok.anschaffungswert.trim()) ? Number(dok.anschaffungswert.trim()) : dok.anschaffungswert;
-  const ahk = euroZuCent(w);
-  if (ahk === null) fehler.push('betrag');
+  const netto = euroZuCent(euroFeld(dok.anschaffungswert));
+  if (netto === null) fehler.push('betrag');
+  // Status am Anschaffungstag: Steuerprofil, sonst die Angabe am Dokument (App: Status beim Speichern); unbekannt -> wie bisher netto
+  let ku = istDatumText(datum) && istObjekt(o.profil) ? istKleinunternehmerAm(o.profil, datum) : null;
+  if (ku === null && typeof dok.ku_bei_anschaffung === 'boolean') ku = dok.ku_bei_anschaffung;
+  const bruttoDa = dok.anschaffungswert_brutto !== undefined && dok.anschaffungswert_brutto !== null && dok.anschaffungswert_brutto !== '';
+  const brutto = bruttoDa ? euroZuCent(euroFeld(dok.anschaffungswert_brutto)) : null;
+  if (bruttoDa && ku === true && (brutto === null || (netto !== null && brutto < netto))) fehler.push('brutto');
+  let ahk = netto;
+  let basis = 'netto';
+  let bruttoFehlt = false;
+  if (ku === true && netto !== null) {
+    if (brutto !== null && brutto >= netto) { ahk = brutto; basis = 'brutto'; } else if (!bruttoDa) { basis = 'netto_altwert'; bruttoFehlt = true; }
+  }
   let methode = 'afa';
-  if (ahk !== null) {
-    const erl = erlaubteMethoden(ahk);
+  if (netto !== null) {
+    const erl = erlaubteMethoden(netto);
     if (typeof dok.afa_methode === 'string' && erl.includes(dok.afa_methode)) methode = dok.afa_methode;
-    else if (ahk <= GWG_GRENZE_CENT) {
+    else if (netto <= GWG_GRENZE_CENT) {
       const nd0 = Number(dok.nutzungsdauer_jahre) || 1;
       if (dok.gwg === true) methode = 'sofort';
       else if (dok.gwg === false) methode = 'afa';
@@ -151,7 +172,7 @@ export function anlagegutAusAbschreibung(dok) {
   const gruppe = art === 'software' ? 'immateriell' : (AVEUER_GRUPPEN_WAHL.includes(dok.aveuer_gruppe) ? dok.aveuer_gruppe : null);
   const elektro = gruppe === 'kfz' && typeof dok.aveuer_elektro === 'boolean' ? dok.aveuer_elektro : null;
   const bez = typeof dok.bezeichnung === 'string' && dok.bezeichnung.trim() ? dok.bezeichnung.trim().slice(0, 120) : (typeof dok.beschreibung === 'string' ? dok.beschreibung.trim().slice(0, 120) : '');
-  return { id: typeof dok.id === 'string' ? dok.id : null, bezeichnung: bez, datum: istDatumText(datum) ? datum : null, ahk_cent: ahk, nd_jahre: nd, methode, art, gruppe, elektro, abgang_am: abgang, from_chat: dok.from_chat === true, fehler };
+  return { id: typeof dok.id === 'string' ? dok.id : null, bezeichnung: bez, datum: istDatumText(datum) ? datum : null, ahk_cent: ahk, grenze_cent: netto, brutto_cent: brutto, basis, brutto_fehlt: bruttoFehlt, nd_jahre: nd, methode, art, gruppe, elektro, abgang_am: abgang, from_chat: dok.from_chat === true, fehler };
 }
 
 // Monatsindex (Jahr * 12 + Monat 0..11)
@@ -216,7 +237,7 @@ export function anlagenverzeichnisFuer(dokumente, jahr, opt) {
   let elektroJa = false;
   let elektroOffen = false;
   for (const dok of Array.isArray(dokumente) ? dokumente : []) {
-    const g = anlagegutAusAbschreibung(dok);
+    const g = anlagegutAusAbschreibung(dok, { profil: o.profil });
     if (!g) continue;
     if (g.fehler.length) {
       // Im Jahr betroffen? Ohne gültiges Datum nicht entscheidbar: immer nennen
@@ -226,7 +247,11 @@ export function anlagenverzeichnisFuer(dokumente, jahr, opt) {
     const jAnsch = Number(g.datum.slice(0, 4));
     if (g.abgang_am && Number(g.abgang_am.slice(0, 4)) === J) abgaenge.push({ gut_id: g.id, bezeichnung: g.bezeichnung, abgang_am: g.abgang_am, methode: g.methode });
     if (jAnsch === J && g.methode !== 'sofort') zugaenge.push({ gut_id: g.id, bezeichnung: g.bezeichnung, ahk_cent: g.ahk_cent, methode: g.methode, from_chat: g.from_chat });
-    if (g.ahk_cent > SP_UNTEN_CENT && g.ahk_cent <= SP_OBEN_CENT) {
+    // Kern -37 (GC-P19-01): Kleinunternehmer ohne Bruttopreis (Altbestand, Chat): gerechnet mit dem gespeicherten Wert, Bruttopreis von Hand nachtragen
+    if (g.brutto_fehlt && jAnsch <= J && (g.methode === 'sofort' ? jAnsch === J : g.methode === 'sammelposten' ? jAnsch >= J - 4 : !(g.abgang_am && Number(g.abgang_am.slice(0, 4)) < J))) {
+      von_hand.push({ grund: 'ku_brutto_fehlt', gut_id: g.id, bezeichnung: g.bezeichnung, betrag_cent: g.ahk_cent });
+    }
+    if (g.grenze_cent > SP_UNTEN_CENT && g.grenze_cent <= SP_OBEN_CENT) {
       if (!spJahreMethoden.has(jAnsch)) spJahreMethoden.set(jAnsch, new Set());
       spJahreMethoden.get(jAnsch).add(g.methode);
     }
