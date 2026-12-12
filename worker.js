@@ -3755,7 +3755,8 @@ async function handleDocument(body, env, cors = {}, ctx) {
       const docId = docIdDatei || `beleg_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`;
       const firestoreUrl = `https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/users/${userId}/dokumente/${docId}${belegAnfrageId ? '?currentDocument.exists=false' : ''}`;
 
-      const sizeBytes = size || 0;
+      const sizeZahl = typeof size === 'string' && /^\d{1,12}$/.test(size) ? Number(size) : size;
+      const sizeBytes = Number.isSafeInteger(sizeZahl) && sizeZahl >= 0 ? sizeZahl : 0; // Gesamtcheck P04 N4: nur ganze Zahl ≥ 0, sonst 0
       const sizeFormatted = sizeBytes > 1024 * 1024
         ? `${(sizeBytes / 1024 / 1024).toFixed(1)}MB`
         : sizeBytes > 1024
