@@ -53,7 +53,7 @@ export const CONFIG_PFAD = 'config/features';
 export const KERN_MAX_WERTE = ['aus', 'schatten', 'an'];
 export const FEATURE_WERTE = ['aus', 'an'];
 export const FEATURE_NAME_MUSTER = /^[a-z][a-z0-9_]{0,39}$/;
-export const FEATURES_MAX = 80; // 06.12.2026 (ELSTER E1+E2: App 55 plus 5 reine Worker-Namen = 60, Reserve bleibt, Puffer für Markt-Schalter): von 64 auf 80. Davor 04.12.2026 (CU M-5: 45 App- plus 6 reine Worker-Namen = 51): von 50 auf 64. Davor 02.12.2026 (P5b Einbau, 36. App-Feature bericht_zeilen_entscheiden): von 40 auf 50, wie in scripts/test-features-anzahl.mjs der App verlangt (Reserve 5)
+export const FEATURES_MAX = 96; // 12.12.2026 (Vereinfachung: App 71 mit oberflaeche_neu plus 5 reine Worker-Namen = 76, Reserve 5 nicht mehr gegeben): von 80 auf 96. Davor 06.12.2026 (ELSTER E1+E2: App 55 plus 5 reine Worker-Namen = 60, Reserve bleibt, Puffer für Markt-Schalter): von 64 auf 80. Davor 04.12.2026 (CU M-5: 45 App- plus 6 reine Worker-Namen = 51): von 50 auf 64. Davor 02.12.2026 (P5b Einbau, 36. App-Feature bericht_zeilen_entscheiden): von 40 auf 50, wie in scripts/test-features-anzahl.mjs der App verlangt (Reserve 5)
 // Diese Funktionen hängen am Kern und gehen bei kern_max 'aus' mit aus
 // KASSE-P1b: auch das Kassenbuch (Tagesabschluss-Belege sind reine Kern-Belege v2, ohne Kern gäbe es keine Wirkung)
 // Stufe 2b-II (W6): auch fremdwaehrung (Umrechnung und Kursdifferenz sind Kern-Wirkungen K5 bis K8). ust_kurse (Kurstabelle) hängt nicht am Kern: sie hat keine Zahlenwirkung.
