@@ -3166,6 +3166,11 @@ function parseCiiDate(raw) {
 // dieselbe interne Form. Funktioniert für beide, da removeNSPrefix (siehe parseXRechnungXml)
 // die Namespace-Präfixe entfernt, die zwischen den beiden Syntaxen unterschiedlichen, aber
 // jeweils eindeutigen Tag-Namen bleiben strukturell unterscheidbar.
+// Gesamtcheck P04 M2: Gutschrift-Typcodes (UNTDID 1001: 381 Gutschrift, 261 Selbstfakturierte Gutschrift, 396 Factoring-Gutschrift)
+const ERECHNUNG_GUTSCHRIFT_CODES = ['381', '261', '396'];
+const alsListe = (x) => (Array.isArray(x) ? x : x === undefined || x === null ? [] : [x]);
+// verschiedene Sätze (19 und 19.00 sind derselbe); unlesbare werden ignoriert
+const verschiedeneSaetze = (werte) => [...new Set(werte.map((w) => parseFloat(textOf(w))).filter((n) => !isNaN(n)))];
 function extractInvoiceFields(xmlObj) {
   const cii = xmlObj.CrossIndustryInvoice;
   if (cii) {
@@ -3175,8 +3180,8 @@ function extractInvoiceFields(xmlObj) {
     const settlement = txn.ApplicableHeaderTradeSettlement || {};
     const seller = agreement.SellerTradeParty || {};
     const summation = settlement.SpecifiedTradeSettlementHeaderMonetarySummation || {};
-    let tax = settlement.ApplicableTradeTax;
-    if (Array.isArray(tax)) tax = tax[0];
+    const taxListe = alsListe(settlement.ApplicableTradeTax);
+    const tax = taxListe[0];
     const dateStr = textOf(doc.IssueDateTime?.DateTimeString) || textOf(doc.IssueDateTime);
     // TaxBasisTotalAmount = Nettobetrag (Summe aller Positionen ohne USt) — direkter Feldwert aus CII,
     // genauer als Rückrechnung aus Brutto. Falls fehlt, wird im Aufrufer nettoAusBrutto() als Fallback
@@ -3190,14 +3195,18 @@ function extractInvoiceFields(xmlObj) {
       betrag: parseFloat(textOf(summation.GrandTotalAmount)) || null,
       betrag_netto: betrag_netto_cii > 0 ? betrag_netto_cii : null,
       mwst_satz: parseFloat(textOf(tax?.RateApplicablePercent)),
+      gutschrift: ERECHNUNG_GUTSCHRIFT_CODES.includes((textOf(doc.TypeCode) || '').trim()),
+      waehrung: (textOf(settlement.InvoiceCurrencyCode) || '').trim().toUpperCase() || null,
+      saetze: verschiedeneSaetze(taxListe.map((t) => t?.RateApplicablePercent)),
     };
   }
   const inv = xmlObj.Invoice || xmlObj.CreditNote;
   if (inv) {
     const supplier = inv.AccountingSupplierParty?.Party || {};
     const sellerName = textOf(supplier.PartyName?.Name) || textOf(supplier.PartyLegalEntity?.RegistrationName);
-    let taxSub = inv.TaxTotal?.TaxSubtotal;
-    if (Array.isArray(taxSub)) taxSub = taxSub[0];
+    // TaxTotal kann mehrfach stehen (zweites in Steuerwährung ohne Teilsummen): alle Teilsummen einsammeln
+    const taxSubListe = alsListe(inv.TaxTotal).flatMap((t) => alsListe(t?.TaxSubtotal));
+    const taxSub = taxSubListe[0];
     const percent = taxSub?.TaxCategory?.Percent;
     // TaxExclusiveAmount = Nettobetrag (Summe excl. USt) — direktes Feld aus UBL/XRechnung.
     // Präziser als Rückrechnung aus PayableAmount, daher bevorzugt wenn vorhanden und > 0.
@@ -3209,6 +3218,9 @@ function extractInvoiceFields(xmlObj) {
       betrag: parseFloat(textOf(inv.LegalMonetaryTotal?.PayableAmount)) || null,
       betrag_netto: betrag_netto_ubl > 0 ? betrag_netto_ubl : null,
       mwst_satz: parseFloat(textOf(percent)),
+      gutschrift: !!xmlObj.CreditNote || ERECHNUNG_GUTSCHRIFT_CODES.includes((textOf(inv.InvoiceTypeCode) || '').trim()),
+      waehrung: (textOf(inv.DocumentCurrencyCode) || '').trim().toUpperCase() || null,
+      saetze: verschiedeneSaetze(taxSubListe.map((t) => t?.TaxCategory?.Percent)),
     };
   }
   return null;
@@ -3221,15 +3233,24 @@ async function parseXRechnungXml(text, sellerNameHint) {
   if (!fields || (!fields.betrag && !fields.rechnungsnr)) return { format: null };
   const richtung = (sellerNameHint && fields.absender && fields.absender.toLowerCase().includes(sellerNameHint.toLowerCase()))
     ? 'ausgehend' : 'eingehend';
+  // Gesamtcheck P04 M2: Gutschrift (Vorzeichen), Fremdwährung (kein Euro-Betrag) und mehrere Sätze (kein einzelner Satz) werden gekennzeichnet und
+  // nicht falsch vorbefüllt: Betrag/Netto/Satz bleiben dann offen (null), der Nutzer trägt sie selbst ein. Normale Euro-Rechnung: Ergebnis wie bisher.
+  const gutschrift = fields.gutschrift === true;
+  const waehrung = fields.waehrung && fields.waehrung !== 'EUR' ? fields.waehrung.slice(0, 3) : null;
+  const mehrereSaetze = Array.isArray(fields.saetze) && fields.saetze.length > 1;
+  const betragOffen = gutschrift || !!waehrung;
   return {
     format: 'xrechnung',
-    betrag: fields.betrag,
-    betrag_netto: fields.betrag_netto || null,
-    mwst_satz: isNaN(fields.mwst_satz) ? null : (fields.mwst_satz === 0 ? 'keine' : String(fields.mwst_satz)),
+    betrag: betragOffen ? null : fields.betrag,
+    betrag_netto: betragOffen ? null : (fields.betrag_netto || null),
+    mwst_satz: betragOffen || mehrereSaetze || isNaN(fields.mwst_satz) ? null : (fields.mwst_satz === 0 ? 'keine' : String(fields.mwst_satz)),
     absender: fields.absender || null,
     rechnungsnr: fields.rechnungsnr || null,
     datum: fields.datum || null,
-    richtung
+    richtung,
+    ...(gutschrift ? { gutschrift: true } : {}),
+    ...(waehrung ? { waehrung } : {}),
+    ...(mehrereSaetze ? { mehrere_saetze: true } : {}),
   };
 }
 
