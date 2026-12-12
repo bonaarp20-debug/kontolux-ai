@@ -64,6 +64,8 @@ export const OFFENE_IDS_MAX = 200;
 export const PHASEN = Object.freeze(['haupt', 'kontext_suche', 'kontext_schreiben']);
 const LAUF_ID_MUSTER = /^lauf-[A-Za-z0-9_-]{8,64}$/;
 const DOK_ID_MUSTER = /^[A-Za-z0-9_.-]{1,200}$/;
+// Gesamtcheck P02 N6: „.“, „..“ und __x__ sind keine gültigen Dokument-IDs (Firestore 400 → sonst 500 statt 400), wie dokIdMoeglich in regel/festschreibung.js
+const dokIdGueltig = (s) => DOK_ID_MUSTER.test(s) && s !== '.' && s !== '..' && !/^__.*__$/.test(s);
 const AKTIONEN = ['start', 'block', 'abschluss', 'ruecknahme_start', 'klaerung', 'kenntnis'];
 const MONATE = ['januar', 'februar', 'märz', 'april', 'mai', 'juni', 'juli', 'august', 'september', 'oktober', 'november', 'dezember'];
 const FEST_MONATE_MAX = 600;
@@ -295,6 +297,8 @@ function einheitAusEintrag(uid, z, e, { festMonate, plattformSaetze, zurueckstel
     }
     return { id: z.id, write: null, code: 'kern_fehler' };
   }
+  // Gesamtcheck P02 M1: vom Server gesperrte Belege (festgeschriebener Zeitraum) nie nachträglich ändern, wie bei der Rücknahme
+  if (istObjekt(z.daten) && z.daten.gesperrt === true) return { id: z.id, write: null, code: 'gesperrt' };
   const steuer = e.schreibe && e.schreibe.steuer;
   if (!istObjekt(steuer)) return { id: z.id, write: null, code: 'kern_fehler' };
   if (zurueckstellen) {
@@ -370,6 +374,7 @@ function offeneIdsErgaenzen(alt, seg) {
     if (e.code === 'uebersprungen_konflikt') add('konflikt', e.id);
     if (e.code === 'uebersprungen_kontext') add('kontext', e.id);
     if (e.code === 'kern_fehler') add('kern_fehler', e.id);
+    if (e.code === 'gesperrt') add('gesperrt', e.id);
   }
   return o;
 }
@@ -452,14 +457,14 @@ export async function regelMigration(body, env, cors = {}, deps = {}) {
   if ((body.aktion === 'block' && !trocken) || body.aktion === 'abschluss' || body.aktion === 'kenntnis') {
     if (!LAUF_ID_MUSTER.test(String(body.lauf_id || ''))) return fehlerAntwort(400, 'LAUF_ID_UNGUELTIG', cors);
   }
-  if (trocken && body.cursor !== undefined && body.cursor !== null && !DOK_ID_MUSTER.test(String(body.cursor))) return fehlerAntwort(400, 'CURSOR_UNGUELTIG', cors);
+  if (trocken && body.cursor !== undefined && body.cursor !== null && !dokIdGueltig(String(body.cursor))) return fehlerAntwort(400, 'CURSOR_UNGUELTIG', cors);
   const sich = sicherungPruefen(body.sicherung);
   if (!sich.ok || (body.sicherung !== undefined && body.sicherung !== null && body.aktion !== 'start')) return fehlerAntwort(400, 'SICHERUNG_UNGUELTIG', cors);
   const grenze = altbestandPruefen(body.altbestand_grenze, jetztIso(deps).slice(0, 10));
   if (!grenze.ok || (body.altbestand_grenze !== undefined && body.altbestand_grenze !== null && body.aktion !== 'start')) return fehlerAntwort(400, 'ALTBESTAND_GRENZE_UNGUELTIG', cors);
   if (body.aktion === 'klaerung') {
     const ids = body.beleg_ids;
-    if (!Array.isArray(ids) || ids.length === 0 || ids.length > KLAERUNG_MAX || ids.some((x) => typeof x !== 'string' || !DOK_ID_MUSTER.test(x)) || new Set(ids).size !== ids.length) return fehlerAntwort(400, 'BELEG_IDS_UNGUELTIG', cors);
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > KLAERUNG_MAX || ids.some((x) => typeof x !== 'string' || !dokIdGueltig(x)) || new Set(ids).size !== ids.length) return fehlerAntwort(400, 'BELEG_IDS_UNGUELTIG', cors);
     const w = istObjekt(body.antwort) ? body.antwort.steuerwahl : null;
     if (!KLAERUNG_WAHLEN.eingang.includes(w) && !KLAERUNG_WAHLEN.ausgang.includes(w)) return fehlerAntwort(400, 'ANTWORT_UNGUELTIG', cors);
   }

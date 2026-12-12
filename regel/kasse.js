@@ -781,7 +781,7 @@ async function abschliessen(c) {
     return {
       writes,
       erfolg: async () => {
-        if (gesperrt.length) await festPruefungMarkieren({ uid, token: await deps.adminToken(), fetchFn: deps.fetchFn, perioden: gesperrt, zeit });
+        if (gesperrt.length) await festPruefungMarkieren({ uid, token: deps.adminToken, fetchFn: deps.fetchFn, perioden: gesperrt, zeit });
         return antwort({
           ok: true, kassentag_id: tagId, fassung: n, kassennummer: nr, beleg_id: kurz.beleg_id, differenz_beleg_id: kurz.differenz_beleg_id, mehrzweck_beleg_id: kurz.mehrzweck_beleg_id,
           soll_endbestand_cent: wert.soll_cent, gezaehlt_cent: w.gezaehlt_cent, differenz_cent: differenz,
@@ -1011,7 +1011,7 @@ async function stornieren(c) {
     return {
       writes,
       erfolg: async () => {
-        if (gesperrt.length) await festPruefungMarkieren({ uid, token: await deps.adminToken(), fetchFn: deps.fetchFn, perioden: gesperrt, zeit });
+        if (gesperrt.length) await festPruefungMarkieren({ uid, token: deps.adminToken, fetchFn: deps.fetchFn, perioden: gesperrt, zeit });
         return antwort({ ok: true, kassentag_id: tagId, fassung: n, storno_kassennummer: nr, storno_beleg_id: kurzNeu.storno_beleg_id, storno_beleg_ids: storni.map((x) => x.id), ...nachFestschreibungAntwort({ nach_festschreibung: gesperrt }) }, 200, cors);
       },
     };
@@ -1178,7 +1178,7 @@ async function retoure(c) {
     return {
       writes,
       erfolg: async () => {
-        if (gesperrt.length) await festPruefungMarkieren({ uid, token: await c.deps.adminToken(), fetchFn: c.deps.fetchFn, perioden: gesperrt, zeit });
+        if (gesperrt.length) await festPruefungMarkieren({ uid, token: c.deps.adminToken, fetchFn: c.deps.fetchFn, perioden: gesperrt, zeit });
         return antwort({ ok: true, retoure_beleg_id: retoureId, bewegung_id: bewegungId, kassennummer: nummer, kassentag_id: tagId, verkaufstag: w.verkaufstag, verkauf_beleg_id: origId,
           bar_cent: bar, unbar_cent: unbar, rest: restAntwort(restNach), ...nachFestschreibungAntwort({ nach_festschreibung: gesperrt }) }, 200, cors);
       },
@@ -1256,7 +1256,7 @@ async function retoureStornieren(c) {
     return {
       writes,
       erfolg: async () => {
-        if (gesperrt.length) await festPruefungMarkieren({ uid, token: await c.deps.adminToken(), fetchFn: c.deps.fetchFn, perioden: gesperrt, zeit });
+        if (gesperrt.length) await festPruefungMarkieren({ uid, token: c.deps.adminToken, fetchFn: c.deps.fetchFn, perioden: gesperrt, zeit });
         return antwort({ ok: true, retoure_beleg_id: retoureId, storno_kassennummer: nummer, bewegung_id: stornoBewId, ...nachFestschreibungAntwort({ nach_festschreibung: gesperrt }) }, 200, cors);
       },
     };
@@ -1390,7 +1390,7 @@ async function bewegungAnlegen(c) {
     return {
       writes,
       erfolg: async () => {
-        if (gesperrt.length) await festPruefungMarkieren({ uid, token: await deps.adminToken(), fetchFn: deps.fetchFn, perioden: gesperrt, zeit });
+        if (gesperrt.length) await festPruefungMarkieren({ uid, token: deps.adminToken, fetchFn: deps.fetchFn, perioden: gesperrt, zeit });
         return antwort({ ok: true, bewegung_id: bewegungId, kassennummer: nummer, beleg_id: belegId, privatvorgang_id: privatId, ...(warnung ? { warning: warnung, duplikat_warnung: true } : {}), ...(belegAntwort && belegAntwort.codes && belegAntwort.codes.length ? { beleg_hinweise: belegAntwort.codes.slice(0, 10) } : {}), ...nachFestschreibungAntwort({ nach_festschreibung: gesperrt }) }, 200, cors);
       },
     };
@@ -1485,7 +1485,7 @@ async function bewegungStornieren(c) {
     return {
       writes,
       erfolg: async () => {
-        if (gesperrt.length) await festPruefungMarkieren({ uid, token: await deps.adminToken(), fetchFn: deps.fetchFn, perioden: gesperrt, zeit });
+        if (gesperrt.length) await festPruefungMarkieren({ uid, token: deps.adminToken, fetchFn: deps.fetchFn, perioden: gesperrt, zeit });
         return antwort({ ok: true, bewegung_id: stornoId, storno_von: origId, kassennummer: nummer, ...nachFestschreibungAntwort({ nach_festschreibung: gesperrt }) }, 200, cors);
       },
     };

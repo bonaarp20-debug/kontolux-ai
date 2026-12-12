@@ -47,6 +47,7 @@ const LEGACY_MAX_JE_AUFRUF = 100;
 const LAUFENDE = ['sperre_laeuft', 'entsperrung_laeuft', 'abbruch_laeuft'];
 const AKTIONEN = ['festschreiben', 'sperren', 'ruecknahme', 'entsperren', 'abbrechen', 'pruefen', 'legacy_uebernehmen', 'sperre_nachholen', 'abgegeben'];
 export const festPfad = (uid, id) => `users/${uid}/festschreibung/${id}`;
+const migrationAktivPfad = (uid) => `users/${uid}/migration/_aktiv`; // wie regel/migration.js (ohne Import, kein Kreis)
 const dokPfad = (uid, id) => `users/${uid}/dokumente/${id}`;
 const profilPfad = (uid) => `users/${uid}/steuerprofil/aktuell`;
 
@@ -367,7 +368,7 @@ export async function regelFestschreibung(body, env, cors = {}, deps = {}) {
     const fs = await schichtFuer(deps);
     const pfad = festPfad(uid, periodeId);
     const lPfad = LESE_AKTIONEN.includes(body.aktion) ? lesestandPfad(uid, periodeId, body.aktion) : null;
-    const docs = await fs.batchGet([pfad, kopfPfad(uid), CONFIG_PFAD, profilPfad(uid), ...(lPfad ? [lPfad] : [])]);
+    const docs = await fs.batchGet([pfad, kopfPfad(uid), CONFIG_PFAD, profilPfad(uid), ...(lPfad ? [lPfad] : []), ...(body.aktion === 'festschreiben' ? [migrationAktivPfad(uid)] : [])]);
     const lesen = async (modus) => belegeFuerZeitraumLesen(fs, uid, { periodeId, periode, aktion: body.aktion, modus, fortsetzung: body.fortsetzung, lesestandDok: docs.get(lPfad) || null, zeit });
     if (!featureAktiv(configBereinigen(docs.get(CONFIG_PFAD)?.daten), 'festschreibung')) return fehlerAntwort(503, 'VORUEBERGEHEND_ABGESCHALTET', cors);
     const festDok = docs.get(pfad);
@@ -383,6 +384,12 @@ export async function regelFestschreibung(body, env, cors = {}, deps = {}) {
     if (body.aktion === 'festschreiben') {
       if (alt && alt.status === 'festgeschrieben') return fehlerAntwort(409, 'BEREITS_FESTGESCHRIEBEN', cors);
       if (alt && LAUFENDE.includes(alt.status)) return fehlerAntwort(409, 'VORGANG_LAEUFT', cors, { status: alt.status });
+      // Gesamtcheck P02 M1: nicht festschreiben, solange ein Migrationslauf (Umstellung oder Rückweg) offen ist; er nutzt die festgeschriebenen Monate vom Start
+      const migAktiv = docs.get(migrationAktivPfad(uid));
+      if (migAktiv && typeof migAktiv.daten.lauf_id === 'string' && /^lauf-[A-Za-z0-9_-]{8,64}$/.test(migAktiv.daten.lauf_id)) {
+        const lauf = await fs.get(`users/${uid}/migration/${migAktiv.daten.lauf_id}`);
+        if (lauf && lauf.daten.status === 'laeuft') return fehlerAntwort(409, 'MIGRATION_LAEUFT', cors, { lauf_id: migAktiv.daten.lauf_id });
+      }
       const pp = periodePruefen(profil, periode);
       if (pp) return fehlerAntwort(409, pp, cors);
       if (body.kern_version !== undefined && body.kern_version !== Steuerkern.KERN_VERSION) return fehlerAntwort(409, 'KERN_VERSION_ABWEICHUNG', cors, { kern_version: Steuerkern.KERN_VERSION });

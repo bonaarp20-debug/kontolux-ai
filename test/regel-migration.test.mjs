@@ -278,3 +278,28 @@ test('Eingaben: Aktion, lauf_id, anfrage_id', async () => {
   assert.equal((await rufe({ aktion: 'abschluss', lauf_id: s.json.lauf_id })).json.status, 'fertig');
   assert.ok(kodiere);
 });
+
+test('Gesamtcheck P02 M1: server-gesperrter v1-Beleg (festgeschriebener Zeitraum) bleibt unverändert, Code gesperrt, in offene_ids', async () => {
+  const { fs, rufe } = umgebung({ belege: 20 });
+  const p = `users/${UID}/dokumente/d00003`;
+  fs.setze(p, { ...fs.lies(p), gesperrt: true, gesperrt_durch: ['ust-2026-Q1'] });
+  const roh = JSON.stringify(fs.roheFelder(p));
+  const s = await rufe({ aktion: 'start', anfrage_id: aid() });
+  const ende = await bisZumEnde(rufe, s.json.lauf_id);
+  assert.equal(ende.at(-1).zaehler.gesperrt, 1, JSON.stringify(ende.at(-1).zaehler));
+  assert.equal(JSON.stringify(fs.roheFelder(p)), roh, 'gesperrter Beleg byte-gleich');
+  assert.deepEqual(fs.lies(`users/${UID}/migration/${s.json.lauf_id}`).offene_ids.gesperrt, ['d00003']);
+  assert.equal(fs.lies(`users/${UID}/dokumente/d00004`).schema_version, 2, 'andere Belege werden geschrieben');
+});
+
+test('Gesamtcheck P02 N6: Beleg-IDs „.“, „..“ und __x__ in Klärung und Trockenlauf-Cursor vorab 400', async () => {
+  const { rufe } = umgebung({ belege: 3 });
+  for (const id of ['.', '..', '__x__']) {
+    const k = await rufe({ aktion: 'klaerung', anfrage_id: aid(), beleg_ids: [id], antwort: { steuerwahl: 'inland_19' } });
+    assert.equal(k.status, 400, JSON.stringify(k.json));
+    assert.equal(k.json.fehler[0].code, 'BELEG_IDS_UNGUELTIG');
+    const c = await rufe({ aktion: 'block', trockenlauf: true, cursor: id });
+    assert.equal(c.status, 400, JSON.stringify(c.json));
+    assert.equal(c.json.fehler[0].code, 'CURSOR_UNGUELTIG');
+  }
+});

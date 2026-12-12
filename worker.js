@@ -1013,7 +1013,7 @@ async function ustKurseAlarm(env, code, details) {
 // Früher: 50 Uploads je Monat (KV-Zähler uploads:{uid}:{JJJJ-MM}, atomare Reservierung uploadlimit/{uid}_{JJJJ-MM}, Vorab-Prüfung vor jedem Upload, 429
 // "Upload-Limit erreicht"). Das gibt es technisch nicht mehr: nichts zählt, nichts sperrt. Begrenzt wird weiter
 //   - das Tageslimit der KI-Aktionen (checkNachrichtenLimit, atomar, 15 je Tag): Chat (auch mit Anhang), /image, /document mit Datei, Monatsabschluss-PDF;
-//     „Z-Bon lesen“ (KI-Paket W) bekommt zusätzlich ein eigenes Tageslimit von 5 (reserviereZaehler unten);
+//     „Z-Bon lesen“ (KI-Paket W) bekommt zusätzlich ein eigenes Tageslimit von 5 (reserviereKasseZbon, Sammlung kassezbonlimit);
 //   - die technischen Anfrage-Raten je Nutzer (UID_LIMITS je 10 Minuten) und die Bremse je IP (kein Upload-Limit, Schutz vor Schleifen).
 // Belegarchiv-Speichern ohne KI (BELEG_MANUELL, BELEG_SPEICHERN) und Steuerprofil-Nachweise kosten nichts und zählen nirgends.
 // Altlasten: bestehende KV-Schlüssel uploads:… laufen mit ihrer TTL (35 Tage) aus; beim Löschen eines Kontos werden sie und die Firestore-Dokumente
@@ -1023,8 +1023,8 @@ function uploadLimitKey(userId, jetzt) { // nur noch für die Altlast-Löschung 
 }
 
 // Atomarer Zähler mit Obergrenze (Firestore-Dokument {sammlung}/{key}, Feld anzahl, Vorbedingung currentDocument.updateTime wie checkNachrichtenLimit): nur wer den
-// Zähler wirklich fortschreitet, darf weitermachen. Allgemeiner Baustein, übrig aus der früheren Upload-Reservierung und für Limits wie das Tageslimit „Z-Bon lesen“
-// (KI-Paket W: reserviereZaehler('kassezbonlimit', `${uid}_${tag}`, 5, env)). Fail-closed: ohne Zähler { erlaubt: false, grund: 'infra' }.
+// Zähler wirklich fortschreitet, darf weitermachen. Allgemeiner Baustein, übrig aus der früheren Upload-Reservierung. Gesamtcheck P02 N5: derzeit OHNE Aufrufer im
+// Produktivcode (nur test/vibe-g6); das Tageslimit „Z-Bon lesen“ reserviert reserviereKasseZbon. Fail-closed: ohne Zähler { erlaubt: false, grund: 'infra' }.
 export async function reserviereZaehler(sammlung, key, limit, env, { maxVersuche = 6 } = {}) {
   if (!sammlung || !key || !Number.isInteger(limit)) return { erlaubt: false, grund: 'infra' };
   let token;
@@ -1055,7 +1055,7 @@ export async function reserviereZaehler(sammlung, key, limit, env, { maxVersuche
   }
   return { erlaubt: false, grund: 'ausgelastet' }; // alle Versuche an parallelen Aufrufen gescheitert (Wettlauf), kein Infrastrukturfehler
 }
-// Gibt eine Reservierung zurück (ein gescheiterter Aufruf zählt nicht). Wirft nie.
+// Gibt eine Reservierung zurück (ein gescheiterter Aufruf zählt nicht). Wirft nie. Derzeit ohne Aufrufer im Produktivcode (siehe oben).
 export async function gibZaehlerZurueck(sammlung, key, env) {
   try {
     const token = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
@@ -3219,6 +3219,11 @@ function parseCiiDate(raw) {
 // dieselbe interne Form. Funktioniert für beide, da removeNSPrefix (siehe parseXRechnungXml)
 // die Namespace-Präfixe entfernt, die zwischen den beiden Syntaxen unterschiedlichen, aber
 // jeweils eindeutigen Tag-Namen bleiben strukturell unterscheidbar.
+// Gesamtcheck P04 M2: Gutschrift-Typcodes (UNTDID 1001: 381 Gutschrift, 261 Selbstfakturierte Gutschrift, 396 Factoring-Gutschrift)
+const ERECHNUNG_GUTSCHRIFT_CODES = ['381', '261', '396'];
+const alsListe = (x) => (Array.isArray(x) ? x : x === undefined || x === null ? [] : [x]);
+// verschiedene Sätze (19 und 19.00 sind derselbe); unlesbare werden ignoriert
+const verschiedeneSaetze = (werte) => [...new Set(werte.map((w) => parseFloat(textOf(w))).filter((n) => !isNaN(n)))];
 function extractInvoiceFields(xmlObj) {
   const cii = xmlObj.CrossIndustryInvoice;
   if (cii) {
@@ -3228,8 +3233,8 @@ function extractInvoiceFields(xmlObj) {
     const settlement = txn.ApplicableHeaderTradeSettlement || {};
     const seller = agreement.SellerTradeParty || {};
     const summation = settlement.SpecifiedTradeSettlementHeaderMonetarySummation || {};
-    let tax = settlement.ApplicableTradeTax;
-    if (Array.isArray(tax)) tax = tax[0];
+    const taxListe = alsListe(settlement.ApplicableTradeTax);
+    const tax = taxListe[0];
     const dateStr = textOf(doc.IssueDateTime?.DateTimeString) || textOf(doc.IssueDateTime);
     // TaxBasisTotalAmount = Nettobetrag (Summe aller Positionen ohne USt) — direkter Feldwert aus CII,
     // genauer als Rückrechnung aus Brutto. Falls fehlt, wird im Aufrufer nettoAusBrutto() als Fallback
@@ -3243,14 +3248,18 @@ function extractInvoiceFields(xmlObj) {
       betrag: parseFloat(textOf(summation.GrandTotalAmount)) || null,
       betrag_netto: betrag_netto_cii > 0 ? betrag_netto_cii : null,
       mwst_satz: parseFloat(textOf(tax?.RateApplicablePercent)),
+      gutschrift: ERECHNUNG_GUTSCHRIFT_CODES.includes((textOf(doc.TypeCode) || '').trim()),
+      waehrung: (textOf(settlement.InvoiceCurrencyCode) || '').trim().toUpperCase() || null,
+      saetze: verschiedeneSaetze(taxListe.map((t) => t?.RateApplicablePercent)),
     };
   }
   const inv = xmlObj.Invoice || xmlObj.CreditNote;
   if (inv) {
     const supplier = inv.AccountingSupplierParty?.Party || {};
     const sellerName = textOf(supplier.PartyName?.Name) || textOf(supplier.PartyLegalEntity?.RegistrationName);
-    let taxSub = inv.TaxTotal?.TaxSubtotal;
-    if (Array.isArray(taxSub)) taxSub = taxSub[0];
+    // TaxTotal kann mehrfach stehen (zweites in Steuerwährung ohne Teilsummen): alle Teilsummen einsammeln
+    const taxSubListe = alsListe(inv.TaxTotal).flatMap((t) => alsListe(t?.TaxSubtotal));
+    const taxSub = taxSubListe[0];
     const percent = taxSub?.TaxCategory?.Percent;
     // TaxExclusiveAmount = Nettobetrag (Summe excl. USt) — direktes Feld aus UBL/XRechnung.
     // Präziser als Rückrechnung aus PayableAmount, daher bevorzugt wenn vorhanden und > 0.
@@ -3262,6 +3271,9 @@ function extractInvoiceFields(xmlObj) {
       betrag: parseFloat(textOf(inv.LegalMonetaryTotal?.PayableAmount)) || null,
       betrag_netto: betrag_netto_ubl > 0 ? betrag_netto_ubl : null,
       mwst_satz: parseFloat(textOf(percent)),
+      gutschrift: !!xmlObj.CreditNote || ERECHNUNG_GUTSCHRIFT_CODES.includes((textOf(inv.InvoiceTypeCode) || '').trim()),
+      waehrung: (textOf(inv.DocumentCurrencyCode) || '').trim().toUpperCase() || null,
+      saetze: verschiedeneSaetze(taxSubListe.map((t) => t?.TaxCategory?.Percent)),
     };
   }
   return null;
@@ -3274,15 +3286,24 @@ async function parseXRechnungXml(text, sellerNameHint) {
   if (!fields || (!fields.betrag && !fields.rechnungsnr)) return { format: null };
   const richtung = (sellerNameHint && fields.absender && fields.absender.toLowerCase().includes(sellerNameHint.toLowerCase()))
     ? 'ausgehend' : 'eingehend';
+  // Gesamtcheck P04 M2: Gutschrift (Vorzeichen), Fremdwährung (kein Euro-Betrag) und mehrere Sätze (kein einzelner Satz) werden gekennzeichnet und
+  // nicht falsch vorbefüllt: Betrag/Netto/Satz bleiben dann offen (null), der Nutzer trägt sie selbst ein. Normale Euro-Rechnung: Ergebnis wie bisher.
+  const gutschrift = fields.gutschrift === true;
+  const waehrung = fields.waehrung && fields.waehrung !== 'EUR' ? fields.waehrung.slice(0, 3) : null;
+  const mehrereSaetze = Array.isArray(fields.saetze) && fields.saetze.length > 1;
+  const betragOffen = gutschrift || !!waehrung;
   return {
     format: 'xrechnung',
-    betrag: fields.betrag,
-    betrag_netto: fields.betrag_netto || null,
-    mwst_satz: isNaN(fields.mwst_satz) ? null : (fields.mwst_satz === 0 ? 'keine' : String(fields.mwst_satz)),
+    betrag: betragOffen ? null : fields.betrag,
+    betrag_netto: betragOffen ? null : (fields.betrag_netto || null),
+    mwst_satz: betragOffen || mehrereSaetze || isNaN(fields.mwst_satz) ? null : (fields.mwst_satz === 0 ? 'keine' : String(fields.mwst_satz)),
     absender: fields.absender || null,
     rechnungsnr: fields.rechnungsnr || null,
     datum: fields.datum || null,
-    richtung
+    richtung,
+    ...(gutschrift ? { gutschrift: true } : {}),
+    ...(waehrung ? { waehrung } : {}),
+    ...(mehrereSaetze ? { mehrere_saetze: true } : {}),
   };
 }
 
@@ -3683,7 +3704,7 @@ async function handleDocument(body, env, cors = {}, ctx) {
         try {
           const richtung = typ === 'rechnung_ausgehend' ? 'einnahme' : 'ausgabe';
           const bewegungBeschreibung = richtung === 'einnahme' ? (absender || '') : `Beleg von ${absender}`;
-          const gebuchterTag = await buchTagesBewegung(userId, token, richtung, parseFloat(betrag), bewegungBeschreibung);
+          const gebuchterTag = await buchTagesBewegung(userId, token, richtung, parseFloat(betrag), bewegungBeschreibung, metadata.fields.bezahlt_am?.stringValue); // Gesamtcheck P04 M1: Zahlungstag wie der Plattformweg
           // Nur bei bestätigtem Erfolg gesetzt (siehe setzeGebuchterTag) — macht eine spätere
           // Rückbuchung über das Belegarchiv präzise statt geraten.
           await setzeGebuchterTag(userId, token, docId, gebuchterTag);
@@ -3787,7 +3808,8 @@ async function handleDocument(body, env, cors = {}, ctx) {
       const docId = docIdDatei || `beleg_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`;
       const firestoreUrl = `https://firestore.googleapis.com/v1/projects/kontolux-ai/databases/(default)/documents/users/${userId}/dokumente/${docId}${belegAnfrageId ? '?currentDocument.exists=false' : ''}`;
 
-      const sizeBytes = size || 0;
+      const sizeZahl = typeof size === 'string' && /^\d{1,12}$/.test(size) ? Number(size) : size;
+      const sizeBytes = Number.isSafeInteger(sizeZahl) && sizeZahl >= 0 ? sizeZahl : 0; // Gesamtcheck P04 N4: nur ganze Zahl ≥ 0, sonst 0
       const sizeFormatted = sizeBytes > 1024 * 1024
         ? `${(sizeBytes / 1024 / 1024).toFixed(1)}MB`
         : sizeBytes > 1024
@@ -3908,7 +3930,7 @@ async function handleDocument(body, env, cors = {}, ctx) {
           const bewegungBeschreibung = richtung === 'einnahme'
             ? (absender || name || '')
             : (absender ? `Beleg von ${absender}` : (name || 'Beleg'));
-          const gebuchterTag = await buchTagesBewegung(userId, token, richtung, parseFloat(betrag), bewegungBeschreibung);
+          const gebuchterTag = await buchTagesBewegung(userId, token, richtung, parseFloat(betrag), bewegungBeschreibung, metadata.fields.bezahlt_am?.stringValue); // Gesamtcheck P04 M1: Zahlungstag wie der Plattformweg
           // Nur bei bestätigtem Erfolg gesetzt (siehe setzeGebuchterTag) — macht eine spätere
           // Rückbuchung über das Belegarchiv präzise statt geraten.
           await setzeGebuchterTag(userId, token, docId, gebuchterTag);
@@ -4018,6 +4040,21 @@ async function handleDocument(body, env, cors = {}, ctx) {
     // Keine Datei → wie normaler Chat behandeln. Vor den Limits, sonst zählt der Chat doppelt (Upload + zwei Nachrichten).
     return handleChat(body, env, cors, ctx);
   }
+  // Dieser Endpunkt akzeptiert zusätzlich XML (E-Rechnung/XRechnung, siehe istXml unten) —
+  // deshalb hier eine erweiterte Typliste statt der Standard-PDF/JPG/PNG-Whitelist.
+  // Gesamtcheck P04 N1: Datei- und Typprüfung vor dem Tageslimit, eine abgelehnte Datei verbraucht keine Tagesaktion.
+  const dateiCheckDoc = validateDatei(Datei, { allowedTypes: [...DATEI_ERLAUBTE_TYPEN, 'application/xml', 'text/xml'] });
+  if (!dateiCheckDoc.ok) {
+    return new Response(dateiCheckDoc.error, { status: 400, headers: { ...cors, 'Content-Type': 'text/plain' } });
+  }
+  const dateiName = Datei.name || '';
+  const istPdf = Datei.type === 'application/pdf' || /\.pdf$/i.test(dateiName);
+  const istXml = !istPdf && (/xml/i.test(Datei.type || '') || /\.xml$/i.test(dateiName));
+  if (!istPdf && !istXml) {
+    return new Response('Dieses Dateiformat kann ich leider nicht lesen. Bitte lade ein PDF oder ein Bild (JPG/PNG) hoch.', {
+      headers: { ...cors, 'Content-Type': 'text/plain' }
+    });
+  }
   // KX-SPEED: Wissensbasis und Feature-Stand (reine Lesezugriffe, werfen nie) laufen parallel zu den Limit-Prüfungen statt danach.
   const kxSpeedVorab = Promise.all([loadSteuerrechtContext(env), kiFeatureStandFuer(env, userId)]);
   // Kein monatliches Upload-Limit mehr (Kap. 6 Nr. 28): das Tageslimit der KI-Aktionen begrenzt
@@ -4026,13 +4063,6 @@ async function handleDocument(body, env, cors = {}, ctx) {
     return new Response(limit.grund === 'infra' ? 'Kontolux ist gerade nicht erreichbar. Bitte versuche es in ein paar Minuten noch einmal.' : 'Du hast dein heutiges Nachrichtenlimit erreicht. Kontolux steht dir morgen früh wieder vollständig zur Verfügung. In den Einstellungen ⚙️ siehst du jederzeit deinen aktuellen Nutzungsstand.', {
       headers: { ...cors, 'Content-Type': 'text/plain' }
     });
-  }
-
-  // Dieser Endpunkt akzeptiert zusätzlich XML (E-Rechnung/XRechnung, siehe istXml unten) —
-  // deshalb hier eine erweiterte Typliste statt der Standard-PDF/JPG/PNG-Whitelist.
-  const dateiCheckDoc = validateDatei(Datei, { allowedTypes: [...DATEI_ERLAUBTE_TYPEN, 'application/xml', 'text/xml'] });
-  if (!dateiCheckDoc.ok) {
-    return new Response(dateiCheckDoc.error, { status: 400, headers: { ...cors, 'Content-Type': 'text/plain' } });
   }
 
   const [kbText, kiStand] = await kxSpeedVorab; // BP-22B; KX-SPEED: oben gestartet
@@ -4046,10 +4076,7 @@ async function handleDocument(body, env, cors = {}, ctx) {
   // ("kann die Datei nicht lesen"), und da die Antwort dann nie ein DOKUMENT_SPEICHERN enthält,
   // landet der Beleg auch nicht im Belegarchiv. PDF bleibt ein 'document'-Block, XML wird als
   // reiner Text decodiert (Claude kann kein XML als 'document' lesen), alles andere bekommt
-  // eine klare Fehlermeldung statt einer stillen Falsch-Deklaration.
-  const dateiName = Datei.name || '';
-  const istPdf = Datei.type === 'application/pdf' || /\.pdf$/i.test(dateiName);
-  const istXml = !istPdf && (/xml/i.test(Datei.type || '') || /\.xml$/i.test(dateiName));
+  // eine klare Fehlermeldung statt einer stillen Falsch-Deklaration (istPdf/istXml und Ablehnung oben vor dem Limit, Gesamtcheck P04 N1).
 
   let userContent;
   if (istPdf) {
@@ -5545,6 +5572,13 @@ async function handleDatevExport(body, env, cors = {}) {
 
   if (!userId || !jahr) {
     return new Response(JSON.stringify({ error: 'Missing userId or jahr' }), {
+      status: 400,
+      headers: { ...cors, 'Content-Type': 'application/json' }
+    });
+  }
+  // Gesamtcheck P08 N3: jahr geht in Kopfzeile und Dateiname, nur vier Ziffern (Zahl oder Text)
+  if (!/^\d{4}$/.test(String(jahr))) {
+    return new Response(JSON.stringify({ error: 'Ungültiges Jahr' }), {
       status: 400,
       headers: { ...cors, 'Content-Type': 'application/json' }
     });
