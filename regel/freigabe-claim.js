@@ -85,7 +85,9 @@ export async function freigabeClaimSchreiben(uid, wert, { fetchFn, authToken, vo
 export async function nachtragSeite({ seite = '', trocken = true, groesse = 100 } = {}, deps) {
   const q = new URLSearchParams({ maxResults: String(Math.min(Math.max(groesse | 0, 1), 500)) });
   if (seite) q.set('nextPageToken', seite);
-  const res = await deps.fetchFn(`${IDT}/projects/${PROJEKT}/accounts:batchGet?${q}`, { headers: { Authorization: `Bearer ${deps.authToken}` } });
+  // fetch nie als Methode aufrufen (deps.fetchFn(…)): Workers werfen dann „Illegal invocation“ (live 12.12.2026)
+  const { fetchFn } = deps;
+  const res = await fetchFn(`${IDT}/projects/${PROJEKT}/accounts:batchGet?${q}`, { headers: { Authorization: `Bearer ${deps.authToken}` } });
   if (!res.ok) throw new Error(`accounts:batchGet ${res.status}`);
   const daten = await res.json().catch(() => ({}));
   const bericht = { geprueft: 0, schon: 0, gesetzt: 0, uebersprungen: {}, liste: [], fehler: 0, naechsteSeite: daten.nextPageToken || '' };
