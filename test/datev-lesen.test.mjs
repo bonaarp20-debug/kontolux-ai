@@ -251,7 +251,7 @@ test('Modus-Wahl: bis DOK_VOLL_MAX Belege liest der Export wie bisher alles, dar
   assert.ok(rk.zeilen.length > 0);
 });
 
-test('Rückfall: ungültiges Jahr und env.DATEV_LESEMODUS = voll lesen wie bisher (keine Zählabfrage, keine Projektion)', async () => {
+test('Rückfall: env.DATEV_LESEMODUS = voll liest wie bisher (keine Zählabfrage, keine Projektion); ungültiges Jahr 400 ohne Lesen (Gesamtcheck P08 N3)', async () => {
   const fs = fakeFirestore(); vieleBelege(fs, DOK_VOLL_MAX + 100);
   const bodies = [];
   const orig = fs.fetchFn;
@@ -259,9 +259,9 @@ test('Rückfall: ungültiges Jahr und env.DATEV_LESEMODUS = voll lesen wie bishe
   await ruf(worker, fs, 'voll', 2025);
   assert.ok(!fs.log.methoden.includes('runAggregationQuery') && !bodies.some((b) => /"select"/.test(b)));
   fs.log.methoden.length = 0;
-  const r = await ruf(worker, fs, 'zeitraum', '20x5'); // kein Jahr: voller Modus (Ergebnis: nichts zu buchen)
-  assert.ok(fs.log.methoden.includes('list') && !bodies.some((b) => /"select"/.test(b)));
-  assert.equal(r.status, 404);
+  const r = await ruf(worker, fs, 'zeitraum', '20x5'); // kein Jahr: vorab 400, nichts gelesen
+  assert.ok(!fs.log.methoden.includes('list') && !bodies.some((b) => /"select"/.test(b)));
+  assert.equal(r.status, 400);
 });
 
 test('Kern-Option oss aktiv: auch bei vielen Belegen liest der Export alle Jahre (der Kern rechnet die Zuordnung über alle Belege), Stapel gleich', async () => {
