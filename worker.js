@@ -5523,6 +5523,13 @@ async function handleDatevExport(body, env, cors = {}) {
       headers: { ...cors, 'Content-Type': 'application/json' }
     });
   }
+  // Gesamtcheck P08 N3: jahr geht in Kopfzeile und Dateiname, nur vier Ziffern (Zahl oder Text)
+  if (!/^\d{4}$/.test(String(jahr))) {
+    return new Response(JSON.stringify({ error: 'Ungültiges Jahr' }), {
+      status: 400,
+      headers: { ...cors, 'Content-Type': 'application/json' }
+    });
+  }
 
   const authHeader = body.token || '';
   if (!authHeader) {
