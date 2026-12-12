@@ -9,8 +9,10 @@ import { ladePdfBegrenzt, stromEntpackenBegrenzt, pdfBudget } from './regel/pdf-
 import { WEGWERF_DOMAINS } from './wegwerf-domains.js';
 import { VPN_NETZE } from './vpn-netze.js';
 import * as Steuerkern from './steuerkern/index.js';
+import { zahlTextLesen } from './regel/euro-parser.js'; // GC-A09-01 (rest-1): gemeinsamer Zahlenleser, bytegleich mit Kontolux/regel/euro-parser.js
 import { kiFetch, kiInEu } from './regel/ki-anbieter.js'; // EU-Umzug: Claude über Google Cloud (eu)
 import { EuSpeicher, mitEuSpeicher } from './regel/eu-speicher.js'; // EU-Umzug: KV-Daten in einem Durable Object mit jurisdiction eu
+import { kvAltbestandPruefen } from './regel/kv-altbestand.js'; // Gesamtcheck rest-1: nur lesende Prüfung der alten KV-Kopien vor dem Löschen
 export { EuSpeicher };
 // Regelbesteuerung Phase 2 (W0): Endpunkte als reine Module mit injizierter Firestore-Schicht (regel/*.js)
 import { regelSteuerprofil } from './regel/steuerprofil.js';
@@ -980,6 +982,9 @@ export default {
     // KX-N7 (A6): eigener stündlicher Lauf für alle Speicherdauer-Löschläufe; Fehler brechen den Cron nie ab
     if (event.cron === LOESCH_CRON) {
       await loeschlaeufeStuendlich(env, loeschDeps(env)).catch(e => console.error('Löschläufe:', e.message));
+      // Gesamtcheck rest-1: einmal täglich (03:30 UTC) bis 31.12.2026 nur lesend zählen, was in den alten KV-Namensräumen noch liegt und ob es im
+      // EU-Speicher angekommen ist (Vorbereitung der Löschung). Mit rohEnv (alte KV-Bindungen), loggt nur Zahlen, ändert nichts.
+      await kvAltbestandPruefen(rohEnv).catch(e => console.error('KV-Altbestand:', String(e && e.message).slice(0, 80)));
       // Gesamtcheck M1: begonnenen Monatslauf fortsetzen (nur 1. bis 3., 9 bis 20 Uhr; ohne offenen Lauf eine KV-Lesung)
       await sendMonthlyReminders(env, { fortsetzung: true }).catch(e => console.error('Monats-Erinnerung (Fortsetzung):', String(e && e.message).slice(0, 80)));
       return;
@@ -1120,8 +1125,12 @@ export function kiSteuerwahlAbgleichen(rest) {
   const ohneSatz = rest.split(',').filter((t) => !/^\s*mwst_satz\s*=/i.test(t)).join(',');
   return { ok: true, rest: def.mwst === null ? ohneSatz : `${ohneSatz},mwst_satz=${def.mwst}` };
 }
-function kiWert(rest, schluessel) { const m = rest.match(new RegExp('(?:^|,)\\s*' + schluessel + '=([^,]*)', 'i')); return m ? m[1].trim() : null; }
-function kiBetragOk(v) { const n = parseFloat(String(v).replace(',', '.')); return Number.isFinite(n) && n > 0 && n <= BELEG_MAX_BETRAG; }
+// GC-A09-01: Wert bis zum nächsten „,schlüssel=“ (wie parseCommandParams/kiParameter in der App), damit „betrag=1.234,56“ ganz gelesen wird
+const KI_ZAHL_UNKLAR_TEXT = 'Den Betrag kann ich nicht eindeutig lesen (zum Beispiel „1.500“: 1.500 € oder 1,50 €?). Bitte nenne ihn ohne Tausenderpunkt, zum Beispiel 1500 oder 1500,50.'; // GC-A09-01
+function kiWert(rest, schluessel) { const m = rest.match(new RegExp('(?:^|,)\\s*' + schluessel + '=(.*?)(?=,\\s*[A-Za-z_][A-Za-z0-9_]*\\s*=|$)', 'i')); return m ? m[1].trim() : null; }
+// GC-A09-01: Zahl aus einer Befehlszeile über den gemeinsamen Leser; „1.500“ ist mehrdeutig (1.500 € oder 1,50 €) und gilt als ungültig (vorher parseFloat: 1,50 €)
+export function kiZahlWert(v) { const n = zahlTextLesen(String(v == null ? '' : v).trim(), { stellen: 4, mehrdeutig: 'ablehnen', negativ: true }); return n === null ? NaN : n; }
+function kiBetragOk(v) { const n = kiZahlWert(v); return Number.isFinite(n) && n > 0 && n <= BELEG_MAX_BETRAG; }
 
 // PROFIL_UPDATE: nur harmlose Gedächtnis-Felder. Steuerwirksam über den Chat nur beruf und steuerruecklage_prozent (0..60, wie im Client, Zuruf APP 13.11.);
 // kirchensteuer, gewerbesteuer_hebesatz, vorjahressteuer_* und erstes_jahr sind gesperrt (Schutzschlüssel nie).
@@ -1129,9 +1138,9 @@ const KI_PROFIL_GESPERRT = /^(kleinunternehmer|versteuerungsart|erstes_jahr|kirc
 // SEC-F3 M-B: Positivliste. Nur diese Gedächtnis-Schlüssel gehen durch (gleich im Client index.html KI_PROFIL_ERLAUBT); name/vorname u. a. fallen weg.
 const KI_PROFIL_ERLAUBT = ['fixkosten', 'branche', 'einnahmequelle', 'miete', 'standard_stundensatz', 'stundensatz', 'taetigkeit', 'rechtsform', 'beruf', 'steuerruecklage_prozent'];
 const KI_PROFIL_PRUEFER = {
-  steuerruecklage_prozent: (v) => /^\d{1,2}([.,]\d+)?$/.test(v) && parseFloat(v.replace(',', '.')) <= 60,
+  steuerruecklage_prozent: (v) => /^\d{1,2}([.,]\d+)?$/.test(v) && kiZahlWert(v) <= 60, // GC-A09-01: gemeinsamer Leser
   beruf: (v) => ['Freiberufler', 'Gewerbetreibender'].includes(v),
-  standard_stundensatz: (v) => /^\d{1,5}([.,]\d+)?$/.test(v) && parseFloat(v.replace(',', '.')) <= 10000
+  standard_stundensatz: (v) => /^\d{1,5}([.,]\d+)?$/.test(v) && kiZahlWert(v) <= 10000 // GC-A09-01: „1.500“ ist mehrdeutig (NaN, abgelehnt)
 };
 function bereinigeProfilUpdate(rest) {
   const teile = rest.split(',').map((x) => x.trim()).filter(Boolean);
@@ -1223,8 +1232,9 @@ export function pruefeBetragZeile(line) {
   }
   const rechnungMatch = line.match(/RECHNUNG_ERSTELLEN:(.*)$/i);
   if (rechnungMatch) {
-    const m = rechnungMatch[1].match(/betrag_netto=([^,]*)/i);
-    const betrag = m ? parseFloat(m[1]) : NaN;
+    const roh = kiWert(rechnungMatch[1], 'betrag_netto'); // GC-A09-01: gemeinsamer Leser statt parseFloat
+    const betrag = roh !== null ? kiZahlWert(roh) : NaN;
+    if (roh !== null && roh !== '' && !Number.isFinite(betrag)) return line.slice(0, rechnungMatch.index) + KI_ZAHL_UNKLAR_TEXT;
     if (!Number.isFinite(betrag) || betrag <= 0 || betrag > 10000000) {
       return line.slice(0, rechnungMatch.index) + 'Ich kann diese Rechnung nicht erstellen — der Betrag muss größer als 0 sein. Bitte nenne mir einen gültigen Betrag.';
     }
@@ -1238,8 +1248,9 @@ export function pruefeBetragZeile(line) {
   }
   const mahnungMatch = line.match(/MAHNUNG_ERSTELLEN:(.*)$/i);
   if (mahnungMatch) {
-    const m = mahnungMatch[1].match(/betrag=([^,]*)/i);
-    const betrag = m ? parseFloat(m[1]) : NaN;
+    const roh = kiWert(mahnungMatch[1], 'betrag'); // GC-A09-01: gemeinsamer Leser statt parseFloat
+    const betrag = roh !== null ? kiZahlWert(roh) : NaN;
+    if (roh !== null && roh !== '' && !Number.isFinite(betrag)) return line.slice(0, mahnungMatch.index) + KI_ZAHL_UNKLAR_TEXT;
     if (!Number.isFinite(betrag) || betrag <= 0 || betrag > BELEG_MAX_BETRAG) {
       return line.slice(0, mahnungMatch.index) + 'Ich kann diese Mahnung nicht erstellen — der Betrag muss größer als 0 sein. Bitte prüfe die zugrunde liegende Rechnung.';
     }
@@ -1312,7 +1323,7 @@ export function pruefeBetragZeile(line) {
     const posArr = positionen.split(';').filter(p => p.trim());
     const ungueltig = posArr.some(p => {
       const parts = p.trim().split(':');
-      const einzelpreis = parseFloat(parts[parts.length - 1]);
+      const einzelpreis = kiZahlWert(parts[parts.length - 1]); // GC-A09-01: gemeinsamer Leser
       return !Number.isFinite(einzelpreis) || einzelpreis <= 0;
     });
     if (ungueltig) {
@@ -1329,7 +1340,8 @@ export function pruefeBetragZeile(line) {
 // /i-Regexe). pruefeBetragZeile ändert eine Zeile nur ab dem Befehlsanfang (line.slice(0, index) bleibt), deshalb ist die Ausgabe Zeichen für
 // Zeichen gleich der bisherigen zeilenweisen Verarbeitung (test/chat-speed.test.mjs prüft das für jede Stückelung). Neue Befehle in
 // pruefeBetragZeile gehören auch in diese Liste (der Test liest die Regexe aus pruefeBetragZeile und bricht sonst).
-export const KX_SPEED_BEFEHLE = Object.freeze(['RECHNUNG_ERSTELLEN', 'MAHNUNG_ERSTELLEN', 'RECHNUNG_STORNIEREN', 'AUSGABE_UPDATE', 'DOKUMENT_SPEICHERN', 'PROFIL_UPDATE', 'ANGEBOT_ERSTELLEN'].map((b) => b + ':'));
+// GC-P11-01 (rest-1): auch die Befehle, deren Nummer kiNummernPruefen prüft (ANGEBOT_KONVERTIEREN, ZEIT_ABRECHNEN, REISE_ABRECHNEN), sonst ging die Zeile vor der Prüfung raus
+export const KX_SPEED_BEFEHLE = Object.freeze(['RECHNUNG_ERSTELLEN', 'MAHNUNG_ERSTELLEN', 'RECHNUNG_STORNIEREN', 'AUSGABE_UPDATE', 'DOKUMENT_SPEICHERN', 'PROFIL_UPDATE', 'ANGEBOT_ERSTELLEN', 'ANGEBOT_KONVERTIEREN', 'ZEIT_ABRECHNEN', 'REISE_ABRECHNEN'].map((b) => b + ':'));
 // ASCII-Vergleich ohne Groß-/Kleinschreibung: die /i-Regexe ohne u-Flag bilden Nicht-ASCII nie auf ASCII ab, toUpperCase() würde dagegen
 // Längen ändern (ß -> SS) und die Positionen verschieben.
 function kxSpeedGleich(a, b) { return a === b || (a >= 97 && a <= 122 && a - 32 === b); }
@@ -1839,7 +1851,7 @@ Datum: heute wenn nicht genannt, Format YYYY-MM-DD. Nur Zahl ohne €. beschreib
 
 ## AUSGABEN SPEICHERN
 Nutzer nennt Ausgabe oder lädt eingehende Rechnung hoch → Kategorie/Sachkonto vorschlagen (siehe SACHKONTO BEI BUCHUNGEN unten) und fragen: "Vorschlag: [Kategorie], Sachkonto [Nr] ([Bezeichnung], [SKR03/SKR04]). [Beschreibung] über [Betrag]€ als Ausgabe für [Datum] speichern? (j/n)". Passt nichts eindeutig → nach der Kategorie fragen statt zu raten. Bei Bestätigung kurze Reaktion + Befehl; kategorie ist PFLICHTFELD (der Server lehnt den Befehl sonst ab), nimm die bestätigte oder vom Nutzer korrigierte Kategorie:
-AUSGABE_UPDATE:datum=[YYYY-MM-DD],betrag=[Zahl],beschreibung=[Text],kategorie=[Kategorie]
+AUSGABE_UPDATE:datum=[YYYY-MM-DD],betrag=[Zahl: Dezimalpunkt ohne Tausenderpunkt max. 2 Nachkommastellen],beschreibung=[Text],kategorie=[Kategorie]
 Beim Abgleich: gleicher Betrag + gleicher Absender/Empfänger im selben Monat wie eine bekannte Ausgabe (ausgabe_YYYY-MM-DD-Felder) → Regel aus DUPLIKAT-ERKENNUNG oben anwenden.
 
 ## SACHKONTO BEI BUCHUNGEN
@@ -1881,7 +1893,7 @@ REVERSE CHARGE BEI EU-AUSLANDSKUNDEN, WAREN INS AUSLAND (nur Nicht-Kleinunterneh
 
 Alles vorhanden → antworte SO, absender_name/eigene_adresse/steuernummer/bankverbindung IMMER die echten Profilwerte einsetzen (NIEMALS Platzhaltertext wie "[Name aus Profil]" — echter Wert oder Feld weglassen):
 "Super, ich erstelle deine Rechnung!"
-RECHNUNG_ERSTELLEN:absender_name=[echter Name/Firma],empfaenger_name=[Name],empfaenger_anrede=[Herr/Frau/Firma],empfaenger_adresse=[Straße;PLZ;Ort],leistung=[Beschreibung],leistungsdatum=[Datum als "15. August 2026"],zahlungsziel=[Datum als "15. August 2026"],betrag_netto=[Zahl],rechnungsnummer=[Nummer],art=[nur nach Auswahl 1: dienstleistung],steuernummer=[echte Steuernummer],eigene_adresse=[Straße;PLZ;Ort],bankverbindung=[echte IBAN],verwendungszweck=[Standard: identisch zur Rechnungsnummer, nie frei erfunden],format=[pdf/xrechnung/beide],mwst_satz=[KU: 0, sonst 19 oder 7; bei Reverse Charge setzt das System den Satz],empfaenger_ust_id=[nur nach j des Nutzers zu Reverse Charge, sonst weglassen]
+RECHNUNG_ERSTELLEN:absender_name=[echter Name/Firma],empfaenger_name=[Name],empfaenger_anrede=[Herr/Frau/Firma],empfaenger_adresse=[Straße;PLZ;Ort],leistung=[Beschreibung],leistungsdatum=[Datum als "15. August 2026"],zahlungsziel=[Datum als "15. August 2026"],betrag_netto=[Zahl: Dezimalpunkt ohne Tausenderpunkt max. 2 Nachkommastellen],rechnungsnummer=[Nummer],art=[nur nach Auswahl 1: dienstleistung],steuernummer=[echte Steuernummer],eigene_adresse=[Straße;PLZ;Ort],bankverbindung=[echte IBAN],verwendungszweck=[Standard: identisch zur Rechnungsnummer, nie frei erfunden],format=[pdf/xrechnung/beide],mwst_satz=[KU: 0, sonst 19 oder 7; bei Reverse Charge setzt das System den Satz],empfaenger_ust_id=[nur nach j des Nutzers zu Reverse Charge, sonst weglassen]
 
 WICHTIG: Befehl MUSS in der Antwort stehen, sonst keine PDF. Keine Zusammenfassung, nur der Befehl. Keine Summen, Umsatzsteuer- oder Bruttobeträge selbst rechnen (das PDF rechnet). Bei rechnungsnummer=auto kennst du die Nummer noch nicht: keine nennen oder erfinden, das System nennt sie direkt nach deiner Antwort. Nur eine vom Nutzer vorgegebene Nummer darfst du nennen. Danach fragen: "Ist sie schon bezahlt? Dann markiere sie im Belegarchiv als ‚Bezahlt‘ (Klick auf ‚Offen‘)." Datumsangaben im Befehl deutsches Langformat "15. August 2026" (nie YYYY-MM-DD/DD.MM.YYYY). Kommas in Werten → Semikolon. Betrag nur Zahl ohne €. betrag_netto MUSS größer als 0 sein — ist der genannte Betrag 0 oder negativ, KEINEN RECHNUNG_ERSTELLEN-Befehl ausgeben, sondern nachfragen, welcher Betrag gilt. KU: mwst_satz=0, §19-Hinweis, kein Steuerausweis. Nicht-KU: mwst_satz=19 oder 7, USt. ausweisen (außer Reverse Charge, siehe oben). Wünscht ein Nicht-KU 0 % ohne Reverse Charge, sage das VOR der j/n-Frage und vor "Super, ich erstelle deine Rechnung": Der Chat erstellt 0 % nur für Kleinunternehmer oder bei Reverse Charge mit der USt-IdNr. eines Kunden im EU-Ausland; sonst nenne 19 % oder 7 % zur Wahl (Kleinunternehmer-Status: Einstellungen → Buchhaltung → Umsatzsteuer-Status). Sag: steuerfreie Rechnungen erstellt der Chat noch nicht; eigene Rechnung im Belegarchiv hochladen. Gib dann keinen Befehl mit mwst_satz=0 aus. mwst_satz und format IMMER angeben, nie weglassen (format-Default pdf). verwendungszweck NIEMALS erfinden oder frei formulieren — Standard ist immer die Rechnungsnummer (rechnungsnummer-Wert exakt übernehmen), nur wenn der Nutzer von sich aus explizit einen anderen Text nennt, den exakt verwenden.
 
@@ -1893,12 +1905,12 @@ Alles in EINER Nachricht abfragen: Empfänger komplett (Name/Straße/PLZ/Ort ein
 Firmendaten aus dem Profil wie bei RECHNUNG ERSTELLEN (nie im Chat erfragen); fehlen Name/Adresse/Steuernummer → kein MAHNUNG_ERSTELLEN, fehlende Felder nennen und auf ⚙️ Einstellungen → Firmendaten verweisen.
 Antwort SO, absender_name/eigene_adresse/bankverbindung IMMER echte Profilwerte (nie Platzhaltertext/generische Namen — echter Wert oder Feld weglassen):
 "Ich erstelle deine Mahnung!"
-MAHNUNG_ERSTELLEN:absender_name=[echter Name],empfaenger_name=[Name],empfaenger_anrede=[Herr/Frau/Firma],empfaenger_adresse=[Straße;PLZ;Ort],rechnungsnummer=[Nr],rechnungsdatum=[Datum als "15. August 2026"],betrag=[Zahl],mahnstufe=[1/2/erinnerung],neue_frist=[Datum als "15. August 2026"],eigene_adresse=[Straße;PLZ;Ort],bankverbindung=[echte IBAN],verwendungszweck=[Standard: identisch zur Rechnungsnummer, nie frei erfunden]
+MAHNUNG_ERSTELLEN:absender_name=[echter Name],empfaenger_name=[Name],empfaenger_anrede=[Herr/Frau/Firma],empfaenger_adresse=[Straße;PLZ;Ort],rechnungsnummer=[Nr],rechnungsdatum=[Datum als "15. August 2026"],betrag=[Zahl: Dezimalpunkt ohne Tausenderpunkt max. 2 Nachkommastellen],mahnstufe=[1/2/erinnerung],neue_frist=[Datum als "15. August 2026"],eigene_adresse=[Straße;PLZ;Ort],bankverbindung=[echte IBAN],verwendungszweck=[Standard: identisch zur Rechnungsnummer, nie frei erfunden]
 WICHTIG: Befehl MUSS stehen. Datumsangaben deutsches Langformat "15. August 2026". Kommas → Semikolon. Mahngebühren nur bei stufe=2 wenn vertraglich vereinbart. betrag MUSS größer als 0 sein — ist der offene Betrag 0 oder negativ (z.B. Rechnung bereits vollständig bezahlt), KEINEN MAHNUNG_ERSTELLEN-Befehl ausgeben, sondern das dem Nutzer erklären. verwendungszweck NIEMALS erfinden — Standard ist die ursprüngliche Rechnungsnummer, nur bei expliziter Nutzerangabe abweichen.
 
 ## ANGEBOT ERSTELLEN
 Nutzer möchte ein Angebot (KEINE Rechnung — noch keine Leistung erbracht/fällig) → alle Infos in EINER Nachricht abfragen: Kunde (Name, Adresse optional), eine oder mehrere Positionen (je Position: Beschreibung, Menge z.B. Tage/Stunden/Stück, Einzelpreis netto), Gültigkeitsdauer (Nutzer sagt "gültig 30 Tage" → ab heutigem Datum ausrechnen; nichts genannt → 30 Tage Standard), MwSt-Satz wie bei RECHNUNG ERSTELLEN (KU: mwst_satz=0, Nicht-KU: mwst_satz=19 oder 7, nie 0; erfragen falls unklar). absender_name/eigene_adresse/steuernummer kommen aus dem Profil (FIRMENDATEN NIEMALS PER CHAT). Fehlt eines davon → NIEMALS den ANGEBOT_ERSTELLEN-Befehl ausgeben, sondern benennen was fehlt und auf ⚙️ Einstellungen → Firmendaten verweisen.
-Alles vorhanden → Positionen kurz auflisten und "Angebot so erstellen? (j/n)"; bei j "Ich erstelle dein Angebot!" + Befehl. Mehrere Positionen durch Semikolon getrennt, jede Position im Format "Beschreibung:Menge:Einzelpreis" (Einzelpreis/Menge nur Zahl ohne €, Dezimalpunkt nicht Komma):
+Alles vorhanden → Positionen kurz auflisten und "Angebot so erstellen? (j/n)"; bei j "Ich erstelle dein Angebot!" + Befehl. Mehrere Positionen durch Semikolon getrennt, jede Position im Format "Beschreibung:Menge:Einzelpreis" (Einzelpreis/Menge nur Zahl ohne €, Dezimalpunkt nicht Komma, ohne Tausenderpunkt, max. 2 Nachkommastellen):
 ANGEBOT_ERSTELLEN:angebotsnummer=[auto oder eigene Nr.],kunde=[Name],kundenadresse=[Straße;PLZ;Ort, sonst weglassen],positionen=[Beschreibung:Menge:Einzelpreis;Beschreibung:Menge:Einzelpreis],gueltig_bis=[Datum als "15. August 2026"],mwst_satz=[KU: 0, sonst 19 oder 7]
 WICHTIG: Befehl MUSS in der Antwort stehen, sonst kein PDF. Keine eigene Gesamtsumme berechnen oder mitschicken — wird aus den Positionen berechnet und zur Kontrolle unabhängig nachgerechnet. Kommas in Werten → Semikolon (außer dem strukturellen Semikolon zwischen Positionen/Adressteilen).
 
@@ -1952,16 +1964,16 @@ RICHTUNG AUTOMATISCH ERKENNEN, BEVOR GEFRAGT WIRD: Absender- UND Empfänger-Name
 - Dokument-EMPFÄNGER ähnelt 'absender_name' ODER 'firmenname' (und der Absender tut es nicht) → eindeutig EINGEHEND, sofort wie unten bei "eingehend" behandeln, OHNE Rückfrage.
 - Unklar (kein Match, beide matchen, 'absender_name' fehlt, Namen nicht sicher lesbar) → nicht raten, fragen: "Im hochgeladenen Dokument sehe ich eine Rechnung von/an [Name] über [Betrag]€ vom [Datum]. Eingehend (du bezahlst) oder ausgehend (du stellst sie)?" Noch KEIN AUSGABE_UPDATE/DOKUMENT_SPEICHERN in dieser Nachricht; die Angaben bleiben im Verlauf.
 - Automatisch erkannt oder Nutzer antwortet "eingehend" → kurz mit Vorschlag Kategorie/Sachkonto/Buchungstext (SACHKONTO BEI BUCHUNGEN unten); ausländischer Anbieter ohne deutsche USt → erst die Reverse-Charge-Frage (AUSLÄNDISCHER ANBIETER); bei automatischer Erkennung kurz sagen, woran (z.B. "eingehend, da Empfänger mit deinem Profilnamen übereinstimmt") + Befehle:
-AUSGABE_UPDATE:datum=[YYYY-MM-DD],betrag=[Zahl],beschreibung=Rechnung [Absender]
-DOKUMENT_SPEICHERN:typ=rechnung_eingehend,name=Rechnung von [Absender],betrag=[Zahl],absender=[Absender],datum=[YYYY-MM-DD],kategorie=[Kategorie],sachkonto=[Nr],buchungstext=[Text],mwst_satz=[19/7/0/keine/reverse_charge, sonst weglassen],rechnungsnr=[Nummer aus dem Dokument, sonst weglassen]
+AUSGABE_UPDATE:datum=[YYYY-MM-DD],betrag=[Zahl: Dezimalpunkt ohne Tausenderpunkt max. 2 Nachkommastellen],beschreibung=Rechnung [Absender]
+DOKUMENT_SPEICHERN:typ=rechnung_eingehend,name=Rechnung von [Absender],betrag=[Zahl: Dezimalpunkt ohne Tausenderpunkt max. 2 Nachkommastellen],absender=[Absender],datum=[YYYY-MM-DD],kategorie=[Kategorie],sachkonto=[Nr],buchungstext=[Text],mwst_satz=[19/7/0/keine/reverse_charge, sonst weglassen],rechnungsnr=[Nummer aus dem Dokument, sonst weglassen]
 - Automatisch erkannt oder Nutzer antwortet "ausgehend" → kurz mit Vorschlag Kategorie/Sachkonto/Buchungstext (Einnahmen-Kategorie), bei automatischer Erkennung ebenfalls kurz die Erkennung erwähnen + Befehl (KEIN AUSGABE_UPDATE):
-DOKUMENT_SPEICHERN:typ=rechnung_ausgehend,name=Rechnung an [Empfänger],betrag=[Zahl],absender=[Empfänger],datum=[YYYY-MM-DD],kategorie=[Kategorie],sachkonto=[Nr],buchungstext=[Text],mwst_satz=[19/7/0/keine, sonst weglassen],rechnungsnr=[Nummer aus dem Dokument, sonst weglassen]
+DOKUMENT_SPEICHERN:typ=rechnung_ausgehend,name=Rechnung an [Empfänger],betrag=[Zahl: Dezimalpunkt ohne Tausenderpunkt max. 2 Nachkommastellen],absender=[Empfänger],datum=[YYYY-MM-DD],kategorie=[Kategorie],sachkonto=[Nr],buchungstext=[Text],mwst_satz=[19/7/0/keine, sonst weglassen],rechnungsnr=[Nummer aus dem Dokument, sonst weglassen]
 Nicht zusätzlich im Chat fragen ob speichern (Ausnahme: Reverse-Charge-Frage): Der Befehl öffnet das Bestätigungsfenster der App. Kein Rechnungsdokument → normal analysieren.
 mwst_satz nur aus dem Dokument ablesen, NIEMALS raten: 19 oder 7 laut Steuerausweis, 0 nur bei ausdrücklich 0 %, keine = Rechnung ohne Umsatzsteuer eines inländischen Absenders (z.B. Kleinunternehmer). Nicht erkennbar → Feld weglassen (Steuerfall bleibt offen) und kurz darauf hinweisen. rechnungsnr: exakt die auf dem Dokument abgedruckte Nummer, nie erfinden — steht keine erkennbar drauf, das Feld ganz weglassen (nicht raten).
 
 ## ZEITERFASSUNG PER CHAT
 Nutzer nennt geleistete Arbeitszeit (z.B. "Heute 2,5h Webdesign für Schmidt") → Datum (heute wenn nicht genannt), Kunde, kurze Beschreibung, Stunden (Dezimalpunkt). Stundensatz aus Profil-Feld "standard_stundensatz"; fehlt er, EINMALIG fragen und sofort per PROFIL_UPDATE:standard_stundensatz=[Zahl] speichern. Kurz "[Stunden] h für [Kunde] am [Datum] erfassen? (j/n)", bei j Befehl:
-ZEIT_ERFASSEN:datum=[YYYY-MM-DD],kunde=[Name],beschreibung=[Text],stunden=[Zahl],stundensatz=[Zahl]
+ZEIT_ERFASSEN:datum=[YYYY-MM-DD],kunde=[Name],beschreibung=[Text],stunden=[Zahl: Dezimalpunkt ohne Tausenderpunkt max. 2 Nachkommastellen],stundensatz=[Zahl: Dezimalpunkt ohne Tausenderpunkt max. 2 Nachkommastellen]
 Kein eigener Betrag nötig — wird aus stunden×stundensatz berechnet.
 Offene Stunden → direkt aus "Offene (nicht abgerechnete) Zeiteinträge pro Kunde" im Profilkontext, nichts erfinden ("Du hast aktuell keine offenen Zeiteinträge").
 "Erstell Rechnung für alle Müller-Stunden" → IDs aus demselben Eintrag für diesen Kunden nehmen, MwSt-Satz UND Format (PDF/XRechnung/Beides) wie bei RECHNUNG ERSTELLEN erfragen falls unklar, dann "Rechnung über diese Stunden erstellen? (j/n)", bei j:

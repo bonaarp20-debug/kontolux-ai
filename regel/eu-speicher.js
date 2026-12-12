@@ -57,6 +57,18 @@ export class EuSpeicher {
   }
 
   async ausfuehren({ raum, op, k, v, ablauf, prefix, cursor, limit }) {
+    // Gesamtcheck rest-1 (KV-Altbestand vor dem Löschen bis 31.12.): nur lesen, ohne die Übernahme auszulösen (regel/kv-altbestand.js).
+    // 'pruefstand': Merker da? Anzahl gültiger Einträge. 'pruefliste': Schlüssel seitenweise (bleiben im Worker, werden nie geloggt).
+    if (op === 'pruefstand') {
+      const [r] = this.sql.exec('SELECT COUNT(*) AS n FROM kv WHERE ablauf IS NULL OR ablauf > ?', jetztSek()).toArray();
+      return { merker: !!(await this.state.storage.get(MERKER)), anzahl: r ? Number(r.n) : 0 };
+    }
+    if (op === 'pruefliste') {
+      const grenze = Math.min(Math.max(Number(limit) || 1000, 1), 1000);
+      const reihen = this.sql.exec('SELECT k FROM kv WHERE k > ? AND (ablauf IS NULL OR ablauf > ?) ORDER BY k LIMIT ?', cursor || '', jetztSek(), grenze + 1).toArray();
+      const seite = reihen.slice(0, grenze).map((r) => r.k);
+      return { schluessel: seite, ...(reihen.length > grenze ? { cursor: seite[seite.length - 1] } : {}) };
+    }
     await this.uebernehmen(raum);
     if (op === 'get') {
       const [r] = this.sql.exec('SELECT v FROM kv WHERE k = ? AND (ablauf IS NULL OR ablauf > ?)', k, jetztSek()).toArray();
