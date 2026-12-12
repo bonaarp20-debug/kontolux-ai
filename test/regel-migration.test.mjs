@@ -291,3 +291,15 @@ test('Gesamtcheck P02 M1: server-gesperrter v1-Beleg (festgeschriebener Zeitraum
   assert.deepEqual(fs.lies(`users/${UID}/migration/${s.json.lauf_id}`).offene_ids.gesperrt, ['d00003']);
   assert.equal(fs.lies(`users/${UID}/dokumente/d00004`).schema_version, 2, 'andere Belege werden geschrieben');
 });
+
+test('Gesamtcheck P02 N6: Beleg-IDs „.“, „..“ und __x__ in Klärung und Trockenlauf-Cursor vorab 400', async () => {
+  const { rufe } = umgebung({ belege: 3 });
+  for (const id of ['.', '..', '__x__']) {
+    const k = await rufe({ aktion: 'klaerung', anfrage_id: aid(), beleg_ids: [id], antwort: { steuerwahl: 'inland_19' } });
+    assert.equal(k.status, 400, JSON.stringify(k.json));
+    assert.equal(k.json.fehler[0].code, 'BELEG_IDS_UNGUELTIG');
+    const c = await rufe({ aktion: 'block', trockenlauf: true, cursor: id });
+    assert.equal(c.status, 400, JSON.stringify(c.json));
+    assert.equal(c.json.fehler[0].code, 'CURSOR_UNGUELTIG');
+  }
+});
