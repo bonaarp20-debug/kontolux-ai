@@ -3630,7 +3630,7 @@ async function handleDocument(body, env, cors = {}, ctx) {
         try {
           const richtung = typ === 'rechnung_ausgehend' ? 'einnahme' : 'ausgabe';
           const bewegungBeschreibung = richtung === 'einnahme' ? (absender || '') : `Beleg von ${absender}`;
-          const gebuchterTag = await buchTagesBewegung(userId, token, richtung, parseFloat(betrag), bewegungBeschreibung);
+          const gebuchterTag = await buchTagesBewegung(userId, token, richtung, parseFloat(betrag), bewegungBeschreibung, metadata.fields.bezahlt_am?.stringValue); // Gesamtcheck P04 M1: Zahlungstag wie der Plattformweg
           // Nur bei bestätigtem Erfolg gesetzt (siehe setzeGebuchterTag) — macht eine spätere
           // Rückbuchung über das Belegarchiv präzise statt geraten.
           await setzeGebuchterTag(userId, token, docId, gebuchterTag);
@@ -3855,7 +3855,7 @@ async function handleDocument(body, env, cors = {}, ctx) {
           const bewegungBeschreibung = richtung === 'einnahme'
             ? (absender || name || '')
             : (absender ? `Beleg von ${absender}` : (name || 'Beleg'));
-          const gebuchterTag = await buchTagesBewegung(userId, token, richtung, parseFloat(betrag), bewegungBeschreibung);
+          const gebuchterTag = await buchTagesBewegung(userId, token, richtung, parseFloat(betrag), bewegungBeschreibung, metadata.fields.bezahlt_am?.stringValue); // Gesamtcheck P04 M1: Zahlungstag wie der Plattformweg
           // Nur bei bestätigtem Erfolg gesetzt (siehe setzeGebuchterTag) — macht eine spätere
           // Rückbuchung über das Belegarchiv präzise statt geraten.
           await setzeGebuchterTag(userId, token, docId, gebuchterTag);
