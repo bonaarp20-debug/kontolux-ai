@@ -47,3 +47,11 @@ test('ANGEBOT_ERSTELLEN: mehrdeutiger Einzelpreis wird abgelehnt', () => {
   assert.ok(!f('ANGEBOT_ERSTELLEN:kunde=K,positionen=Beratung:1:1.500,mwst_satz=19').includes('ANGEBOT_ERSTELLEN:'));
   assert.ok(f('ANGEBOT_ERSTELLEN:kunde=K,positionen=Beratung:1:1500,mwst_satz=19').includes('ANGEBOT_ERSTELLEN:'));
 });
+
+test('Gegenlesung rest-1 N2: Prompt nennt das Zahlenformat bei betrag, betrag_netto, stunden, stundensatz und Einzelpreis', () => {
+  const q = readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const Z = '[Zahl: Dezimalpunkt ohne Tausenderpunkt max. 2 Nachkommastellen]';
+  for (const f of ['betrag_netto=', 'stunden=', 'stundensatz=']) assert.ok(q.includes(f + Z), f);
+  assert.ok(!/(^|,|:)betrag=\[Zahl\]/m.test(q), 'kein betrag=[Zahl] ohne Format');
+  assert.match(q, /Einzelpreis\/Menge nur Zahl ohne €, Dezimalpunkt nicht Komma, ohne Tausenderpunkt, max\. 2 Nachkommastellen/);
+});
