@@ -962,7 +962,7 @@ async function ustKurseAlarm(env, code, details) {
 // Früher: 50 Uploads je Monat (KV-Zähler uploads:{uid}:{JJJJ-MM}, atomare Reservierung uploadlimit/{uid}_{JJJJ-MM}, Vorab-Prüfung vor jedem Upload, 429
 // "Upload-Limit erreicht"). Das gibt es technisch nicht mehr: nichts zählt, nichts sperrt. Begrenzt wird weiter
 //   - das Tageslimit der KI-Aktionen (checkNachrichtenLimit, atomar, 15 je Tag): Chat (auch mit Anhang), /image, /document mit Datei, Monatsabschluss-PDF;
-//     „Z-Bon lesen“ (KI-Paket W) bekommt zusätzlich ein eigenes Tageslimit von 5 (reserviereZaehler unten);
+//     „Z-Bon lesen“ (KI-Paket W) bekommt zusätzlich ein eigenes Tageslimit von 5 (reserviereKasseZbon, Sammlung kassezbonlimit);
 //   - die technischen Anfrage-Raten je Nutzer (UID_LIMITS je 10 Minuten) und die Bremse je IP (kein Upload-Limit, Schutz vor Schleifen).
 // Belegarchiv-Speichern ohne KI (BELEG_MANUELL, BELEG_SPEICHERN) und Steuerprofil-Nachweise kosten nichts und zählen nirgends.
 // Altlasten: bestehende KV-Schlüssel uploads:… laufen mit ihrer TTL (35 Tage) aus; beim Löschen eines Kontos werden sie und die Firestore-Dokumente
@@ -972,8 +972,8 @@ function uploadLimitKey(userId, jetzt) { // nur noch für die Altlast-Löschung 
 }
 
 // Atomarer Zähler mit Obergrenze (Firestore-Dokument {sammlung}/{key}, Feld anzahl, Vorbedingung currentDocument.updateTime wie checkNachrichtenLimit): nur wer den
-// Zähler wirklich fortschreitet, darf weitermachen. Allgemeiner Baustein, übrig aus der früheren Upload-Reservierung und für Limits wie das Tageslimit „Z-Bon lesen“
-// (KI-Paket W: reserviereZaehler('kassezbonlimit', `${uid}_${tag}`, 5, env)). Fail-closed: ohne Zähler { erlaubt: false, grund: 'infra' }.
+// Zähler wirklich fortschreitet, darf weitermachen. Allgemeiner Baustein, übrig aus der früheren Upload-Reservierung. Gesamtcheck P02 N5: derzeit OHNE Aufrufer im
+// Produktivcode (nur test/vibe-g6); das Tageslimit „Z-Bon lesen“ reserviert reserviereKasseZbon. Fail-closed: ohne Zähler { erlaubt: false, grund: 'infra' }.
 export async function reserviereZaehler(sammlung, key, limit, env, { maxVersuche = 6 } = {}) {
   if (!sammlung || !key || !Number.isInteger(limit)) return { erlaubt: false, grund: 'infra' };
   let token;
@@ -1004,7 +1004,7 @@ export async function reserviereZaehler(sammlung, key, limit, env, { maxVersuche
   }
   return { erlaubt: false, grund: 'ausgelastet' }; // alle Versuche an parallelen Aufrufen gescheitert (Wettlauf), kein Infrastrukturfehler
 }
-// Gibt eine Reservierung zurück (ein gescheiterter Aufruf zählt nicht). Wirft nie.
+// Gibt eine Reservierung zurück (ein gescheiterter Aufruf zählt nicht). Wirft nie. Derzeit ohne Aufrufer im Produktivcode (siehe oben).
 export async function gibZaehlerZurueck(sammlung, key, env) {
   try {
     const token = await getGoogleAccessToken(env, FIRESTORE_SCOPE);
