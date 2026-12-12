@@ -5934,6 +5934,9 @@ async function handleDatevExport(body, env, cors = {}) {
           if (istEinnahme) konto = erloeskontoExport('keine', false, skrK);
           else { automatikOhneSteuer++; hinweis = ' [Konto/Steuersatz prüfen]'; }
         }
+        // kette-1 (12.12.2026): Kleinunternehmer-Ausgabe (Kassenzweig) auf einem Automatikkonto (3400/3300, 5400/5300): DATEV zöge dort Vorsteuer, die der
+        // Kleinunternehmer nicht hat (§ 19 Abs. 1 S. 4 UStG). Kein geprüftes Ersatzkonto: Textmarke und Warnung wie bei Regelbesteuerten ohne Umsatzsteuer.
+        if (ku && !festKonto && !istEinnahme && DATEV_AUTOMATIKKONTEN_EXPORT[skrK].has(String(konto))) { automatikOhneSteuer++; hinweis = ' [Konto/Steuersatz prüfen]'; }
         const ohneSchl = ku || (alleErloeskonten.has(String(konto)) && !istEinnahme);
         const satzBu = ku ? '' : buSchluesselExport(ohneSchl ? 'keine' : g.satz, false, istEinnahme, konto, skr);
         const marke = ` ${g.satz === 'keine' ? '0' : g.satz} %${markeZusatz}${korrektur ? korrekturMarke : ''}${hinweis}`;
@@ -6484,6 +6487,8 @@ async function handleDatevExport(body, env, cors = {}) {
         if (istEinnahme) { gegenkonto = erloeskontoExport(mwstSatz, false, skr === 'SKR04' ? 'SKR04' : 'SKR03'); kontoGewechselt++; }
         else { automatikOhneSteuer++; satzHinweis += ' [Konto/Steuersatz prüfen]'; }
       }
+      // kette-1 (12.12.2026): ebenso jede Ausgabe eines Kleinunternehmers auf einem Automatikkonto (z. B. Kategorie Wareneinkauf 7 % auf 3300): DATEV zöge Vorsteuer
+      if (!importKontoGilt && kleinunternehmer && !istEinnahme && DATEV_AUTOMATIKKONTEN_EXPORT[skr === 'SKR04' ? 'SKR04' : 'SKR03'].has(String(gegenkonto))) { automatikOhneSteuer++; satzHinweis += ' [Konto/Steuersatz prüfen]'; }
       // DATEV-Gesamtcheck: Finanzamt (E-N11), Pauschalen (E-N5), Reverse Charge Eingang (E-H1) und Ausgang (E-M1). Nie raten: ohne sichere Angabe bleibt der Beleg
       // wie bisher im Stapel, trägt eine Textmarke und steht mit Nummer in der Warnung.
       const skrK = skr === 'SKR04' ? 'SKR04' : 'SKR03';

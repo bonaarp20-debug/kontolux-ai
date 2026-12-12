@@ -29,9 +29,9 @@ const kvStub = { get: async () => null, put: async () => {}, delete: async () =>
 const env = { FIREBASE_ADMIN_CLIENT_EMAIL: 'x@example.iam.gserviceaccount.com', FIREBASE_ADMIN_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }), PROFIL_KV: kvStub, ABO_KV: kvStub, PDF_RESULTS: kvStub };
 const worker = (await import('../worker.js')).default;
 
-async function exportiere(skr, belege) {
+async function exportiere(skr, belege, { ku = false } = {}) {
   docs.clear();
-  docs.set(`users/${USER}/profil/settings`, { datev_skr: S(skr), datev_bankkonto: S(skr === 'SKR04' ? '1800' : '1200'), datev_berater_nr: S('1001'), datev_mandanten_nr: S('1'), kleinunternehmer: S('Nein') });
+  docs.set(`users/${USER}/profil/settings`, { datev_skr: S(skr), datev_bankkonto: S(skr === 'SKR04' ? '1800' : '1200'), datev_berater_nr: S('1001'), datev_mandanten_nr: S('1'), kleinunternehmer: S(ku ? 'Ja' : 'Nein') });
   for (const [id, f] of Object.entries(belege)) docs.set(`users/${USER}/dokumente/${id}`, { rechnungsnr: S(`R-${id}`), absender: S('Test'), ...f });
   const r = await worker.fetch(new Request('https://worker.test/datev-export', {
     method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://app.kontolux-ai.de', Authorization: 'Bearer tok' },
@@ -75,4 +75,20 @@ test('Unverändert: Einnahme 19 % auf 8400, Bürobedarf 19 % mit Steuerschlüsse
   assert.equal(zeile(z, 'R-b')[8], '9');
   assert.ok(!z.text.includes('[Konto/Steuersatz prüfen]'));
   assert.doesNotMatch(z.warnung, /Automatikkonto/);
+});
+
+// kette-1 (12.12.2026): Kleinunternehmer mit Kategorie Wareneinkauf (Automatikkonto 3300/3400, SKR04 5300/5400): DATEV zöge dort Vorsteuer, die der Kleinunternehmer
+// nicht hat. Vorher ohne Marke und ohne Warnung (die Prüfung galt nur für Regelbesteuerte). Konto bleibt (kein geprüftes Ersatzkonto), Textmarke und Warnung.
+test('Kleinunternehmer: Ausgabe Wareneinkauf auf Automatikkonto bekommt Textmarke und Warnung; Bürobedarf und Einnahmen unverändert', async () => {
+  for (const [skr, konto7, konto19] of [['SKR03', '3300', '3400'], ['SKR04', '5300', '5400']]) {
+    const z = await exportiere(skr, { a: beleg('rechnung_eingehend', 10.7, 'Wareneinkauf 7%', 'keine'), b: beleg('rechnung_eingehend', 11.9, 'Wareneinkauf 19%', 'keine'), c: beleg('rechnung_eingehend', 23.8, 'Bürobedarf', 'keine'), d: beleg('rechnung_ausgehend', 50, 'Einnahmen', 'keine') }, { ku: true });
+    assert.equal(z.status, 200, z.text);
+    assert.equal(zeile(z, 'R-a')[7], konto7);
+    assert.equal(zeile(z, 'R-b')[7], konto19);
+    assert.ok(zeile(z, 'R-a')[13].includes('[Konto/Steuersatz prüfen]'), zeile(z, 'R-a').join(';'));
+    assert.ok(zeile(z, 'R-b')[13].includes('[Konto/Steuersatz prüfen]'));
+    assert.ok(!zeile(z, 'R-c')[13].includes('[Konto/Steuersatz prüfen]'));
+    assert.ok(!zeile(z, 'R-d')[13].includes('[Konto/Steuersatz prüfen]'));
+    assert.match(z.warnung, /2 Ausgabe\(n\) ohne Umsatzsteuer stehen auf einem Automatikkonto/);
+  }
 });
