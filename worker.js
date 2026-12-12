@@ -1340,7 +1340,8 @@ export function pruefeBetragZeile(line) {
 // /i-Regexe). pruefeBetragZeile ändert eine Zeile nur ab dem Befehlsanfang (line.slice(0, index) bleibt), deshalb ist die Ausgabe Zeichen für
 // Zeichen gleich der bisherigen zeilenweisen Verarbeitung (test/chat-speed.test.mjs prüft das für jede Stückelung). Neue Befehle in
 // pruefeBetragZeile gehören auch in diese Liste (der Test liest die Regexe aus pruefeBetragZeile und bricht sonst).
-export const KX_SPEED_BEFEHLE = Object.freeze(['RECHNUNG_ERSTELLEN', 'MAHNUNG_ERSTELLEN', 'RECHNUNG_STORNIEREN', 'AUSGABE_UPDATE', 'DOKUMENT_SPEICHERN', 'PROFIL_UPDATE', 'ANGEBOT_ERSTELLEN'].map((b) => b + ':'));
+// GC-P11-01 (rest-1): auch die Befehle, deren Nummer kiNummernPruefen prüft (ANGEBOT_KONVERTIEREN, ZEIT_ABRECHNEN, REISE_ABRECHNEN), sonst ging die Zeile vor der Prüfung raus
+export const KX_SPEED_BEFEHLE = Object.freeze(['RECHNUNG_ERSTELLEN', 'MAHNUNG_ERSTELLEN', 'RECHNUNG_STORNIEREN', 'AUSGABE_UPDATE', 'DOKUMENT_SPEICHERN', 'PROFIL_UPDATE', 'ANGEBOT_ERSTELLEN', 'ANGEBOT_KONVERTIEREN', 'ZEIT_ABRECHNEN', 'REISE_ABRECHNEN'].map((b) => b + ':'));
 // ASCII-Vergleich ohne Groß-/Kleinschreibung: die /i-Regexe ohne u-Flag bilden Nicht-ASCII nie auf ASCII ab, toUpperCase() würde dagegen
 // Längen ändern (ß -> SS) und die Positionen verschieben.
 function kxSpeedGleich(a, b) { return a === b || (a >= 97 && a <= 122 && a - 32 === b); }

@@ -195,6 +195,11 @@ test('Stream-Filter kennt jeden Befehl, den pruefeBetragZeile prüft', () => {
   const befehle = [...teil.matchAll(/line\.match\(\/([A-Z_]+):\(\.\*\)\$\/i\)/g)].map((m) => m[1] + ':');
   assert.ok(befehle.length >= 7, 'Befehle gefunden');
   for (const b of befehle) assert.ok(KX_SPEED_BEFEHLE.includes(b), `Befehl ${b} fehlt in KX_SPEED_BEFEHLE`);
+  // GC-P11-01 (rest-1): auch jeder Befehl aus KI_NUMMER_SCHLUESSEL (Nummernprüfung kiNummernPruefen)
+  const nr = src.slice(src.indexOf('const KI_NUMMER_SCHLUESSEL = {'), src.indexOf('const KI_NUMMER_BEFEHLE'));
+  const nummer = [...nr.matchAll(/^\s+([A-Z_]+): \[/gm)].map((m) => m[1] + ':');
+  assert.ok(nummer.length >= 6, 'Nummernbefehle gefunden');
+  for (const b of nummer) assert.ok(KX_SPEED_BEFEHLE.includes(b), `Nummernbefehl ${b} fehlt in KX_SPEED_BEFEHLE`);
 });
 
 test('worker.js: KX-SPEED-Stellen markiert, handleImage/handleDocument nutzen denselben Filter', () => {
