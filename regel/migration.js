@@ -295,6 +295,8 @@ function einheitAusEintrag(uid, z, e, { festMonate, plattformSaetze, zurueckstel
     }
     return { id: z.id, write: null, code: 'kern_fehler' };
   }
+  // Gesamtcheck P02 M1: vom Server gesperrte Belege (festgeschriebener Zeitraum) nie nachträglich ändern, wie bei der Rücknahme
+  if (istObjekt(z.daten) && z.daten.gesperrt === true) return { id: z.id, write: null, code: 'gesperrt' };
   const steuer = e.schreibe && e.schreibe.steuer;
   if (!istObjekt(steuer)) return { id: z.id, write: null, code: 'kern_fehler' };
   if (zurueckstellen) {
@@ -370,6 +372,7 @@ function offeneIdsErgaenzen(alt, seg) {
     if (e.code === 'uebersprungen_konflikt') add('konflikt', e.id);
     if (e.code === 'uebersprungen_kontext') add('kontext', e.id);
     if (e.code === 'kern_fehler') add('kern_fehler', e.id);
+    if (e.code === 'gesperrt') add('gesperrt', e.id);
   }
   return o;
 }

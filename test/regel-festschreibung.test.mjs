@@ -363,3 +363,17 @@ test('ABSCHLUSS-FIX M2: festPruefungMarkieren vermerkt belege_geaendert nur an f
   const w = (await import('node:fs')).readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
   assert.equal((w.match(/await nachFestschreibungMarkieren\(env, userId, v2/g) || []).length, 3);
 });
+
+test('Gesamtcheck P02 M1: festschreiben bei offenem Migrationslauf 409 MIGRATION_LAEUFT, nichts geschrieben; nach Abschluss des Laufs möglich', async () => {
+  const { fs, rufe, snapClient } = umgebung();
+  fs.setze(`users/${UID}/migration/_aktiv`, { lauf_id: 'lauf-offen-0001', art: 'migration' });
+  fs.setze(`users/${UID}/migration/lauf-offen-0001`, { lauf_id: 'lauf-offen-0001', art: 'migration', status: 'laeuft' });
+  const commits = fs.log.commits;
+  const r = await rufe({ aktion: 'festschreiben', periode_id: 'ust-2026-Q3', snapshot: snapClient('ust-2026-Q3') });
+  assert.equal(r.status, 409, JSON.stringify(r.json));
+  assert.equal(r.json.fehler[0].code, 'MIGRATION_LAEUFT');
+  assert.equal(fs.log.commits, commits);
+  assert.equal(fs.lies(F('ust-2026-Q3')), null);
+  fs.setze(`users/${UID}/migration/lauf-offen-0001`, { lauf_id: 'lauf-offen-0001', art: 'migration', status: 'fertig' });
+  assert.equal((await rufe({ aktion: 'festschreiben', periode_id: 'ust-2026-Q3', snapshot: snapClient('ust-2026-Q3') })).status, 200);
+});

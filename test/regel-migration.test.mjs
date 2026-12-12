@@ -278,3 +278,16 @@ test('Eingaben: Aktion, lauf_id, anfrage_id', async () => {
   assert.equal((await rufe({ aktion: 'abschluss', lauf_id: s.json.lauf_id })).json.status, 'fertig');
   assert.ok(kodiere);
 });
+
+test('Gesamtcheck P02 M1: server-gesperrter v1-Beleg (festgeschriebener Zeitraum) bleibt unverändert, Code gesperrt, in offene_ids', async () => {
+  const { fs, rufe } = umgebung({ belege: 20 });
+  const p = `users/${UID}/dokumente/d00003`;
+  fs.setze(p, { ...fs.lies(p), gesperrt: true, gesperrt_durch: ['ust-2026-Q1'] });
+  const roh = JSON.stringify(fs.roheFelder(p));
+  const s = await rufe({ aktion: 'start', anfrage_id: aid() });
+  const ende = await bisZumEnde(rufe, s.json.lauf_id);
+  assert.equal(ende.at(-1).zaehler.gesperrt, 1, JSON.stringify(ende.at(-1).zaehler));
+  assert.equal(JSON.stringify(fs.roheFelder(p)), roh, 'gesperrter Beleg byte-gleich');
+  assert.deepEqual(fs.lies(`users/${UID}/migration/${s.json.lauf_id}`).offene_ids.gesperrt, ['d00003']);
+  assert.equal(fs.lies(`users/${UID}/dokumente/d00004`).schema_version, 2, 'andere Belege werden geschrieben');
+});
