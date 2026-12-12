@@ -9,6 +9,7 @@ import { ladePdfBegrenzt, stromEntpackenBegrenzt, pdfBudget } from './regel/pdf-
 import { WEGWERF_DOMAINS } from './wegwerf-domains.js';
 import { VPN_NETZE } from './vpn-netze.js';
 import * as Steuerkern from './steuerkern/index.js';
+import { zahlTextLesen } from './regel/euro-parser.js'; // GC-A09-01 (rest-1): gemeinsamer Zahlenleser, bytegleich mit Kontolux/regel/euro-parser.js
 import { kiFetch, kiInEu } from './regel/ki-anbieter.js'; // EU-Umzug: Claude über Google Cloud (eu)
 import { EuSpeicher, mitEuSpeicher } from './regel/eu-speicher.js'; // EU-Umzug: KV-Daten in einem Durable Object mit jurisdiction eu
 export { EuSpeicher };
@@ -1120,8 +1121,12 @@ export function kiSteuerwahlAbgleichen(rest) {
   const ohneSatz = rest.split(',').filter((t) => !/^\s*mwst_satz\s*=/i.test(t)).join(',');
   return { ok: true, rest: def.mwst === null ? ohneSatz : `${ohneSatz},mwst_satz=${def.mwst}` };
 }
-function kiWert(rest, schluessel) { const m = rest.match(new RegExp('(?:^|,)\\s*' + schluessel + '=([^,]*)', 'i')); return m ? m[1].trim() : null; }
-function kiBetragOk(v) { const n = parseFloat(String(v).replace(',', '.')); return Number.isFinite(n) && n > 0 && n <= BELEG_MAX_BETRAG; }
+// GC-A09-01: Wert bis zum nächsten „,schlüssel=“ (wie parseCommandParams/kiParameter in der App), damit „betrag=1.234,56“ ganz gelesen wird
+const KI_ZAHL_UNKLAR_TEXT = 'Den Betrag kann ich nicht eindeutig lesen (zum Beispiel „1.500“: 1.500 € oder 1,50 €?). Bitte nenne ihn ohne Tausenderpunkt, zum Beispiel 1500 oder 1500,50.'; // GC-A09-01
+function kiWert(rest, schluessel) { const m = rest.match(new RegExp('(?:^|,)\\s*' + schluessel + '=(.*?)(?=,\\s*[A-Za-z_][A-Za-z0-9_]*\\s*=|$)', 'i')); return m ? m[1].trim() : null; }
+// GC-A09-01: Zahl aus einer Befehlszeile über den gemeinsamen Leser; „1.500“ ist mehrdeutig (1.500 € oder 1,50 €) und gilt als ungültig (vorher parseFloat: 1,50 €)
+export function kiZahlWert(v) { const n = zahlTextLesen(String(v == null ? '' : v).trim(), { stellen: 4, mehrdeutig: 'ablehnen', negativ: true }); return n === null ? NaN : n; }
+function kiBetragOk(v) { const n = kiZahlWert(v); return Number.isFinite(n) && n > 0 && n <= BELEG_MAX_BETRAG; }
 
 // PROFIL_UPDATE: nur harmlose Gedächtnis-Felder. Steuerwirksam über den Chat nur beruf und steuerruecklage_prozent (0..60, wie im Client, Zuruf APP 13.11.);
 // kirchensteuer, gewerbesteuer_hebesatz, vorjahressteuer_* und erstes_jahr sind gesperrt (Schutzschlüssel nie).
@@ -1129,9 +1134,9 @@ const KI_PROFIL_GESPERRT = /^(kleinunternehmer|versteuerungsart|erstes_jahr|kirc
 // SEC-F3 M-B: Positivliste. Nur diese Gedächtnis-Schlüssel gehen durch (gleich im Client index.html KI_PROFIL_ERLAUBT); name/vorname u. a. fallen weg.
 const KI_PROFIL_ERLAUBT = ['fixkosten', 'branche', 'einnahmequelle', 'miete', 'standard_stundensatz', 'stundensatz', 'taetigkeit', 'rechtsform', 'beruf', 'steuerruecklage_prozent'];
 const KI_PROFIL_PRUEFER = {
-  steuerruecklage_prozent: (v) => /^\d{1,2}([.,]\d+)?$/.test(v) && parseFloat(v.replace(',', '.')) <= 60,
+  steuerruecklage_prozent: (v) => /^\d{1,2}([.,]\d+)?$/.test(v) && kiZahlWert(v) <= 60, // GC-A09-01: gemeinsamer Leser
   beruf: (v) => ['Freiberufler', 'Gewerbetreibender'].includes(v),
-  standard_stundensatz: (v) => /^\d{1,5}([.,]\d+)?$/.test(v) && parseFloat(v.replace(',', '.')) <= 10000
+  standard_stundensatz: (v) => /^\d{1,5}([.,]\d+)?$/.test(v) && kiZahlWert(v) <= 10000 // GC-A09-01: „1.500“ ist mehrdeutig (NaN, abgelehnt)
 };
 function bereinigeProfilUpdate(rest) {
   const teile = rest.split(',').map((x) => x.trim()).filter(Boolean);
@@ -1223,8 +1228,9 @@ export function pruefeBetragZeile(line) {
   }
   const rechnungMatch = line.match(/RECHNUNG_ERSTELLEN:(.*)$/i);
   if (rechnungMatch) {
-    const m = rechnungMatch[1].match(/betrag_netto=([^,]*)/i);
-    const betrag = m ? parseFloat(m[1]) : NaN;
+    const roh = kiWert(rechnungMatch[1], 'betrag_netto'); // GC-A09-01: gemeinsamer Leser statt parseFloat
+    const betrag = roh !== null ? kiZahlWert(roh) : NaN;
+    if (roh !== null && roh !== '' && !Number.isFinite(betrag)) return line.slice(0, rechnungMatch.index) + KI_ZAHL_UNKLAR_TEXT;
     if (!Number.isFinite(betrag) || betrag <= 0 || betrag > 10000000) {
       return line.slice(0, rechnungMatch.index) + 'Ich kann diese Rechnung nicht erstellen — der Betrag muss größer als 0 sein. Bitte nenne mir einen gültigen Betrag.';
     }
@@ -1238,8 +1244,9 @@ export function pruefeBetragZeile(line) {
   }
   const mahnungMatch = line.match(/MAHNUNG_ERSTELLEN:(.*)$/i);
   if (mahnungMatch) {
-    const m = mahnungMatch[1].match(/betrag=([^,]*)/i);
-    const betrag = m ? parseFloat(m[1]) : NaN;
+    const roh = kiWert(mahnungMatch[1], 'betrag'); // GC-A09-01: gemeinsamer Leser statt parseFloat
+    const betrag = roh !== null ? kiZahlWert(roh) : NaN;
+    if (roh !== null && roh !== '' && !Number.isFinite(betrag)) return line.slice(0, mahnungMatch.index) + KI_ZAHL_UNKLAR_TEXT;
     if (!Number.isFinite(betrag) || betrag <= 0 || betrag > BELEG_MAX_BETRAG) {
       return line.slice(0, mahnungMatch.index) + 'Ich kann diese Mahnung nicht erstellen — der Betrag muss größer als 0 sein. Bitte prüfe die zugrunde liegende Rechnung.';
     }
@@ -1312,7 +1319,7 @@ export function pruefeBetragZeile(line) {
     const posArr = positionen.split(';').filter(p => p.trim());
     const ungueltig = posArr.some(p => {
       const parts = p.trim().split(':');
-      const einzelpreis = parseFloat(parts[parts.length - 1]);
+      const einzelpreis = kiZahlWert(parts[parts.length - 1]); // GC-A09-01: gemeinsamer Leser
       return !Number.isFinite(einzelpreis) || einzelpreis <= 0;
     });
     if (ungueltig) {
@@ -1881,7 +1888,7 @@ REVERSE CHARGE BEI EU-AUSLANDSKUNDEN, WAREN INS AUSLAND (nur Nicht-Kleinunterneh
 
 Alles vorhanden → antworte SO, absender_name/eigene_adresse/steuernummer/bankverbindung IMMER die echten Profilwerte einsetzen (NIEMALS Platzhaltertext wie "[Name aus Profil]" — echter Wert oder Feld weglassen):
 "Super, ich erstelle deine Rechnung!"
-RECHNUNG_ERSTELLEN:absender_name=[echter Name/Firma],empfaenger_name=[Name],empfaenger_anrede=[Herr/Frau/Firma],empfaenger_adresse=[Straße;PLZ;Ort],leistung=[Beschreibung],leistungsdatum=[Datum als "15. August 2026"],zahlungsziel=[Datum als "15. August 2026"],betrag_netto=[Zahl],rechnungsnummer=[Nummer],art=[nur nach Auswahl 1: dienstleistung],steuernummer=[echte Steuernummer],eigene_adresse=[Straße;PLZ;Ort],bankverbindung=[echte IBAN],verwendungszweck=[Standard: identisch zur Rechnungsnummer, nie frei erfunden],format=[pdf/xrechnung/beide],mwst_satz=[KU: 0, sonst 19 oder 7; bei Reverse Charge setzt das System den Satz],empfaenger_ust_id=[nur nach j des Nutzers zu Reverse Charge, sonst weglassen]
+RECHNUNG_ERSTELLEN:absender_name=[echter Name/Firma],empfaenger_name=[Name],empfaenger_anrede=[Herr/Frau/Firma],empfaenger_adresse=[Straße;PLZ;Ort],leistung=[Beschreibung],leistungsdatum=[Datum als "15. August 2026"],zahlungsziel=[Datum als "15. August 2026"],betrag_netto=[Zahl mit Dezimalpunkt ohne Tausenderpunkt z.B. 1500.00],rechnungsnummer=[Nummer],art=[nur nach Auswahl 1: dienstleistung],steuernummer=[echte Steuernummer],eigene_adresse=[Straße;PLZ;Ort],bankverbindung=[echte IBAN],verwendungszweck=[Standard: identisch zur Rechnungsnummer, nie frei erfunden],format=[pdf/xrechnung/beide],mwst_satz=[KU: 0, sonst 19 oder 7; bei Reverse Charge setzt das System den Satz],empfaenger_ust_id=[nur nach j des Nutzers zu Reverse Charge, sonst weglassen]
 
 WICHTIG: Befehl MUSS in der Antwort stehen, sonst keine PDF. Keine Zusammenfassung, nur der Befehl. Keine Summen, Umsatzsteuer- oder Bruttobeträge selbst rechnen (das PDF rechnet). Bei rechnungsnummer=auto kennst du die Nummer noch nicht: keine nennen oder erfinden, das System nennt sie direkt nach deiner Antwort. Nur eine vom Nutzer vorgegebene Nummer darfst du nennen. Danach fragen: "Ist sie schon bezahlt? Dann markiere sie im Belegarchiv als ‚Bezahlt‘ (Klick auf ‚Offen‘)." Datumsangaben im Befehl deutsches Langformat "15. August 2026" (nie YYYY-MM-DD/DD.MM.YYYY). Kommas in Werten → Semikolon. Betrag nur Zahl ohne €. betrag_netto MUSS größer als 0 sein — ist der genannte Betrag 0 oder negativ, KEINEN RECHNUNG_ERSTELLEN-Befehl ausgeben, sondern nachfragen, welcher Betrag gilt. KU: mwst_satz=0, §19-Hinweis, kein Steuerausweis. Nicht-KU: mwst_satz=19 oder 7, USt. ausweisen (außer Reverse Charge, siehe oben). Wünscht ein Nicht-KU 0 % ohne Reverse Charge, sage das VOR der j/n-Frage und vor "Super, ich erstelle deine Rechnung": Der Chat erstellt 0 % nur für Kleinunternehmer oder bei Reverse Charge mit der USt-IdNr. eines Kunden im EU-Ausland; sonst nenne 19 % oder 7 % zur Wahl (Kleinunternehmer-Status: Einstellungen → Buchhaltung → Umsatzsteuer-Status). Sag: steuerfreie Rechnungen erstellt der Chat noch nicht; eigene Rechnung im Belegarchiv hochladen. Gib dann keinen Befehl mit mwst_satz=0 aus. mwst_satz und format IMMER angeben, nie weglassen (format-Default pdf). verwendungszweck NIEMALS erfinden oder frei formulieren — Standard ist immer die Rechnungsnummer (rechnungsnummer-Wert exakt übernehmen), nur wenn der Nutzer von sich aus explizit einen anderen Text nennt, den exakt verwenden.
 
