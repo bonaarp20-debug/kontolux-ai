@@ -3986,6 +3986,21 @@ async function handleDocument(body, env, cors = {}, ctx) {
     // Keine Datei → wie normaler Chat behandeln. Vor den Limits, sonst zählt der Chat doppelt (Upload + zwei Nachrichten).
     return handleChat(body, env, cors, ctx);
   }
+  // Dieser Endpunkt akzeptiert zusätzlich XML (E-Rechnung/XRechnung, siehe istXml unten) —
+  // deshalb hier eine erweiterte Typliste statt der Standard-PDF/JPG/PNG-Whitelist.
+  // Gesamtcheck P04 N1: Datei- und Typprüfung vor dem Tageslimit, eine abgelehnte Datei verbraucht keine Tagesaktion.
+  const dateiCheckDoc = validateDatei(Datei, { allowedTypes: [...DATEI_ERLAUBTE_TYPEN, 'application/xml', 'text/xml'] });
+  if (!dateiCheckDoc.ok) {
+    return new Response(dateiCheckDoc.error, { status: 400, headers: { ...cors, 'Content-Type': 'text/plain' } });
+  }
+  const dateiName = Datei.name || '';
+  const istPdf = Datei.type === 'application/pdf' || /\.pdf$/i.test(dateiName);
+  const istXml = !istPdf && (/xml/i.test(Datei.type || '') || /\.xml$/i.test(dateiName));
+  if (!istPdf && !istXml) {
+    return new Response('Dieses Dateiformat kann ich leider nicht lesen. Bitte lade ein PDF oder ein Bild (JPG/PNG) hoch.', {
+      headers: { ...cors, 'Content-Type': 'text/plain' }
+    });
+  }
   // KX-SPEED: Wissensbasis und Feature-Stand (reine Lesezugriffe, werfen nie) laufen parallel zu den Limit-Prüfungen statt danach.
   const kxSpeedVorab = Promise.all([loadSteuerrechtContext(env), kiFeatureStandFuer(env, userId)]);
   // Kein monatliches Upload-Limit mehr (Kap. 6 Nr. 28): das Tageslimit der KI-Aktionen begrenzt
@@ -3994,13 +4009,6 @@ async function handleDocument(body, env, cors = {}, ctx) {
     return new Response(limit.grund === 'infra' ? 'Kontolux ist gerade nicht erreichbar. Bitte versuche es in ein paar Minuten noch einmal.' : 'Du hast dein heutiges Nachrichtenlimit erreicht. Kontolux steht dir morgen früh wieder vollständig zur Verfügung. In den Einstellungen ⚙️ siehst du jederzeit deinen aktuellen Nutzungsstand.', {
       headers: { ...cors, 'Content-Type': 'text/plain' }
     });
-  }
-
-  // Dieser Endpunkt akzeptiert zusätzlich XML (E-Rechnung/XRechnung, siehe istXml unten) —
-  // deshalb hier eine erweiterte Typliste statt der Standard-PDF/JPG/PNG-Whitelist.
-  const dateiCheckDoc = validateDatei(Datei, { allowedTypes: [...DATEI_ERLAUBTE_TYPEN, 'application/xml', 'text/xml'] });
-  if (!dateiCheckDoc.ok) {
-    return new Response(dateiCheckDoc.error, { status: 400, headers: { ...cors, 'Content-Type': 'text/plain' } });
   }
 
   const [kbText, kiStand] = await kxSpeedVorab; // BP-22B; KX-SPEED: oben gestartet
@@ -4014,10 +4022,7 @@ async function handleDocument(body, env, cors = {}, ctx) {
   // ("kann die Datei nicht lesen"), und da die Antwort dann nie ein DOKUMENT_SPEICHERN enthält,
   // landet der Beleg auch nicht im Belegarchiv. PDF bleibt ein 'document'-Block, XML wird als
   // reiner Text decodiert (Claude kann kein XML als 'document' lesen), alles andere bekommt
-  // eine klare Fehlermeldung statt einer stillen Falsch-Deklaration.
-  const dateiName = Datei.name || '';
-  const istPdf = Datei.type === 'application/pdf' || /\.pdf$/i.test(dateiName);
-  const istXml = !istPdf && (/xml/i.test(Datei.type || '') || /\.xml$/i.test(dateiName));
+  // eine klare Fehlermeldung statt einer stillen Falsch-Deklaration (istPdf/istXml und Ablehnung oben vor dem Limit, Gesamtcheck P04 N1).
 
   let userContent;
   if (istPdf) {
