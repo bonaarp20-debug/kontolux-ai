@@ -45,4 +45,4 @@ export function rechnungsnrDuplikat(dokumente, { rechnungsnr, absender, typ, mws
   return null;
 }
 
-export const RECHNUNGSNR_DUPLIKAT_WARNUNG = 'Hinweis: Eine Rechnung mit dieser Nummer von diesem Absender liegt schon im Belegarchiv. Der Beleg ist gespeichert; prüfe bitte, dass er nicht doppelt erfasst ist, sonst wird er doppelt gezählt.';
+export const RECHNUNGSNR_DUPLIKAT_WARNUNG = 'Hinweis: Eine Rechnung mit dieser Nummer von diesem Absender liegt schon unter Belege & Geld › Belege. Der Beleg ist gespeichert; prüfe bitte, dass er nicht doppelt erfasst ist, sonst wird er doppelt gezählt.';

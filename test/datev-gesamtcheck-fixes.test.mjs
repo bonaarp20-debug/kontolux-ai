@@ -163,7 +163,7 @@ test('E-M4/E-M5/E-M6/E-M8: Kopf und Konten werden geprüft', async () => {
   let z = await exportiere(b, { profil: { datev_berater_nr: '12.345', datev_mandanten_nr: '100000' } });
   assert.equal(z.status, 200);
   assert.equal(z.kopf[10], '0'); assert.equal(z.kopf[11], '0');
-  assert.match(z.warnung, /Berater-Nr. in den Einstellungen ist ungültig/); assert.match(z.warnung, /Mandanten-Nr. in den Einstellungen ist ungültig/);
+  assert.match(z.warnung, /Berater-Nr. unter Konto › Export & DATEV ist ungültig/); assert.match(z.warnung, /Mandanten-Nr. unter Konto › Export & DATEV ist ungültig/);
   z = await exportiere(b, { profil: { datev_berater_nr: '1234;5' } });
   assert.equal(z.kopf.length, 31, 'ein Semikolon verschiebt keine Felder mehr');
   z = await exportiere(b, { profil: { datev_berater_nr: '1001', datev_mandanten_nr: '99999' } });
@@ -183,7 +183,7 @@ test('E-M4/E-M5/E-M6/E-M8: Kopf und Konten werden geprüft', async () => {
   // E-M4
   z = await exportiere(b, { profil: { datev_wj_beginn: '0107' } });
   assert.equal(z.kopf[12], '20260101'); assert.equal(z.kopf[14], '20260101');
-  assert.match(z.warnung, /Wirtschaftsjahres-Beginn 01.07. aus den Einstellungen wurde nicht verwendet/);
+  assert.match(z.warnung, /Wirtschaftsjahres-Beginn 01.07. aus Konto › Export & DATEV wurde nicht verwendet/);
   // E-M8
   z = await exportiere(b, { profil: { versteuerungsart: 'Soll (vereinbarte Entgelte)' } });
   assert.match(z.warnung, /nach vereinbarten Entgelten \(Soll\)/);

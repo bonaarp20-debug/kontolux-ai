@@ -98,8 +98,8 @@ test('Funktionsbericht 01: falsche Wege und Namen sind weg, neue Wege da', () =>
     'Belegarchiv (📥)', 'alle eigenen Daten als JSON', '(Einstellungen → Exporte)', 'Dann speichere ich sie als Tageseinnahme', 'im App-Bereich "Integrationen"', 'einheitlich je Jahr)']) {
     assert.ok(!alles.includes(alt), alt);
   }
-  for (const neu of ['Menü oben rechts', '„Datei auswählen …“', 'kein Import aus anderen Buchhaltungsprogrammen', '„Alle meine Daten exportieren“ (ZIP)', '90 Tage', '„Umsatzsteuer-Voranmeldung anzeigen“',
-    '„Steuerprofil bestätigen“', '„Belegpaket (ZIP)“', 'SumUp', 'Einstellungen › Integrationen']) {
+  for (const neu of ['Leiste: Start | Chat | Belege & Geld | Rechnungen & Kunden | Steuern', '„Datei auswählen …“', 'keinen Import aus anderen Buchhaltungsprogrammen außer dem DATEV-Buchungsstapel', '„Alle meine Daten exportieren“ (ZIP)', '90 Tage', '„Umsatzsteuer-Voranmeldung anzeigen“',
+    '„Steuerprofil bestätigen“', '„Belegpaket (ZIP)“', 'SumUp', 'Konto › Verbindungen & Import']) {
     assert.ok(alles.includes(neu), neu);
   }
 });

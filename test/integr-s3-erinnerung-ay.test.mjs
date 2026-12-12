@@ -118,14 +118,14 @@ test('B-N4 429 nach vier echten Fehlern: der Fehlerzähler wächst durch 429 nic
 });
 
 // ── B-N5: Seite für ungültigen Link ──────────────────────────────────────────────────────────────────────
-test('B-N5 Ungültiger oder abgelaufener Link: 400 mit Hinweis auf die anderen Wege (Einstellungen → Benachrichtigungen, E-Mail)', async () => {
+test('B-N5 Ungültiger oder abgelaufener Link: 400 mit Hinweis auf die anderen Wege (Konto › Profil & Sicherheit › Benachrichtigungen, E-Mail)', async () => {
   const env = await erzeugeTestEnv({ TOKEN_ENCRYPTION_KEY: SCHLUESSEL });
   const W = (await import('../worker.js')).default;
   for (const methode of ['GET', 'POST']) {
     const r = await W.fetch(new Request('https://kontolux-main.jonadrews012.workers.dev/bericht-erinnerung-abmelden?t=muell', { method: methode }), env, { waitUntil() {}, passThroughOnException() {} });
     assert.equal(r.status, 400);
     const t = await r.text();
-    assert.match(t, /Einstellungen → Benachrichtigungen/); assert.match(t, /info@kontolux-ai\.de/);
+    assert.match(t, /Konto › Profil & Sicherheit › Benachrichtigungen/); assert.match(t, /info@kontolux-ai\.de/);
   }
 });
 

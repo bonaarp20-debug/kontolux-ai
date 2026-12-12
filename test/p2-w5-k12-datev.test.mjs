@@ -77,7 +77,7 @@ for (const feld of [{ deleted: true }, { storniert: true }]) test(`W5 (K1.2): Be
   assert.match(r.warn, /zurück/);
 });
 
-test('W5 (K1.1, Szenario B): Korrektur mit Rückzahlung auf einen zurückgezogenen Berichtbeleg steht nicht im Stapel (Kern UNBEKANNT), die Warnung nennt sie mit Weg (im Belegarchiv löschen)', async () => {
+test('W5 (K1.1, Szenario B): Korrektur mit Rückzahlung auf einen zurückgezogenen Berichtbeleg steht nicht im Stapel (Kern UNBEKANNT), die Warnung nennt sie mit Weg (unter Belege & Geld › Belege löschen)', async () => {
   const { fs, post } = await LAUF('DE_UST_AUSGEWIESEN', ['2026-10-14']);
   const leer = await export_((await LAUF('DE_UST_AUSGEWIESEN', [])).fs);
   const id = belegIdVon(fs);
@@ -87,7 +87,7 @@ test('W5 (K1.1, Szenario B): Korrektur mit Rückzahlung auf einen zurückgezogen
   assert.deepEqual(r.zeilen, leer.zeilen);
   assert.match(r.warn, /KX9/);
   assert.match(r.warn, /zurückgezogen/);
-  assert.match(r.warn, /Belegarchiv/);
+  assert.match(r.warn, /Belege & Geld › Belege/);
   const ws = Steuerkern.alleWirkungen([...fs.docs.keys()].filter((p) => p.includes('/dokumente/')).map((p) => Steuerkern.belegFuerKern({ ...fs.lies(p), id: p.split('/').pop() }, fs.lies(P.profil)).beleg).filter(Boolean), fs.lies(P.profil), {});
   assert.ok(ws.filter((w) => w.beleg_id === 'beleg_app_X9').every((w) => w.status === 'unbekannt'), 'Kern: UNBEKANNT');
 });

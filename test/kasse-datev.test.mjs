@@ -148,8 +148,8 @@ test('Profilfelder datev_kassenkonto und datev_geldtransitkonto, DATEV-Konto der
   ok200(await w3.tag(nur19(w3.id, '2026-11-02')));
   const r3 = await w3.exp();
   assert.deepEqual(kurz(r3.zeilen, 'K-THK-2026-0001').map((x) => x.slice(0, 4)), [['500,00', 'S', '1000', '8400'], ['300,00', 'S', '1360', '8400']]);
-  assert.match(r3.warnung, /Kassenkonto in den Einstellungen ist keine vierstellige Kontonummer/);
-  assert.match(r3.warnung, /Geldtransitkonto in den Einstellungen ist keine vierstellige Kontonummer/);
+  assert.match(r3.warnung, /Kassenkonto unter Konto › Export & DATEV ist keine vierstellige Kontonummer/);
+  assert.match(r3.warnung, /Geldtransitkonto unter Konto › Export & DATEV ist keine vierstellige Kontonummer/);
   const w4 = await welt();
   w4.fs.setze(P(`kassen/${w4.id}`), { ...w4.fs.lies(P(`kassen/${w4.id}`)), datev_konto: '1000123' }); // Altbestand: die Eingabe lässt nur noch vier Stellen zu (A-N2 c), der Export fängt andere Werte weiter ab
   ok200(await w4.tag(nur19(w4.id, '2026-11-02')));

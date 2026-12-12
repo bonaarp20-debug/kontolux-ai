@@ -44,7 +44,7 @@ test('Feature kasse an: Kassen-Fassung ersetzt den P0-Text an derselben Stelle, 
     // Unterschied zum Zustand aus nur dieser eine Text und (KI-Umbau 09.12.2026) die Kassenbuch-Zeile im Kern (WEITERE FUNKTIONEN DIESES KONTOS):
     // ersetzt man beides zurück, ist der Prompt byte-gleich
     const kernZeile = kiFunktionenStandText(nurKasse);
-    assert.ok(kernZeile.includes('Kassenbuch (Menü › Alltag)') && zaehle(p, kernZeile) === 1, name);
+    assert.ok(kernZeile.includes('Kassenbuch (Belege & Geld › Kasse)') && zaehle(p, kernZeile) === 1, name);
     assert.equal(p.replace(KI_KASSE_TEXT, KI_KASSENBERICHT_TEXT).replace('\n\n' + kernZeile, ''), T.bauen(mods, T.stand.aus), name);
   }
   const bild = T.bildDokumentFuer(nurKasse);
@@ -91,7 +91,7 @@ test('höchstens etwa 600 Token (Methode Zeichen/3,5), beide Fassungen', () => {
 
 test('Kassen-Fassung: Verweis aufs Kassenbuch, keine Befehle, nie Kassendaten schreiben, keine Stände aus dem Gedächtnis', () => {
   const t = KI_KASSE_TEXT;
-  assert.match(t, /"Öffne das Kassenbuch → Tagesabschluss erfassen"/);
+  assert.match(t, /"Öffne Belege & Geld › Kasse → Tagesabschluss erfassen"/);
   assert.match(t, /KEIN DOKUMENT_SPEICHERN und kein AUSGABE_UPDATE/);
   assert.match(t, /führt keine Kassenbefehle aus und schreibt nie Kassendaten/);
   assert.match(t, /Nenne keine Kassenstände[^.]*aus dem Gedächtnis/);
