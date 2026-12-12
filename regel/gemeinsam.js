@@ -253,7 +253,10 @@ export const FEATURES_ELSTER = Object.freeze(['elster_dateien', 'dauerfrist_hilf
 // AF2 Affiliate-Gutschrift (Zweig affiliate-upload, 08.12.2026): affiliate_gutschrift schaltet nur die Wahl im Beleg-Formular der App; der Worker speichert einen gewöhnlichen
 // Einnahme-Beleg (BELEG_MANUELL/BELEG_SPEICHERN) und kennt den Namen hier nur für die Kontenliste (fehlt = aus).
 export const FEATURES_MARKT = Object.freeze(['awin', 'affiliate_gutschrift']);
-export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG, ...FEATURES_KONTEN_SCHALTER, ...FEATURES_PHASE2, ...FEATURES_KONTEN_OPTIONEN, ...FEATURES_PLATTFORM_PAUSE, ...FEATURES_ELSTER, ...FEATURES_MARKT]);
+// VEREINFACHUNG (App-Zweig vereinfachung, 11.12.2026): oberflaeche_neu = neue Oberfläche der App (nur App, keine Steuerwirkung); hier nur für die Kontenliste, damit
+// /admin/features features_konten.oberflaeche_neu speichern kann. Fehlt = aus. Gleicher Name in der App (regel/loader.js FEATURES, STANDARD_AUS, FEATURES_KONTEN).
+export const FEATURES_OBERFLAECHE = Object.freeze(['oberflaeche_neu']);
+export const FEATURES_KONTEN_NAMEN = Object.freeze([...FEATURES_KASSE, ...FEATURES_BERICHT, ...FEATURES_KLAERUNG, ...FEATURES_KONTEN_SCHALTER, ...FEATURES_PHASE2, ...FEATURES_KONTEN_OPTIONEN, ...FEATURES_PLATTFORM_PAUSE, ...FEATURES_ELSTER, ...FEATURES_MARKT, ...FEATURES_OBERFLAECHE]);
 // Mindestfassung der Nutzungsbedingungen für den Berichtsimport (Zustimmungsnachweis users/{uid}/agb_zustimmung, wie OSS und Kassenbuch). Datenvertrag 7.1 Schritt 4: FAIL-CLOSED:
 // null (leer) schaltet nichts frei, der Endpunkt antwortet 403 AGB_FASSUNG. Die Paid-Start-Fassung bestimmen Jona und B2 (Frage O5); sie wird hier an EINER Stelle gesetzt.
 // Bericht-Import nur Testkonto (Jona 05.12.2026): gesetzt auf die heutige AGB-Fassung (App AGB_VERSION, gleich AGB_MINDESTFASSUNG_KASSE), damit Jonas Testkonto mit seiner
