@@ -2746,7 +2746,7 @@ async function handleChat(body, env, cors = {}, ctx) {
       kiFeatureStandFuer(env, userId), // BP-22B: Prompt-Abschnitte nur für freigeschaltete Funktionen
     ]);
     if (!limit.erlaubt) {
-      return new Response(limit.grund === 'infra' ? 'Kontolux ist gerade nicht erreichbar. Bitte versuche es in ein paar Minuten noch einmal.' : 'Du hast dein heutiges Nachrichtenlimit erreicht. Kontolux steht dir morgen früh wieder vollständig zur Verfügung. In den Einstellungen ⚙️ siehst du jederzeit deinen aktuellen Nutzungsstand.', {
+      return new Response(limit.grund === 'infra' ? 'Kontolux ist gerade nicht erreichbar. Bitte versuche es in ein paar Minuten noch einmal.' : 'Du hast dein heutiges Nachrichtenlimit erreicht. Kontolux steht dir morgen früh wieder vollständig zur Verfügung. Deinen aktuellen Nutzungsstand siehst du jederzeit bei deinen Kontoangaben unter „Tägliches Nutzungslimit“.', {
         headers: { ...cors, 'Content-Type': 'text/plain' }
       });
     }
@@ -3040,7 +3040,7 @@ async function handleImage(body, env, cors = {}, ctx) {
   // Kein monatliches Upload-Limit mehr (Kap. 6 Nr. 28): das Tageslimit der KI-Aktionen begrenzt
   const limit = await checkNachrichtenLimit(Nutzername, env, userId, ctx);
   if (!limit.erlaubt) {
-    return new Response(limit.grund === 'infra' ? 'Kontolux ist gerade nicht erreichbar. Bitte versuche es in ein paar Minuten noch einmal.' : 'Du hast dein heutiges Nachrichtenlimit erreicht. Kontolux steht dir morgen früh wieder vollständig zur Verfügung. In den Einstellungen ⚙️ siehst du jederzeit deinen aktuellen Nutzungsstand.', {
+    return new Response(limit.grund === 'infra' ? 'Kontolux ist gerade nicht erreichbar. Bitte versuche es in ein paar Minuten noch einmal.' : 'Du hast dein heutiges Nachrichtenlimit erreicht. Kontolux steht dir morgen früh wieder vollständig zur Verfügung. Deinen aktuellen Nutzungsstand siehst du jederzeit bei deinen Kontoangaben unter „Tägliches Nutzungslimit“.', {
       headers: { ...cors, 'Content-Type': 'text/plain' }
     });
   }
@@ -3994,7 +3994,7 @@ async function handleDocument(body, env, cors = {}, ctx) {
     // Kein monatliches Upload-Limit mehr (Kap. 6 Nr. 28): die KI-Extraktion zählt als Aktion im Tageslimit (vorher begrenzte sie nur das Monatskontingent)
     const limitMa = await checkNachrichtenLimit(Nutzername, env, userId, ctx);
     if (!limitMa.erlaubt) {
-      return new Response(limitMa.grund === 'infra' ? 'Kontolux ist gerade nicht erreichbar. Bitte versuche es in ein paar Minuten noch einmal.' : 'Du hast dein heutiges Nachrichtenlimit erreicht. Kontolux steht dir morgen früh wieder vollständig zur Verfügung. In den Einstellungen ⚙️ siehst du jederzeit deinen aktuellen Nutzungsstand.', {
+      return new Response(limitMa.grund === 'infra' ? 'Kontolux ist gerade nicht erreichbar. Bitte versuche es in ein paar Minuten noch einmal.' : 'Du hast dein heutiges Nachrichtenlimit erreicht. Kontolux steht dir morgen früh wieder vollständig zur Verfügung. Deinen aktuellen Nutzungsstand siehst du jederzeit bei deinen Kontoangaben unter „Tägliches Nutzungslimit“.', {
         headers: { ...cors, 'Content-Type': 'text/plain' }
       });
     }
@@ -4072,7 +4072,7 @@ async function handleDocument(body, env, cors = {}, ctx) {
   // Kein monatliches Upload-Limit mehr (Kap. 6 Nr. 28): das Tageslimit der KI-Aktionen begrenzt
   const limit = await checkNachrichtenLimit(Nutzername, env, userId, ctx);
   if (!limit.erlaubt) {
-    return new Response(limit.grund === 'infra' ? 'Kontolux ist gerade nicht erreichbar. Bitte versuche es in ein paar Minuten noch einmal.' : 'Du hast dein heutiges Nachrichtenlimit erreicht. Kontolux steht dir morgen früh wieder vollständig zur Verfügung. In den Einstellungen ⚙️ siehst du jederzeit deinen aktuellen Nutzungsstand.', {
+    return new Response(limit.grund === 'infra' ? 'Kontolux ist gerade nicht erreichbar. Bitte versuche es in ein paar Minuten noch einmal.' : 'Du hast dein heutiges Nachrichtenlimit erreicht. Kontolux steht dir morgen früh wieder vollständig zur Verfügung. Deinen aktuellen Nutzungsstand siehst du jederzeit bei deinen Kontoangaben unter „Tägliches Nutzungslimit“.', {
       headers: { ...cors, 'Content-Type': 'text/plain' }
     });
   }
